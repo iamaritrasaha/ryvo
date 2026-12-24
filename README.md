@@ -2,7 +2,7 @@
 
 <p align="center">
   <strong>A local-first smart room controller, built around ESP32.</strong><br/>
-  Control your room, automate routines, and talk to June — without depending on a cloud hub.
+  Control your room, automate routines, and talk to June - without depending on a cloud hub.
 </p>
 
 <p align="center">
@@ -53,7 +53,7 @@ The diagram above shows the main connections. The important distinction is where
 - Light and dark themes, connection status and hardware diagnostics.
 - Authenticated control endpoints and local asset hosting.
 
-### June — the room assistant
+### June - the room assistant
 
 - Bengali, Hindi and English, including native and Latin-script input and mixed-language messages.
 - Local-first command parsing for switches, status, timers, routines, follow-up context and negations.
@@ -71,20 +71,122 @@ The diagram above shows the main connections. The important distinction is where
 - **Auto Mode:** Motion controls Relay 1 (Light); temperature controls Relay 2 (Fan).
 - **Offline resilience:** Loss of Wi-Fi or a disconnected optional sensor does not intentionally reboot the node or disable manual relay control.
 
-## Hardware — Room 1
+## Hardware wiring: Room 1
 
 Target board: **ESP32 DevKit WROOM-32**.
 
-| Device / function | ESP32 connection | Notes |
-| --- | --- | --- |
-| Relay 1–8 | GPIO 16, 17, 18, 19, 23, 25, 26, 33 | Light, Fan and six spare channels |
-| I²C bus | SDA GPIO21 · SCL GPIO22 | 100 kHz; shared bus |
-| BME280 | I²C address `0x76` (or `0x77`) | Temperature, humidity and pressure |
-| MCP23017 | I²C address `0x20` | Eight wall-switch inputs on GPA0–GPA7 |
-| PIR motion sensor | GPIO27 | Controls Light only when Auto Mode is enabled |
-| MQ-2 analog output | GPIO34 / ADC1_CH6 | Voltage-divider indicator only; not a safety alarm |
+The diagram is a pin-to-device guide for the current `ryvo-room1-full.yaml`. Follow the GPIO number and connect it to the terminal named in the same row. This shows low-voltage connections only. It is not a mains wiring diagram.
 
-The BME280 and MCP23017 share the same I²C bus. The MQ-2 is informational and does not control any relay.
+<p align="center">
+  <img src="docs/images/ryvo-room1-wiring.svg" alt="Pin-by-pin ESP32 wiring diagram for relay inputs, shared I2C devices, wall switches, PIR motion sensor and MQ-2 divider" width="100%"/>
+</p>
+
+### 1. Relay module: eight control inputs
+
+Connect each ESP32 GPIO to the matching relay board input:
+
+| ESP32 pin | Relay board terminal | Ryvo channel | Default label |
+| --- | --- | --- | --- |
+| GPIO16 | IN1 | Relay 1 | Light |
+| GPIO17 | IN2 | Relay 2 | Fan |
+| GPIO18 | IN3 | Relay 3 | Spare 3 |
+| GPIO19 | IN4 | Relay 4 | Spare 4 |
+| GPIO23 | IN5 | Relay 5 | Spare 5 |
+| GPIO25 | IN6 | Relay 6 | Spare 6 |
+| GPIO26 | IN7 | Relay 7 | Spare 7 |
+| GPIO33 | IN8 | Relay 8 | Spare 8 |
+
+Connect ESP32 GND to the relay module logic GND when that module requires a common ground. Power the relay board using the voltage and terminal arrangement specified by its manufacturer. Verify that its input circuitry accepts 3.3 V ESP32 logic. Some boards have separate VCC and JD-VCC terminals, so do not guess the jumper or supply arrangement.
+
+The firmware currently sets `relay_active_low: "true"`. Change this only after verifying the relay board's input polarity. All eight relays start OFF.
+
+### 2. I2C bus: BME280 and MCP23017 share the same wires
+
+Connect both modules in parallel to the ESP32 I2C bus:
+
+| ESP32 pin | Connect to | Devices |
+| --- | --- | --- |
+| 3V3 | VCC / VDD | BME280 and MCP23017 logic supply, if the breakout supports 3.3 V |
+| GND | GND | Both modules |
+| GPIO21 | SDA | BME280 SDA and MCP23017 SDA |
+| GPIO22 | SCL | BME280 SCL and MCP23017 SCL |
+
+Both devices share GPIO21 and GPIO22. They do not have separate I2C pins.
+
+| I2C device | Address | Purpose |
+| --- | --- | --- |
+| BME280 | `0x76` by default, configurable to `0x77` | Temperature, humidity and pressure |
+| MCP23017 | `0x20` | Eight wall-switch inputs |
+
+Check the voltage requirements on your breakout boards before applying power. Keep I2C pull-ups connected to 3.3 V, not 5 V. ESP32 GPIO pins are not 5 V tolerant.
+
+### 3. MCP23017: eight wall switches
+
+The wall switches do **not** connect directly to ESP32 GPIO pins. They connect to the MCP23017 GPIOA pins. The MCP23017 communicates with the ESP32 over I2C.
+
+For each switch, connect one contact to the listed MCP23017 input and the other contact to GND:
+
+| Wall switch | MCP23017 terminal | Toggles |
+| --- | --- | --- |
+| Switch 1 | GPA0 | Relay 1, Light |
+| Switch 2 | GPA1 | Relay 2, Fan |
+| Switch 3 | GPA2 | Relay 3 |
+| Switch 4 | GPA3 | Relay 4 |
+| Switch 5 | GPA4 | Relay 5 |
+| Switch 6 | GPA5 | Relay 6 |
+| Switch 7 | GPA6 | Relay 7 |
+| Switch 8 | GPA7 | Relay 8 |
+
+The firmware enables the MCP23017 input pull-ups and inverts the input state. Each switch contact therefore connects its GPA input to GND when closed. The code uses 50 ms debounce and toggles the matching relay whenever the switch state changes.
+
+**Important:** These are low-voltage dry-contact inputs only. Never connect mains voltage or a mains-live wire to GPA0 through GPA7, the MCP23017, or the ESP32. If you intend to reuse mains wall switches, use an appropriately rated isolated interface designed by a qualified electrician.
+
+### 4. PIR motion sensor
+
+The firmware expects an HC-SR501-style PIR signal on GPIO27:
+
+| PIR terminal | Connect to |
+| --- | --- |
+| OUT | ESP32 GPIO27 |
+| GND | ESP32 GND |
+| VCC | Supply required by your exact PIR module. HC-SR501 boards commonly use 5 V. |
+
+Confirm that the PIR OUT signal never exceeds 3.3 V before connecting it to GPIO27. When Auto Mode is enabled, detected motion turns Relay 1 (Light) on. When motion clears, the configured hold timer controls when the light turns off.
+
+### 5. MQ-2 analog indicator and voltage divider
+
+Do not connect MQ-2 AO directly to GPIO34 if it can exceed 3.3 V. The diagram shows a 10 kΩ and 20 kΩ divider for a module output that can reach 5 V:
+
+1. MQ-2 AO goes through a **10 kΩ** resistor to the ADC measurement point.
+2. The ADC measurement point connects to ESP32 GPIO34.
+3. A **20 kΩ** resistor connects the ADC measurement point to GND.
+4. MQ-2 GND and ESP32 GND must be common.
+5. Power the MQ-2 module according to its specifications. Many MQ-2 boards use 5 V.
+
+With this exact divider, set `mq2_divider_ratio: "1.5"` in `firmware/nodes/ryvo-room1-full.yaml` so the displayed voltage is scaled back to the module AO voltage. The current default is `"1.0"`, so it will not compensate for this divider until you change it.
+
+GPIO34 is input-only and is used only for this analog reading. The MQ-2 value is an uncalibrated voltage indicator. It is not a gas alarm, certified detector, or safety device, and it controls nothing.
+
+### Quick pin checklist
+
+| ESP32 pin | Connects to |
+| --- | --- |
+| GPIO16 | Relay IN1 |
+| GPIO17 | Relay IN2 |
+| GPIO18 | Relay IN3 |
+| GPIO19 | Relay IN4 |
+| GPIO23 | Relay IN5 |
+| GPIO25 | Relay IN6 |
+| GPIO26 | Relay IN7 |
+| GPIO33 | Relay IN8 |
+| GPIO21 | BME280 SDA and MCP23017 SDA |
+| GPIO22 | BME280 SCL and MCP23017 SCL |
+| GPIO27 | PIR OUT |
+| GPIO34 | MQ-2 AO through the voltage divider |
+| 3V3 | I2C module logic supply, if supported by both breakouts |
+| GND | Common low-voltage reference for connected modules |
+
+Before powering the assembly, check every connection against the pin labels printed on your specific modules. Do not connect mains wiring based on this logic-level diagram.
 
 ## Safety and recovery
 
