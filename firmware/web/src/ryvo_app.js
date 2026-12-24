@@ -4,6 +4,8 @@
   const NLU = globalThis.RyvoNLU;
   const Voice = globalThis.RyvoVoice;
   const Gemini = globalThis.RyvoGemini;
+  const Lang = globalThis.RyvoLang;
+  const Memory = globalThis.RyvoMemory;
 
   const DEFAULT_NAMES = [
     "Light",
@@ -135,6 +137,7 @@
   const savedTheme = safeGet("ryvo_theme", "");
   const voice = Voice.create({ defaultRate: 0.98, defaultPitch: 1.02 });
   const gemini = Gemini.create();
+  const memory = Memory.create({ storage: storageAvailable ? window.localStorage : null });
 
   const state = {
     theme: savedTheme === "dark" || savedTheme === "light" ? savedTheme : (prefersDark ? "dark" : "light"),
@@ -168,6 +171,15 @@
     conn: "connecting",
     lastSeen: 0,
     gotAnyState: false,
+    memories: memory.load(),
+    routineSlots: Array(6).fill(""),
+    routines: Array(6).fill(null),
+    routineRunning: null,
+    timeSynced: null,
+    nodeClock: "",
+    routineBusy: false,
+    rtEditSlot: -1,
+    rtDraft: null,
   };
 
   // Seed Gemini context from persisted chat history (last 6 plain-text messages)
@@ -668,7 +680,102 @@
     lockRow.append(lockMeta, el("span", "s-badge ok", "Locked"));
     lockSec.appendChild(lockRow);
 
-    sBody.append(swSec, themeSec, voiceSec, aiSec, histSec, lockSec);
+    // Routines section (saved and run on the ESP32)
+    const rtSec = el("div", "s-sec");
+    const rtHead = el("div", "s-head");
+    rtHead.appendChild(el("span", "s-title", "Routines"));
+    const rtSyncBadge = el("span", "s-badge", "…");
+    rtSyncBadge.id = "rtSyncBadge";
+    rtHead.appendChild(rtSyncBadge);
+    const rtSub = el("div", "s-sub", "Saved on Ryvo and run there, even with this page closed. Only switches and delays: a routine can never turn everything on. After a restart nothing switches on by itself and missed schedules are skipped.");
+    rtSub.id = "rtSub";
+    const rtRunLine = el("div", "s-rt-run");
+    rtRunLine.id = "rtRunLine";
+    const rtRunText = el("span", "");
+    rtRunText.id = "rtRunText";
+    const rtStopBtn = el("button", "s-btn-secondary", "Stop");
+    rtStopBtn.id = "rtStopBtn";
+    rtStopBtn.type = "button";
+    rtRunLine.append(rtRunText, rtStopBtn);
+    const rtList = el("div", "");
+    rtList.id = "rtList";
+    const rtForm = el("div", "s-rt-form");
+    rtForm.id = "rtForm";
+    const rtNameInput = document.createElement("input");
+    rtNameInput.type = "text";
+    rtNameInput.id = "rtNameInput";
+    rtNameInput.className = "s-field";
+    rtNameInput.placeholder = "Routine name (e.g. good night)";
+    rtNameInput.setAttribute("autocomplete", "off");
+    rtNameInput.maxLength = 24;
+    const rtStepList = el("div", "");
+    rtStepList.id = "rtStepList";
+    const rtAddStepBtn = el("button", "s-btn-secondary", "Add step");
+    rtAddStepBtn.id = "rtAddStepBtn";
+    rtAddStepBtn.type = "button";
+    const rtSchedRow = el("div", "s-rt-schedrow");
+    const rtSchedToggle = el("button", "s-toggle", "Daily");
+    rtSchedToggle.id = "rtSchedToggle";
+    rtSchedToggle.type = "button";
+    rtSchedToggle.setAttribute("aria-label", "Run daily at a set time");
+    const rtTimeInput = document.createElement("input");
+    rtTimeInput.type = "time";
+    rtTimeInput.id = "rtTimeInput";
+    rtTimeInput.className = "s-field s-time";
+    const rtDayWrap = el("div", "s-day-wrap");
+    rtDayWrap.id = "rtDayWrap";
+    ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].forEach((d, i) => {
+      const chip = el("button", "s-day-chip", d);
+      chip.type = "button";
+      chip.dataset.day = String(i);
+      chip.addEventListener("click", () => {
+        if (!state.rtDraft) return;
+        state.rtDraft.sched.days ^= 1 << i;
+        chip.classList.toggle("on", !!(state.rtDraft.sched.days & (1 << i)));
+      });
+      rtDayWrap.appendChild(chip);
+    });
+    rtSchedRow.append(rtSchedToggle, rtTimeInput, rtDayWrap);
+    const rtFormBtns = el("div", "s-btn-row");
+    const rtSaveBtn = el("button", "s-btn-primary", "Save to Ryvo");
+    rtSaveBtn.id = "rtSaveBtn";
+    rtSaveBtn.type = "button";
+    const rtCancelBtn = el("button", "s-btn-secondary", "Cancel");
+    rtCancelBtn.id = "rtCancelBtn";
+    rtCancelBtn.type = "button";
+    rtFormBtns.append(rtSaveBtn, rtCancelBtn);
+    rtForm.append(rtNameInput, rtStepList, rtAddStepBtn, rtSchedRow, rtFormBtns);
+    const rtBtns = el("div", "s-btn-row");
+    const rtNewBtn = el("button", "s-btn-primary", "New routine");
+    rtNewBtn.id = "rtNewBtn";
+    rtNewBtn.type = "button";
+    rtBtns.append(rtNewBtn);
+    rtSec.append(rtHead, rtSub, rtRunLine, rtList, rtForm, rtBtns);
+
+    // June's memory section (saved in this browser)
+    const memSec = el("div", "s-sec");
+    const memHead = el("div", "s-head");
+    memHead.appendChild(el("span", "s-title", "June's memory"));
+    memHead.appendChild(el("span", "s-badge ok", "This browser"));
+    const memSub = el("div", "s-sub", "June only remembers what you ask, and uses it in replies. Say \"remember that…\" or \"forget that\". Never store passwords or keys here.");
+    const memList = el("div", "");
+    memList.id = "memList";
+    const memAddRow = el("div", "s-rt-addrow");
+    const memInput = document.createElement("input");
+    memInput.type = "text";
+    memInput.id = "memInput";
+    memInput.className = "s-field";
+    memInput.placeholder = "Ask June to remember something";
+    memInput.setAttribute("autocomplete", "off");
+    const memAddBtn = el("button", "s-btn-primary", "Remember");
+    memAddBtn.id = "memAddBtn";
+    memAddBtn.type = "button";
+    memAddRow.append(memInput, memAddBtn);
+    const memCount = el("div", "s-sub", "0 of 50 saved");
+    memCount.id = "memCount";
+    memSec.append(memHead, memSub, memList, memAddRow, memCount);
+
+    sBody.append(swSec, themeSec, voiceSec, aiSec, rtSec, memSec, histSec, lockSec);
     sheet.append(sHead, sBody);
     backdrop.appendChild(sheet);
     document.body.appendChild(backdrop);
@@ -931,6 +1038,344 @@
       });
       row.append(inp, vis);
       wrap.appendChild(row);
+    }
+  }
+
+  // ----- Routines (ESP32) -----
+  function routineScheduleText(r) {
+    if (!r.time) return "Manual";
+    return `${NLU.daysDesc(r.days)} ${NLU.fmt12(r.time)}`;
+  }
+
+  function renderRoutines() {
+    const list = $("rtList");
+    if (!list) return;
+    const badge = $("rtSyncBadge");
+    if (badge) {
+      if (state.timeSynced === true) {
+        badge.textContent = state.nodeClock ? `Synced · ${state.nodeClock} IST` : "Time synced";
+        badge.className = "s-badge ok";
+      } else if (state.timeSynced === false) {
+        badge.textContent = "Time not synced";
+        badge.className = "s-badge err";
+      } else {
+        badge.textContent = "…";
+        badge.className = "s-badge";
+      }
+    }
+    const sub = $("rtSub");
+    if (sub) {
+      sub.textContent = state.timeSynced === false
+        ? "Warning: Ryvo's clock isn't synced, so daily schedules won't run yet. It syncs on its own over the internet. Routines run on Ryvo with this page closed, can never turn everything on, and after a restart nothing switches on by itself."
+        : "Saved on Ryvo and run there, even with this page closed. Only switches and delays: a routine can never turn everything on. After a restart nothing switches on by itself and missed schedules are skipped.";
+    }
+    const rl = $("rtRunLine");
+    if (rl) {
+      const run = state.routineRunning;
+      rl.classList.toggle("show", !!run);
+      if (run) {
+        const nm = (state.routines[run.slot] && state.routines[run.slot].name) || run.name || "Routine";
+        $("rtRunText").textContent = `Running "${nm}" — step ${Math.min(run.step + 1, run.of || run.step + 1)} of ${run.of || "?"}${run.wait > 0 ? `, ${fmtClock(run.wait)} left` : ""}`;
+      }
+    }
+    list.textContent = "";
+    for (let i = 0; i < 6; i++) {
+      const r = state.routines[i];
+      const row = el("div", "s-rt-row");
+      if (!r) {
+        row.appendChild(el("span", "s-rt-empty", `Slot ${i + 1} · empty`));
+        list.appendChild(row);
+        continue;
+      }
+      const meta = el("div", "s-rt-meta");
+      meta.appendChild(el("span", "s-rt-name", r.name));
+      meta.appendChild(el("span", "s-rt-sched", routineScheduleText(r)));
+      meta.appendChild(el("span", "s-rt-steps", NLU.describeSteps(r.steps, state.names)));
+      const acts = el("div", "s-rt-actions");
+      const runBtn = el("button", "s-btn-secondary", "Run");
+      runBtn.type = "button";
+      runBtn.addEventListener("click", async () => { await runRoutineCmd(i); });
+      const editBtn = el("button", "s-btn-secondary", "Edit");
+      editBtn.type = "button";
+      editBtn.addEventListener("click", () => { openRtEditor(i); });
+      const delBtn = el("button", "s-btn-danger", "Delete");
+      delBtn.type = "button";
+      delBtn.addEventListener("click", async () => {
+        if (delBtn.dataset.armed === "1") {
+          await deleteRoutineCmd(i);
+        } else {
+          delBtn.dataset.armed = "1";
+          delBtn.textContent = "Confirm?";
+          setTimeout(() => { delBtn.dataset.armed = ""; delBtn.textContent = "Delete"; }, 2500);
+        }
+      });
+      acts.append(runBtn, editBtn, delBtn);
+      row.append(meta, acts);
+      list.appendChild(row);
+    }
+  }
+
+  async function runRoutineCmd(i) {
+    if (state.routineBusy) return;
+    state.routineBusy = true;
+    try {
+      await apiFetch(`/button/Routine%20Run%20${i + 1}/press`, { method: "POST", body: "" });
+      clearError();
+      showToast("Routine started", "ok");
+    } catch (err) {
+      showError(`Could not start the routine: ${err.message}`);
+    } finally {
+      state.routineBusy = false;
+    }
+  }
+
+  async function deleteRoutineCmd(i) {
+    try {
+      await setTextRaw(`Routine Slot ${i + 1}`, "");
+      state.routineSlots[i] = "";
+      state.routines[i] = null;
+      renderRoutines();
+      showToast("Routine deleted", "ok");
+    } catch (err) {
+      showError(`Could not delete the routine: ${err.message}`);
+    }
+  }
+
+  function openRtEditor(slot) {
+    const r = slot >= 0 ? state.routines[slot] : null;
+    state.rtEditSlot = slot;
+    state.rtDraft = {
+      name: r ? r.name : "",
+      steps: r
+        ? r.steps.map((s) => s.wait
+          ? { kind: "wait", min: Math.max(1, Math.round(s.wait / 60)) }
+          : s.ch === 0 ? { kind: "alloff" } : { kind: "switch", ch: s.ch, act: s.act })
+        : [{ kind: "switch", ch: 1, act: 0 }],
+      sched: r && r.time
+        ? { on: true, time: r.time, days: r.days == null ? 127 : r.days }
+        : { on: false, time: "22:00", days: 127 },
+    };
+    renderRtForm();
+    $("rtForm").classList.add("open");
+    $("rtNameInput").focus();
+  }
+
+  function closeRtEditor() {
+    $("rtForm").classList.remove("open");
+    state.rtEditSlot = -1;
+    state.rtDraft = null;
+  }
+
+  function renderRtForm() {
+    const d = state.rtDraft;
+    if (!d) return;
+    $("rtNameInput").value = d.name;
+    const wrap = $("rtStepList");
+    wrap.textContent = "";
+    d.steps.forEach((st, idx) => {
+      wrap.appendChild(rtStepRow(st, idx));
+    });
+    $("rtSchedToggle").classList.toggle("on", d.sched.on);
+    $("rtSchedToggle").setAttribute("aria-pressed", String(d.sched.on));
+    $("rtTimeInput").value = d.sched.time;
+    $("rtTimeInput").disabled = !d.sched.on;
+    $("rtDayWrap").classList.toggle("dim", !d.sched.on);
+    [...$("rtDayWrap").children].forEach((chip) => {
+      const i = Number(chip.dataset.day || "0");
+      chip.classList.toggle("on", !!(d.sched.days & (1 << i)));
+    });
+  }
+
+  function rtStepRow(st, idx) {
+    const d = state.rtDraft;
+    const row = el("div", "s-step-row");
+    const kind = document.createElement("select");
+    kind.className = "s-field s-step-kind";
+    [["switch", "Switch"], ["alloff", "All off"], ["wait", "Wait"]].forEach(([v, t]) => {
+      const o = document.createElement("option");
+      o.value = v;
+      o.textContent = t;
+      if (st.kind === v) o.selected = true;
+      kind.appendChild(o);
+    });
+    kind.addEventListener("change", () => {
+      const nv = kind.value;
+      d.steps[idx] = nv === "wait" ? { kind: "wait", min: 10 } : nv === "alloff" ? { kind: "alloff" } : { kind: "switch", ch: 1, act: 0 };
+      renderRtForm();
+    });
+    const mid = el("div", "s-step-mid");
+    if (st.kind === "switch") {
+      const chSel = document.createElement("select");
+      chSel.className = "s-field";
+      for (let c = 1; c <= 8; c++) {
+        const o = document.createElement("option");
+        o.value = String(c);
+        o.textContent = `${c}. ${state.names[c - 1]}`;
+        if (st.ch === c) o.selected = true;
+        chSel.appendChild(o);
+      }
+      chSel.addEventListener("change", () => { st.ch = Number(chSel.value) || 1; });
+      const actSel = document.createElement("select");
+      actSel.className = "s-field";
+      [["1", "On"], ["0", "Off"]].forEach(([v, t]) => {
+        const o = document.createElement("option");
+        o.value = v;
+        o.textContent = t;
+        if (String(st.act) === v) o.selected = true;
+        actSel.appendChild(o);
+      });
+      actSel.addEventListener("change", () => { st.act = Number(actSel.value); });
+      mid.append(chSel, actSel);
+    } else if (st.kind === "wait") {
+      const minIn = document.createElement("input");
+      minIn.type = "number";
+      minIn.className = "s-field s-step-min";
+      minIn.min = "1";
+      minIn.max = "1440";
+      minIn.value = String(st.min || 10);
+      minIn.setAttribute("aria-label", "Wait minutes");
+      minIn.addEventListener("input", () => { st.min = Math.max(1, Math.min(1440, Number(minIn.value) || 10)); });
+      mid.append(minIn, el("span", "s-step-note", "minutes"));
+    } else {
+      mid.appendChild(el("span", "s-step-note", "Turns all 8 switches off"));
+    }
+    const del = el("button", "s-step-del", "×");
+    del.type = "button";
+    del.setAttribute("aria-label", "Remove step");
+    del.addEventListener("click", () => {
+      if (d.steps.length > 1) {
+        d.steps.splice(idx, 1);
+        renderRtForm();
+      }
+    });
+    row.append(kind, mid, del);
+    return row;
+  }
+
+  async function saveRtEditor() {
+    const d = state.rtDraft;
+    if (!d) return;
+    const name = $("rtNameInput").value.replace(/[|"/\\]/g, " ").replace(/\s+/g, " ").trim().slice(0, 24);
+    if (!name) { showToast("Give the routine a name", "err"); return; }
+    if (!d.steps.length) { showToast("Add at least one step", "err"); return; }
+    const steps = d.steps.map((s) =>
+      s.kind === "wait" ? { wait: Math.min(86400, Math.max(60, Math.round((s.min || 10) * 60))) }
+        : s.kind === "alloff" ? { ch: 0, act: 0 }
+          : { ch: Math.min(8, Math.max(1, s.ch | 0)), act: s.act ? 1 : 0 });
+    if (steps.length > 16) { showToast("Keep it to 16 steps or fewer", "err"); return; }
+    const schedOn = d.sched.on && /^\d{2}:\d{2}$/.test(d.sched.time);
+    const enc = NLU.encodeRoutine({
+      name,
+      steps,
+      time: schedOn ? d.sched.time : null,
+      days: schedOn ? (d.sched.days | 0) & 127 : null,
+    });
+    if (!enc) { showToast("That routine is too long to save", "err"); return; }
+    let slot = state.rtEditSlot;
+    if (slot < 0) {
+      slot = state.routines.findIndex((r) => !r);
+      if (slot < 0) { showToast("All 6 routine slots are full. Delete one first.", "err"); return; }
+    }
+    try {
+      await setTextRaw(`Routine Slot ${slot + 1}`, enc);
+      state.routineSlots[slot] = enc;
+      state.routines[slot] = NLU.decodeRoutine(enc);
+      closeRtEditor();
+      renderRoutines();
+      showToast("Saved to Ryvo", "ok");
+    } catch (err) {
+      showError(`Could not save the routine: ${err.message}`);
+    }
+  }
+
+  // ----- June's memory (this browser) -----
+  function renderMemoryList() {
+    const wrap = $("memList");
+    if (!wrap) return;
+    wrap.textContent = "";
+    if (!state.memories.length) {
+      wrap.appendChild(el("div", "s-sub", "Nothing saved yet. Say \"remember that the fan is above my desk\"."));
+      return;
+    }
+    state.memories.forEach((m, i) => {
+      const row = el("div", "s-rt-row");
+      const txt = el("span", "s-mem-text", m.text);
+      const acts = el("div", "s-rt-actions");
+      const editBtn = el("button", "s-btn-secondary", "Edit");
+      editBtn.type = "button";
+      editBtn.addEventListener("click", () => {
+        const inp = document.createElement("input");
+        inp.type = "text";
+        inp.className = "s-field";
+        inp.value = m.text;
+        inp.maxLength = 300;
+        const save = el("button", "s-btn-secondary", "Save");
+        save.type = "button";
+        const cancel = el("button", "s-btn-secondary", "Cancel");
+        cancel.type = "button";
+        const editRow = el("div", "s-step-row");
+        editRow.append(inp, save, cancel);
+        row.textContent = "";
+        row.appendChild(editRow);
+        inp.focus();
+        cancel.addEventListener("click", () => renderMemoryList());
+        save.addEventListener("click", () => {
+          const res = memory.editAt(i, inp.value);
+          if (res.ok) {
+            state.memories = res.list;
+            renderMemoryList();
+            updateMemoryCount();
+            showToast("Saved in this browser", "ok");
+          } else if (res.reason === "secret") {
+            showToast("June won't store passwords or keys", "err");
+          } else {
+            showToast(res.error || "Couldn't save", "err");
+          }
+        });
+      });
+      const delBtn = el("button", "s-btn-danger", "Delete");
+      delBtn.type = "button";
+      delBtn.addEventListener("click", () => {
+        if (delBtn.dataset.armed === "1") {
+          const res = memory.removeAt(i);
+          if (res.ok) {
+            state.memories = res.list;
+            renderMemoryList();
+            updateMemoryCount();
+          }
+        } else {
+          delBtn.dataset.armed = "1";
+          delBtn.textContent = "Confirm?";
+          setTimeout(() => { delBtn.dataset.armed = ""; delBtn.textContent = "Delete"; }, 2500);
+        }
+      });
+      acts.append(editBtn, delBtn);
+      row.append(txt, acts);
+      wrap.appendChild(row);
+    });
+  }
+
+  function updateMemoryCount() {
+    const c = $("memCount");
+    if (c) c.textContent = `${state.memories.length} of ${Memory.MAX_MEMORIES} saved`;
+  }
+
+  function addMemoryFromInput() {
+    const v = $("memInput").value.trim();
+    if (!v) return;
+    const res = memory.add(v);
+    if (res.ok) {
+      state.memories = res.list;
+      $("memInput").value = "";
+      renderMemoryList();
+      updateMemoryCount();
+      showToast("Saved in this browser", "ok");
+    } else if (res.reason === "secret") {
+      showToast("June won't store passwords or keys", "err");
+    } else if (res.reason === "full") {
+      showToast("Memory is full. Delete something first.", "err");
+    } else {
+      showToast(res.error || "Couldn't save", "err");
     }
   }
 
@@ -1212,6 +1657,30 @@
       } catch {}
       return;
     }
+    if (id.startsWith("text/Routine Slot ")) {
+      const idx = parseInt(id.slice("text/Routine Slot ".length), 10) - 1;
+      if (idx >= 0 && idx < 6) {
+        const raw = typeof rawState === "string" ? rawState : (typeof val === "string" ? val : "");
+        state.routineSlots[idx] = raw;
+        state.routines[idx] = NLU.decodeRoutine(raw);
+        renderRoutines();
+      }
+      return;
+    }
+    if (id === "text_sensor/Routine State") {
+      try {
+        const parsed = JSON.parse(typeof rawState === "string" && rawState ? rawState : (val || "{}"));
+        if (parsed && typeof parsed === "object") {
+          state.timeSynced = parsed.sync === 1 ? true : parsed.sync === 0 ? false : null;
+          state.nodeClock = typeof parsed.clk === "string" ? parsed.clk : "";
+          state.routineRunning = parsed.run && typeof parsed.run === "object" && Number.isFinite(parsed.run.slot) && parsed.run.slot >= 0 && parsed.run.slot < 6
+            ? { slot: parsed.run.slot, name: String(parsed.run.name || ""), step: Number(parsed.run.step) || 0, of: Number(parsed.run.of) || 0, wait: Number(parsed.run.wait) || 0 }
+            : null;
+          renderRoutines();
+        }
+      } catch {}
+      return;
+    }
     if (id === "switch/Auto Mode") {
       state.autoMode = Boolean(val);
     } else if (id === "sensor/Room Temperature") {
@@ -1274,6 +1743,8 @@
       ...RELAY_NAMES.map((n) => ["switch", n]),
       ["switch", "Auto Mode"],
       ["text_sensor", "Active Timers"],
+      ...Array.from({ length: 6 }, (_, i) => ["text", `Routine Slot ${i + 1}`]),
+      ["text_sensor", "Routine State"],
       ["binary_sensor", "BME280 Connected"],
       ["binary_sensor", "MCP23017 Connected"],
       ["binary_sensor", "Motion"],
@@ -1401,13 +1872,13 @@
     }
   }
 
-  function appendMsgDom(role, text, confirmLabel = "") {
+  function appendMsgDom(role, text, confirmLabel = "", cancelLabel = "Cancel") {
     const box = el("div", "msg " + role);
     box.appendChild(el("div", "", text));
     if (confirmLabel) {
       const row = el("div", "msg-confirm-row");
       const y = el("button", "s-btn-primary", confirmLabel);
-      const n = el("button", "s-btn-secondary", "Cancel");
+      const n = el("button", "s-btn-secondary", cancelLabel);
       y.type = "button";
       n.type = "button";
       const disable = () => { y.disabled = true; n.disabled = true; row.style.opacity = "0.45"; };
@@ -1427,8 +1898,8 @@
     return box;
   }
 
-  function addMsg(role, text, confirmLabel = "", speakIt = true, persist = true) {
-    const box = appendMsgDom(role, text, confirmLabel);
+  function addMsg(role, text, confirmLabel = "", speakIt = true, persist = true, cancelLabel = "Cancel") {
+    const box = appendMsgDom(role, text, confirmLabel, cancelLabel);
     if (persist) {
       state.chatHistory.push({ role, text: String(text || "").slice(0, 600) });
       persistChatHistory();
@@ -1545,6 +2016,9 @@
       timers: currentTimers(),
       memory: state.juneMemory,
       now: new Date(),
+      memories: state.memories.map((m) => m && m.text ? m.text : "").filter(Boolean),
+      routines: state.routines,
+      runningRoutine: state.routineRunning,
     };
   }
 
@@ -1552,6 +2026,7 @@
     const succeeded = [];
     const failed = [];
     const okRelays = [];
+    let memBlocked = null;
     for (const a of actions) {
       if (a.type === "switch") {
         state.busy[a.idx] = true;
@@ -1615,9 +2090,93 @@
         const r = await cancelAllTimersCmd();
         if (r.ok) succeeded.push("cancel all timers");
         else failed.push(r.error);
+      } else if (a.type === "memory_add") {
+        const res = memory.add(a.text);
+        if (res.ok) {
+          state.memories = res.list;
+          renderMemoryList();
+          updateMemoryCount();
+          succeeded.push("memory");
+        } else {
+          memBlocked = res.reason === "secret" ? "secret" : res.reason;
+          failed.push(res.reason === "secret" ? "That looks like a password or key, so I won't store it."
+            : res.reason === "full" ? "My memory is full. Delete something first."
+            : (res.error || "Couldn't save that memory."));
+        }
+      } else if (a.type === "memory_del") {
+        const res = memory.removeAt(a.idx);
+        if (res.ok) {
+          state.memories = res.list;
+          renderMemoryList();
+          updateMemoryCount();
+          succeeded.push("memory");
+        } else {
+          failed.push("Couldn't delete that memory.");
+        }
+      } else if (a.type === "memory_del_last") {
+        const res = memory.removeLast();
+        if (res.ok) {
+          state.memories = res.list;
+          renderMemoryList();
+          updateMemoryCount();
+          succeeded.push("memory");
+        } else {
+          failed.push("Nothing to forget.");
+        }
+      } else if (a.type === "routine_save") {
+        try {
+          await setTextRaw(`Routine Slot ${a.slot + 1}`, a.encoded);
+          state.routineSlots[a.slot] = a.encoded;
+          state.routines[a.slot] = NLU.decodeRoutine(a.encoded);
+          renderRoutines();
+          succeeded.push("routine");
+        } catch (err) {
+          failed.push(`Could not save the routine: ${err.message}`);
+        }
+      } else if (a.type === "routine_delete") {
+        try {
+          await setTextRaw(`Routine Slot ${a.slot + 1}`, "");
+          state.routineSlots[a.slot] = "";
+          state.routines[a.slot] = null;
+          renderRoutines();
+          succeeded.push("routine");
+        } catch (err) {
+          failed.push(`Could not delete the routine: ${err.message}`);
+        }
+      } else if (a.type === "routine_run") {
+        try {
+          await apiFetch(`/button/Routine%20Run%20${a.slot + 1}/press`, { method: "POST", body: "" });
+          clearError();
+          succeeded.push("routine");
+        } catch (err) {
+          failed.push(`Could not start the routine: ${err.message}`);
+        }
+      } else if (a.type === "routine_stop") {
+        try {
+          await apiFetch("/button/Routine%20Stop/press", { method: "POST", body: "" });
+          clearError();
+          succeeded.push("routine stop");
+        } catch (err) {
+          failed.push(`Could not stop the routine: ${err.message}`);
+        }
       }
     }
-    return { succeeded, failed, okRelays };
+    return { succeeded, failed, okRelays, memBlocked };
+  }
+
+  function replyBot(text, confirmLabel, cancelLabel, lang) {
+    let speakIt = true;
+    let langTag = null;
+    if (lang === "hi" || lang === "bn") {
+      langTag = lang === "hi" ? "hi-IN" : "bn-IN";
+      if (voice.hasVoiceFor && !voice.hasVoiceFor(langTag)) {
+        text = `${text} ${Lang.voiceNote(lang)}`;
+        speakIt = false;
+        langTag = null;
+      }
+    }
+    addMsg("bot", text, confirmLabel, false, true, cancelLabel || "Cancel");
+    if (speakIt) voice.speak(text, false, langTag);
   }
 
   async function handleJune(raw, fromConfirmBtn = false) {
@@ -1628,50 +2187,76 @@
     if (!fromConfirmBtn) addMsg("user", msg, "", false, true);
 
     const prevMemory = state.juneMemory;
-    const out = NLU.process(msg, buildNluCtx());
+    const ctx = buildNluCtx();
+    const routed = Lang && Lang.route ? Lang.route(msg, ctx) : { lang: "en", text: msg, meta: null };
+    const isNonEn = routed.lang === "hi" || routed.lang === "bn";
+    let out = null;
+    if (routed.text) out = NLU.process(routed.text, ctx);
 
-    if (out.handled || !gemini.hasKey()) {
-      if (out.actions && out.actions.length > 0) {
-        const { succeeded, failed, okRelays } = await executeActions(out.actions);
-        if (failed.length > 0) {
-          if (succeeded.length > 0) {
-            state.juneMemory = {
-              ...out.memory,
-              lastRelays: okRelays.length ? okRelays : prevMemory.lastRelays,
-            };
-            addMsg("bot", `Done for ${succeeded.join(", ")}. Something else failed. ${failed[0]}`);
-          } else {
-            state.juneMemory = { ...prevMemory, pendingConfirm: null };
-            addMsg("bot", `Nothing changed. ${failed[0]}`);
-          }
-          return;
-        }
+    if ((!out || !out.handled) && gemini.hasKey()) {
+      state.juneMemory = { ...prevMemory, pendingConfirm: null };
+      const thinkingBox = appendMsgDom("bot", routed.lang === "bn" ? "ভাবছি…" : (routed.lang === "hi" ? "सोच रही हूँ…" : "Thinking…"));
+      const aiRes = await gemini.chat(msg, ctx, executeGeminiTool);
+      if (thinkingBox && thinkingBox.parentNode) thinkingBox.parentNode.removeChild(thinkingBox);
+      syncAiControls();
+      let confirmLabel = "";
+      let cancelLabel = "Cancel";
+      if (aiRes.needsConfirmation) {
+        state.juneMemory.pendingConfirm = {
+          ...aiRes.needsConfirmation,
+          expiresAt: Date.now() + 60000,
+        };
+        confirmLabel = aiRes.needsConfirmation.type === "timer_all_on"
+          ? "Schedule all 8 on"
+          : "Turn all 8 on";
       }
-      state.juneMemory = out.memory;
-      const reply = !out.handled && !gemini.hasKey()
-        ? `${out.reply} Add a Gemini key in Settings to chat about anything.`
-        : out.reply;
-      addMsg("bot", reply, out.needsConfirmation ? (out.confirmLabel || "Turn all 8 on") : "");
+      replyBot(aiRes.reply || "I couldn't get a reply right now.", confirmLabel, cancelLabel, routed.lang);
       return;
     }
 
-    state.juneMemory = { ...prevMemory, pendingConfirm: null };
-    const thinkingBox = appendMsgDom("bot", "Thinking…");
-    const aiRes = await gemini.chat(msg, buildNluCtx(), executeGeminiTool);
-    if (thinkingBox && thinkingBox.parentNode) thinkingBox.parentNode.removeChild(thinkingBox);
-    syncAiControls();
-
-    let confirmLabel = "";
-    if (aiRes.needsConfirmation) {
-      state.juneMemory.pendingConfirm = {
-        ...aiRes.needsConfirmation,
-        expiresAt: Date.now() + 60000,
-      };
-      confirmLabel = aiRes.needsConfirmation.type === "timer_all_on"
-        ? "Schedule all 8 on"
-        : "Turn all 8 on";
+    if (!out) {
+      const rr = Lang.render({ handled: true, actions: [], memory: ctx.memory }, {}, ctx, routed.lang);
+      replyBot(rr.text, "", "Cancel", routed.lang);
+      return;
     }
-    addMsg("bot", aiRes.reply || "I couldn't get a reply right now.", confirmLabel);
+
+    if (isNonEn && routed.meta && routed.meta.memTextRaw) {
+      (out.actions || []).forEach((a) => {
+        if (a && a.type === "memory_add") a.text = routed.meta.memTextRaw;
+      });
+    }
+
+    if (out.actions && out.actions.length > 0) {
+      const { succeeded, failed, okRelays, memBlocked } = await executeActions(out.actions);
+      if (memBlocked === "secret") {
+        state.juneMemory = out.memory;
+        replyBot(isNonEn ? Lang.secretRefusal(routed.lang) : "I won't store passwords or keys in my memory.", "", "Cancel", routed.lang);
+        return;
+      }
+      if (failed.length > 0) {
+        if (succeeded.length > 0) {
+          state.juneMemory = {
+            ...out.memory,
+            lastRelays: okRelays.length ? okRelays : prevMemory.lastRelays,
+          };
+          addMsg("bot", `Done for ${succeeded.join(", ")}. Something else failed. ${failed[0]}`);
+        } else {
+          state.juneMemory = { ...prevMemory, pendingConfirm: null };
+          addMsg("bot", `Nothing changed. ${failed[0]}`);
+        }
+        return;
+      }
+    }
+    state.juneMemory = out.memory;
+    if (isNonEn) {
+      const rr = Lang.render(out, routed.meta || {}, ctx, routed.lang);
+      replyBot(rr.text, rr.confirmLabel, rr.cancelLabel || "Cancel", routed.lang);
+    } else {
+      const reply = !out.handled && !gemini.hasKey()
+        ? `${out.reply} Add a Gemini key in Settings to chat about anything.`
+        : out.reply;
+      replyBot(reply, out.needsConfirmation ? (out.confirmLabel || "Turn all 8 on") : "", "Cancel", "en");
+    }
   }
 
   function setupMic() {
@@ -1706,6 +2291,9 @@
     syncVoiceControls();
     syncAiControls();
     updateHistCount();
+    renderRoutines();
+    renderMemoryList();
+    updateMemoryCount();
     $("settingsBackdrop").classList.add("open");
   }
 
@@ -1845,6 +2433,54 @@
         : (gemini.getLastStorageError() || "Couldn't remove key.");
       showToast(ok ? "Key removed" : "Couldn't remove key", ok ? "ok" : "err");
       syncAiControls();
+    });
+
+    // Routines controls
+    $("rtNewBtn").addEventListener("click", () => {
+      if (state.routines.every((r) => r)) {
+        showToast("All 6 routine slots are full. Delete one first.", "err");
+        return;
+      }
+      openRtEditor(-1);
+    });
+    $("rtAddStepBtn").addEventListener("click", () => {
+      if (state.rtDraft && state.rtDraft.steps.length < 16) {
+        state.rtDraft.steps.push({ kind: "switch", ch: 1, act: 0 });
+        renderRtForm();
+      } else if (state.rtDraft) {
+        showToast("Keep it to 16 steps or fewer", "err");
+      }
+    });
+    $("rtSaveBtn").addEventListener("click", () => saveRtEditor());
+    $("rtCancelBtn").addEventListener("click", () => closeRtEditor());
+    $("rtNameInput").addEventListener("input", () => {
+      if (state.rtDraft) state.rtDraft.name = $("rtNameInput").value;
+    });
+    $("rtSchedToggle").addEventListener("click", () => {
+      if (!state.rtDraft) return;
+      state.rtDraft.sched.on = !state.rtDraft.sched.on;
+      renderRtForm();
+    });
+    $("rtTimeInput").addEventListener("input", () => {
+      if (state.rtDraft) state.rtDraft.sched.time = $("rtTimeInput").value || "22:00";
+    });
+    $("rtStopBtn").addEventListener("click", async () => {
+      try {
+        await apiFetch("/button/Routine%20Stop/press", { method: "POST", body: "" });
+        clearError();
+        showToast("Routine stopped", "ok");
+      } catch (err) {
+        showError(`Could not stop the routine: ${err.message}`);
+      }
+    });
+
+    // June's memory controls
+    $("memAddBtn").addEventListener("click", () => addMemoryFromInput());
+    $("memInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        addMemoryFromInput();
+      }
     });
 
     // Clear chat history

@@ -765,10 +765,222 @@ test("variety: no consecutive identical replies on repeated commands", () => {
 });
 
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// 13. Creator fact (Aritra Saha, who goes by Hrik)
+// ---------------------------------------------------------------------------
+test("creator: name and nickname answered offline", () => {
+  for (const q of ["who made you", "who created you", "who built you", "who is your maker", "who programmed you", "june who developed you"]) {
+    const r = run(q);
+    assert.ok(/aritra saha/i.test(r.reply), `${q}: ${r.reply}`);
+    assert.ok(/hrik/i.test(r.reply), `${q}: ${r.reply}`);
+    assert.equal(r.actions.length, 0, q);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 14. Memory commands (only stores when asked)
+// ---------------------------------------------------------------------------
+test("memory: remember stores the fact", () => {
+  const r = run("remember that the fan is above my desk");
+  assert.equal(r.actions.length, 1);
+  assert.equal(r.actions[0].type, "memory_add");
+  assert.equal(r.actions[0].text, "the fan is above my desk");
+  assert.ok(/fan is above my desk/i.test(r.reply));
+});
+
+test("memory: list memories and empty state", () => {
+  const r1 = run("what do you remember", { memories: ["the fan is above my desk", "wifi is airtel"] });
+  assert.ok(/2 things/.test(r1.reply), r1.reply);
+  assert.ok(/fan is above my desk/.test(r1.reply));
+  assert.equal(r1.actions.length, 0);
+  const r2 = run("what do you remember");
+  assert.ok(/don't have any memories/i.test(r2.reply), r2.reply);
+});
+
+test("memory: recall answers from stored memories", () => {
+  const r = run("where is the fan", { memories: ["the fan is above my desk"] });
+  assert.ok(/fan is above my desk/.test(r.reply), r.reply);
+  assert.equal(r.actions.length, 0);
+});
+
+test("memory: recall miss falls through to switch state question", () => {
+  const r = run("where is the fan", { memories: [] });
+  assert.ok(/on or off/i.test(r.reply), r.reply);
+  assert.equal(r.actions.length, 0);
+});
+
+test("memory: forget last and forget by topic", () => {
+  const r1 = run("forget that", { memories: ["the fan is above my desk"] });
+  assert.equal(r1.actions.length, 1);
+  assert.equal(r1.actions[0].type, "memory_del_last");
+  const r2 = run("forget the fan memory", { memories: ["the fan is above my desk", "wifi is airtel"] });
+  assert.equal(r2.actions.length, 1);
+  assert.equal(r2.actions[0].type, "memory_del");
+  assert.equal(r2.actions[0].idx, 0);
+});
+
+test("memory: ambiguous forget asks instead of deleting", () => {
+  const r = run("forget the wifi", { memories: ["wifi is airtel at home", "wifi is jio at college"] });
+  assert.equal(r.actions.length, 0);
+  assert.ok(/2 like that/i.test(r.reply), r.reply);
+});
+
+test("memory: forget with no match", () => {
+  const r = run("forget the homework", { memories: ["the fan is above my desk"] });
+  assert.equal(r.actions.length, 0);
+  assert.ok(/don't have a memory/i.test(r.reply), r.reply);
+});
+
+// ---------------------------------------------------------------------------
+// 15. Routine codec (wire format shared with the ESP32 engine)
+// ---------------------------------------------------------------------------
+test("codec: encode and decode roundtrip", () => {
+  const enc = NLU.encodeRoutine({ name: "good night", steps: [{ ch: 1, act: 0 }, { ch: 2, act: 1 }, { wait: 3600 }, { ch: 2, act: 0 }], time: "22:30", days: 127 });
+  assert.equal(enc, "good night|2230;1111111|1:0,2:1,w3600,2:0");
+  const dec = NLU.decodeRoutine(enc);
+  assert.equal(dec.name, "good night");
+  assert.equal(dec.time, "22:30");
+  assert.equal(dec.days, 127);
+  assert.deepEqual(dec.steps, [{ ch: 1, act: 0 }, { ch: 2, act: 1 }, { wait: 3600 }, { ch: 2, act: 0 }]);
+});
+
+test("codec: manual routine, all-off step, sanitizes name", () => {
+  const enc = NLU.encodeRoutine({ name: 'co"ol|\\x', steps: [{ ch: 0, act: 0 }], time: null, days: null });
+  assert.equal(enc, "co ol x|-|0:0");
+  const dec = NLU.decodeRoutine(enc);
+  assert.deepEqual(dec.steps, [{ ch: 0, act: 0 }]);
+  assert.equal(dec.time, null);
+});
+
+test("codec: rejects invalid routines", () => {
+  assert.equal(NLU.encodeRoutine({ name: "", steps: [{ ch: 1, act: 0 }] }), null);
+  assert.equal(NLU.encodeRoutine({ name: "x", steps: [] }), null);
+  assert.equal(NLU.encodeRoutine({ name: "x", steps: [{ ch: 9, act: 0 }] }), null);
+  assert.equal(NLU.encodeRoutine({ name: "x", steps: [{ ch: 0, act: 1 }] }), null, "all-on must be unencodable");
+  assert.equal(NLU.encodeRoutine({ name: "x", steps: [{ wait: 0 }] }), null);
+  assert.equal(NLU.encodeRoutine({ name: "x", steps: [{ wait: 86401 }] }), null);
+  assert.equal(NLU.decodeRoutine("x|-|1:9"), null);
+  assert.equal(NLU.decodeRoutine("x|-|w99999"), null);
+  assert.equal(NLU.decodeRoutine("x|9999;1111111|1:0"), null, "invalid hour");
+  assert.equal(NLU.decodeRoutine("x|-|"), null);
+  assert.equal(NLU.decodeRoutine(""), null);
+  assert.equal(NLU.decodeRoutine(null), null);
+});
+
+test("codec: 255-byte cap counts UTF-8 bytes and slices long names", () => {
+  const longName = "\u09ac\u09be\u0982\u09b2\u09be".repeat(6); // 30 Bengali chars
+  const many = Array.from({ length: 16 }, () => ({ wait: 86400 }));
+  const enc = NLU.encodeRoutine({ name: longName, steps: many, time: "22:30", days: 127 });
+  assert.ok(enc, "must encode with a capped name");
+  assert.equal(NLU.byteLen(enc) <= 255, true, `byteLen=${NLU.byteLen(enc)}`);
+  assert.equal([...NLU.decodeRoutine(enc).name].length, 24, "name sliced to 24 chars");
+  assert.equal(enc.split("|")[0].length, 24, "Bengali name sliced to 24 UTF-16 units");
+});
+
+// ---------------------------------------------------------------------------
+// 16. Routine chat commands
+// ---------------------------------------------------------------------------
+test("routine: create from the example phrasing", () => {
+  const r = run("create a routine called good night: light off, fan on, fan off after 1 hour");
+  assert.equal(r.actions.length, 1, r.reply);
+  const a = r.actions[0];
+  assert.equal(a.type, "routine_save");
+  assert.equal(a.slot, 0);
+  assert.equal(a.name, "good night");
+  assert.deepEqual(a.steps, [{ ch: 1, act: 0 }, { ch: 2, act: 1 }, { wait: 3600 }, { ch: 2, act: 0 }]);
+  assert.equal(a.encoded, "good night|-|1:0,2:1,w3600,2:0");
+  assert.equal(a.time, null);
+  assert.ok(/Saved routine good night/i.test(r.reply), r.reply);
+  assert.equal(r.actions.filter((x) => x.type === "switch").length, 0, "must not switch anything while saving");
+});
+
+test("routine: create with daily schedule and day words", () => {
+  const r1 = run("create a routine called good night: light off, fan on, fan off after 1 hour, every day at 10:30 pm");
+  assert.equal(r1.actions[0].time, "22:30");
+  assert.equal(r1.actions[0].days, 127);
+  assert.ok(/every day at 10:30 PM/.test(r1.reply), r1.reply);
+  const r2 = run("make a routine called morning: light on, weekdays at 6:30 am");
+  assert.equal(r2.actions[0].time, "06:30");
+  assert.equal(r2.actions[0].days, 31);
+  const r3 = run("create a routine called weekend clean: spare 3 on, weekends at 9 am");
+  assert.equal(r3.actions[0].days, 96);
+  assert.equal(r3.actions[0].steps[0].ch, 3);
+  const r4 = run("create a routine called monday tea: spare 4 on, monday at 7am");
+  assert.equal(r4.actions[0].days, 1);
+  assert.equal(r4.actions[0].time, "07:00");
+});
+
+test("routine: create never allows all-on steps", () => {
+  const r = run("create a routine called blast: turn everything on");
+  assert.equal(r.actions.length, 0);
+  assert.ok(/can't turn everything on/i.test(r.reply), r.reply);
+});
+
+test("routine: create asks when it can't follow a step", () => {
+  const r = run("create a routine called weird: do a dance");
+  assert.equal(r.actions.length, 0);
+  assert.ok(/couldn't follow/i.test(r.reply), r.reply);
+  const r2 = run("create a routine: light off");
+  assert.equal(r2.actions.length, 0);
+  assert.ok(/call this routine|name for this routine/i.test(r2.reply), r2.reply);
+});
+
+test("routine: multi-target and merged steps", () => {
+  const r = run("new routine called cool: light and fan off");
+  assert.deepEqual(r.actions[0].steps, [{ ch: 1, act: 0 }, { ch: 2, act: 0 }]);
+});
+
+test("routine: run, list, delete, stop", () => {
+  const gn = { name: "good night", steps: [{ ch: 1, act: 0 }], time: "22:30", days: 127 };
+  const rts = [gn, null, null, null, null, null];
+  const r1 = run("run good night", { routines: rts });
+  assert.equal(r1.actions.length, 1);
+  assert.equal(r1.actions[0].type, "routine_run");
+  assert.equal(r1.actions[0].slot, 0);
+  const r2 = run("run the good night routine", { routines: rts });
+  assert.equal(r2.actions[0].slot, 0);
+  const r3 = run("what routines do i have", { routines: rts });
+  assert.ok(/1 routine/.test(r3.reply) && /good night/.test(r3.reply), r3.reply);
+  assert.equal(r3.actions.length, 0);
+  const r4 = run("delete routine good night", { routines: rts });
+  assert.equal(r4.actions[0].type, "routine_delete");
+  assert.equal(r4.actions[0].slot, 0);
+  const r5 = run("cancel the routine", { routines: rts, runningRoutine: { slot: 0, name: "good night", step: 1, of: 4, wait: 3500 } });
+  assert.equal(r5.actions[0].type, "routine_stop");
+  const r6 = run("stop the routine", { routines: rts });
+  assert.equal(r6.actions.length, 0);
+  assert.ok(/No routine is running/.test(r6.reply), r6.reply);
+});
+
+test("routine: unknown routine name asks, empty state declines", () => {
+  const gn = { name: "good night", steps: [{ ch: 1, act: 0 }], time: null, days: null };
+  const rts = [gn, null, null, null, null, null];
+  const r1 = run("run movie mode", { routines: rts });
+  assert.equal(r1.actions.length, 0);
+  assert.ok(/No routine called movie mode/i.test(r1.reply), r1.reply);
+  const r2 = run("run movie mode");
+  assert.equal(r2.actions.length, 0);
+});
+
+test("routine: regression - bare good night stays all-off sleep", () => {
+  const r = run("good night");
+  assert.equal(r.actions.length, 1);
+  assert.equal(r.actions[0].type, "all_switches");
+  assert.equal(r.actions[0].action, "turn_off");
+});
+
+test("routine: step count cap", () => {
+  const long = Array.from({ length: 17 }, (_, i) => ({ ch: (i % 8) + 1, act: 0 }));
+  let body = long.map((s, i) => `${s.ch === 1 && i % 3 === 0 ? "light" : "fan"} off`).join(", ");
+  const r = run(`create a routine called long: ${body}`);
+  assert.equal(r.actions.length, 0);
+  assert.ok(/16 steps/i.test(r.reply), r.reply);
+});
+
 // Size report
 // ---------------------------------------------------------------------------
 const rawBytes = Buffer.byteLength(src, "utf8");
 const gzBytes = gz.length;
 const gz9Bytes = zlib.gzipSync(Buffer.from(src, "utf8"), { level: 9 }).length;
-assert.ok(rawBytes <= 23000, `File too large: ${rawBytes} bytes`);
+assert.ok(rawBytes <= 48000, `File too large: ${rawBytes} bytes`);
 console.log(`PASS: ${passed} tests passed (0 failed). june_nlu.js = ${rawBytes} bytes raw, ${gzBytes} bytes gzip (default), ${gz9Bytes} bytes gzip (-9).`);

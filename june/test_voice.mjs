@@ -102,13 +102,13 @@ function test(name, fn) {
   }
 }
 
-test("contract exports and compact file size (< 8 KB raw)", () => {
+test("contract exports and compact file size (< 12 KB raw)", () => {
   assert.ok(RyvoVoice && typeof RyvoVoice === "object");
   assert.equal(typeof RyvoVoice.create, "function");
   assert.equal(typeof RyvoVoice.rankVoices, "function");
   assert.equal(typeof RyvoVoice.sanitizeForSpeech, "function");
   assert.equal(RyvoVoice.PREVIEW_TEXT, "Hi, I'm June. Ready whenever you need me.");
-  assert.ok(Buffer.byteLength(sourceCode, "utf8") < 8192, `expected < 8192 bytes, got ${Buffer.byteLength(sourceCode, "utf8")}`);
+  assert.ok(Buffer.byteLength(sourceCode, "utf8") < 12288, `expected < 12288 bytes, got ${Buffer.byteLength(sourceCode, "utf8")}`);
 });
 
 test("rankVoices handles Android Chrome realistic list", () => {
@@ -554,6 +554,59 @@ test("graceful behavior when speechSynthesis, localStorage, or SpeechSynthesisUt
     assert.equal(vSandbox.isSupported(), false);
     assert.deepEqual([...vSandbox.getVoices()], []);
     assert.equal(vSandbox.speak("test"), false);
+  } finally {
+    if (prevUtt === undefined) delete globalThis.SpeechSynthesisUtterance;
+    else globalThis.SpeechSynthesisUtterance = prevUtt;
+  }
+});
+
+test("voiceForLang and hasVoiceFor resolve exact tag, base language, and miss cleanly", () => {
+  const bn = { voiceURI: "bn-IN-1", name: "Bangla Voice", lang: "bn-IN", localService: false };
+  const hi = { voiceURI: "hi-IN-1", name: "Hindi Voice", lang: "hi-IN", localService: false };
+  const en = { voiceURI: "en-IN-1", name: "Neerja Online (Natural)", lang: "en-IN", localService: false };
+  const synth = createMockSynth([bn, hi, en]);
+  const voice = RyvoVoice.create({ storage: createMockStorage(), synth });
+
+  assert.strictEqual(voice.voiceForLang("bn-IN").raw, bn);
+  assert.strictEqual(voice.voiceForLang("hi-IN").raw, hi);
+  assert.strictEqual(voice.voiceForLang("hi_IN").raw, hi, "underscore tags must normalize");
+  assert.strictEqual(voice.voiceForLang("bn").raw, bn, "base-language fallback");
+  assert.equal(voice.hasVoiceFor("bn-IN"), true);
+  assert.equal(voice.hasVoiceFor("hi"), true);
+  assert.equal(voice.hasVoiceFor("ta-IN"), false);
+  assert.equal(voice.hasVoiceFor(""), false);
+  assert.strictEqual(voice.voiceForLang("ta-IN"), null);
+  assert.strictEqual(voice.voiceForLang(null), null);
+});
+
+test("speak with langTag uses the matching native voice or refuses when absent", () => {
+  const prevUtt = globalThis.SpeechSynthesisUtterance;
+  globalThis.SpeechSynthesisUtterance = MockUtterance;
+  try {
+    const bn = { voiceURI: "bn-IN-1", name: "Bangla Voice", lang: "bn-IN", localService: false };
+    const hi = { voiceURI: "hi-IN-1", name: "Hindi Voice", lang: "hi-IN", localService: false };
+    const en = { voiceURI: "en-IN-1", name: "Neerja Online (Natural)", lang: "en-IN", localService: false };
+    const synth = createMockSynth([bn, hi, en]);
+    const voice = RyvoVoice.create({ storage: createMockStorage(), synth });
+
+    // Bengali reply: bn-IN voice with bn-IN lang tag
+    assert.equal(voice.speak("\u09b8\u09ac \u099a\u09be\u09b2\u09c1", true, "bn-IN"), true);
+    assert.equal(synth._spoken.length, 1);
+    assert.strictEqual(synth._spoken[0].voice, bn);
+    assert.equal(synth._spoken[0].lang, "bn-IN");
+
+    // Hindi reply: hi-IN voice with hi-IN lang tag
+    assert.equal(voice.speak("\u0906\u0920\u094b\u0902 \u091a\u093e\u0932\u0942", true, "hi-IN"), true);
+    assert.strictEqual(synth._spoken[1].voice, hi);
+    assert.equal(synth._spoken[1].lang, "hi-IN");
+
+    // No voice installed for the language: refuse rather than speak with the wrong voice
+    assert.equal(voice.speak("vanakkam", true, "ta-IN"), false);
+    assert.equal(synth._spoken.length, 2, "refused speech must not queue an utterance");
+
+    // Without a langTag, the selected (top-ranked) voice is used as before
+    assert.equal(voice.speak("All eight on", true), true);
+    assert.strictEqual(synth._spoken[2].voice, en);
   } finally {
     if (prevUtt === undefined) delete globalThis.SpeechSynthesisUtterance;
     else globalThis.SpeechSynthesisUtterance = prevUtt;

@@ -39,7 +39,24 @@ tSet:"Set {n} {a} in {d}{e}.|{n} {a} in {d}{e}.|Scheduled {n} {a} in {d}{e}.",tA
 tCanA:"Cleared all timers.|All timers cancelled.|Removed all timers.",tCan1:"Cancelled {n} timer.|Stopped {n} timer.|Removed {n} timer.",
 tNone:"No timers running.|Nothing scheduled.|No active timers.",time:"It is {t}.|Now {t}.|Time is {t}.",
 date:"Today is {d}.|It is {d}.|Date is {d}.",temp:`Room {v} ${DC}.|Temp {v} ${DC}.|{v} ${DC}.`,
-fb:"Try a switch, sensor, or timer.|Not sure what you mean.|Try light on or status."
+fb:"Try a switch, sensor, or timer.|Not sure what you mean.|Try light on or status.",
+madeBy:"I'm June, made by Aritra Saha, who goes by Hrik.|Aritra Saha, who goes by Hrik, made me.|Hrik, also known as Aritra Saha, built me. I'm June.",
+memAdd:"I'll remember that {t}.|Saved to my memory: {t}.|Noted, I'll remember that {t}.",
+memNone:"I don't have any memories yet. Say remember and I'll keep it.|Nothing saved yet. Tell me to remember something.",
+memDel:"Okay, I forgot: {t}.|Forgotten: {t}.|Deleted that memory: {t}.",
+memNo:"I don't have a memory like that.|No saved memory matches that.",
+memWhich:"I remember {n} like that. Say forget with more words, or edit in Settings.",
+memRecall:"You asked me to remember that {t}.|From my memory: {t}.|You told me: {t}.",
+rNone:"No routines yet. Say create a routine or add one in Settings.|You have no routines yet.",
+rRun:"Running {n}.|Started {n}.",
+rNoRun:"No routine called {n}.|I don't have a routine called {n}.",
+rAllOn:"Routines can't turn everything on. I can switch channels one at a time, or turn all off.|That step isn't allowed: a routine can never turn all 8 on.",
+rTooLong:"That routine is too long to save. Use fewer or shorter steps.",
+rMany:"Keep a routine to 16 steps or fewer.",
+rBad:"I couldn't follow: {c}. Try light off, fan on, or wait 10 minutes.",
+rName:"What should I call this routine?|What name for this routine?",
+rWhat:"What should it do? For example: light off, fan on, wait 1 hour, fan off.",
+rFull:"All 6 routine slots are full. Delete one first."
 };
 const SIT=[
 [/\b(?:good ?night|going to (?:sleep|bed)|bedtime|sleep time|i'?m sleepy)\b/,-1,"turn_off","sleep"],
@@ -49,6 +66,119 @@ const SIT=[
 [/\b(?:(?:hot|warm) in here|(?:too|so|really) (?:hot|warm)|it(?:'s|s| is) (?:hot|warm)|stuffy|need air)\b/,1,"turn_on","on"],
 [/\b(?:cold in here|(?:too|so|really) cold|it(?:'s|s| is) cold|chilly|freezing)\b/,1,"turn_off","off"]
 ];
+const RT_STEPS=16,RT_WAIT=86400,RT_LEN=255,RT_SLOTS=6;
+const DN_FULL=["mon","tues","weds","thurs","fri","sat","sun"];
+const DN_ABBR=["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
+const DI={mon:0,monday:0,tue:1,tues:1,tuesday:1,wed:2,weds:2,wednesday:2,thu:3,thur:3,thurs:3,thursday:3,fri:4,friday:4,sat:5,saturday:5,sun:6,sunday:6};
+const byteLen=s=>{let n=0;for(let i=0;i<s.length;i++){const c=s.codePointAt(i);n+=c<=0x7f?1:c<=0x7ff?2:c<=0xffff?3:4;if(c>0xffff)i++}return n};
+function fmt12(t){const[h,m]=t.split(":").map(Number),ap=h>=12?"PM":"AM";return`${h%12||12}:${String(m).padStart(2,"0")} ${ap}`}
+function daysDesc(d){if(d==null||d===127)return"every day";if(d===31)return"weekdays";if(d===96)return"weekends";const o=[];for(let i=0;i<7;i++)if(d&(1<<i))o.push(DN_ABBR[i]);return o.length===7?"every day":o.join(", ")}
+function describeSteps(st,ns){return st.map(s=>s.wait?`wait ${formatDuration(s.wait)}`:s.ch===0?"everything off":`${ns[s.ch-1]||"Switch "+s.ch} ${s.act?"on":"off"}`).join(", ")}
+function describeRoutine(r,ns){return`${r.name}: ${describeSteps(r.steps,ns)}${r.time?` (runs ${daysDesc(r.days)} at ${fmt12(r.time)})`:""}`}
+function encodeRoutine(o){
+if(!o||typeof o.name!=="string")return null;
+const name=o.name.replace(/[|\\"/\r\n\t]/g," ").replace(/\s+/g," ").trim().slice(0,24);
+const steps=Array.isArray(o.steps)?o.steps:[];
+if(!name||!steps.length)return null;
+const toks=[];
+for(const s of steps){
+if(s&&Number.isInteger(s.wait)&&s.wait>0&&s.wait<=RT_WAIT){toks.push("w"+s.wait);continue}
+const ch=Number(s&&s.ch),act=Number(s&&s.act);
+if(ch===0&&act===0){toks.push("0:0");continue}
+if(Number.isInteger(ch)&&ch>=1&&ch<=8&&(act===0||act===1)){toks.push(ch+":"+act);continue}
+return null;
+}
+let sched="-";
+if(typeof o.time==="string"&&/^\d{2}:\d{2}$/.test(o.time)){
+const dm=Number.isInteger(o.days)?(o.days|0)&127:127;
+sched=o.time.replace(":","")+";"+DN_FULL.map((_,i)=>(dm&(1<<i))?"1":"0").join("");
+}
+const out=`${name}|${sched}|${toks.join(",")}`;
+return byteLen(out)<=RT_LEN?out:null;
+}
+function decodeRoutine(raw){
+if(typeof raw!=="string")return null;
+const s=raw.trim();
+if(!s)return null;
+const p=s.split("|");
+if(p.length!==3)return null;
+const name=p[0].trim();
+if(!name||name.length>24)return null;
+let time=null,days=null;
+if(p[1]!=="-"){
+const q=p[1].split(";");
+if(q.length!==2)return null;
+if(!/^\d{4}$/.test(q[0])||!/^[01]{7}$/.test(q[1]))return null;
+const hh=+q[0].slice(0,2),mm=+q[0].slice(2);
+if(hh>23||mm>59)return null;
+time=`${q[0].slice(0,2)}:${q[0].slice(2)}`;
+days=parseInt(q[1],2);
+if(!time)return null;
+}
+const steps=[];
+for(const tk of p[2].split(",")){
+let m;
+if((m=/^w(\d{1,5})$/.exec(tk))){const w=+m[1];if(w<1||w>RT_WAIT)return null;steps.push({wait:w});continue}
+if(tk==="0:0"){steps.push({ch:0,act:0});continue}
+if((m=/^([1-8]):([01])$/.exec(tk))){steps.push({ch:+m[1],act:+m[2]});continue}
+return null;
+}
+if(!steps.length||steps.length>RT_STEPS)return null;
+return{name,steps,time,days};
+}
+function parseSchedule(t){
+let days=0,dayHit=false,time=null;const phrases=[];
+const cut=(re,fn)=>{t=t.replace(re,(...a)=>{const r=fn(...a);if(r!==false){if(a[0]&&a[0].trim())phrases.push(a[0].toLowerCase());has=1}return" "})};
+let has=false;
+cut(/\b(?:every ?day|everyday|daily|each day|all days?|every single day)\b/gi,()=>{days=127});
+cut(/\bweek ?days?\b/gi,()=>{days|=31});
+cut(/\bweek ?ends?\b/gi,()=>{days|=96});
+cut(/\b(?:mon|tues|wed|weds|thu|thur|thurs|fri|sat|sun)(?:day)?\s*(?:to|through|thru|-|until)\s*(?:mon|tues|wed|weds|thu|thur|thurs|fri|sat|sun)(?:day)?\b/gi,(m,a,b)=>{const ia=DI[a.toLowerCase()],ib=DI[b.toLowerCase()];if(ia==null||ib==null)return false;let i=ia;do{days|=1<<i;i=(i+1)%7}while(i!==ib);});
+cut(/\b(?:mon(?:day)?|tues(?:day)?|tue|wed(?:s|nesday)?|thur(?:s|sday)?|thu|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\b/gi,m=>{const k=DI[m.toLowerCase()];if(k==null)return false;days|=1<<k;dayHit=true;});
+cut(/\b(?:at\s+|around\s+|by\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/gi,(m,h,mm,ap)=>{h=+h;mm=mm?+mm:0;if(h<1||h>12||mm>59)return false;let hh=ap.toLowerCase()==="pm"?(h===12?12:h+12):(h===12?0:h);time=`${String(hh).padStart(2,"0")}:${String(mm).padStart(2,"0")}`;});
+if(!time)cut(/\bat\s+(\d{1,2}):(\d{2})\b/gi,(m,h,mm)=>{h=+h;mm=+mm;if(h>23||mm>59)return false;time=`${String(h).padStart(2,"0")}:${String(mm).padStart(2,"0")}`;});
+if(!time)cut(/\b(?:at\s+)?noon\b/gi,()=>{time="12:00";});
+if(!time)cut(/\b(?:at\s+)?midnight\b/gi,()=>{time="00:00";});
+if(!time)return{time:null,days:null,phrases};
+return{time,days:dayHit||has?(days||127):127,phrases};
+}
+function parseRoutineSteps(b,ns){
+const spans=[];const rd=new RegExp(DB,"g");let d;
+while((d=rd.exec(b)))spans.push([d.index,d.index+d[0].length]);
+const inSp=i=>spans.some(s=>i>=s[0]&&i<s[1]);
+const parts=[];let last=0;const rs=/[,;]|\bthen\b|\band\b|\bafter that\b/g;let sm;
+while((sm=rs.exec(b))){if(inSp(sm.index))continue;parts.push(b.slice(last,sm.index));last=sm.index+sm[0].length}
+parts.push(b.slice(last));
+const one=txt=>{
+const seg=trm(String(txt).replace(/^(?:and|then|also|please|first|next)\s+/,""));
+if(!seg)return null;
+const seg2=seg.replace(/\bturns\b/g,"turn").replace(/\bswitches\b/g,"switch");
+if(/^(?:wait|hold|pause|delay)\b/.test(seg2)){const w=parseDuration(seg2.replace(/^(?:wait|hold|pause|delay)\s*(?:for\s*)?/,""));return w&&w<=RT_WAIT?{steps:[{wait:w}]}:null}
+const dur=exDur(seg2);
+const rest=dur?trm(dur.rest.replace(/\b(?:after|in|within|later)\b\s*$/,"")):seg2;
+const t=resT(rest,ns),a=getAct(rest);
+if(a&&a!=="toggle"&&(t.xs.length||t.all)){
+if(t.all&&a==="turn_on")return{allOn:1};
+const out=dur?[{wait:Math.min(RT_WAIT,dur.sec)}]:[];
+t.all?out.push({ch:0,act:0}):t.xs.forEach(x=>out.push({ch:x+1,act:a==="turn_on"?1:0}));
+return{steps:out};
+}
+if(!a&&t.xs.length)return{targets:t.xs};
+if(dur&&!rest)return{steps:[{wait:Math.min(RT_WAIT,dur.sec)}]};
+const pure=parseDuration(seg2);
+if(pure){const rem=trm(seg2.replace(new RegExp(DB,"g")," ").replace(/\b(?:for|of|wait|hold|pause|delay)\b/g," "));if(!rem)return{steps:[{wait:Math.min(RT_WAIT,pure)}]}}
+return null;
+};
+const steps=[];const bad=[];let allOn=false;
+for(let i=0;i<parts.length;i++){
+let r=one(parts[i]);
+if(r&&r.targets&&i+1<parts.length){const r2=one(parts[i]+" and "+parts[i+1]);if(r2&&r2.steps){steps.push(...r2.steps);i++;continue}}
+if(r&&r.allOn){allOn=true;continue}
+if(r&&r.steps)steps.push(...r.steps);
+else if(trm(parts[i]))bad.push(trm(parts[i]).slice(0,40));
+}
+return{steps,bad,allOn};
+}
 const createMemory=()=>({lastRelays:[],lastAction:null,lastTimerRelays:[],pendingConfirm:null,lastVariant:{}});
 const A=Array.isArray,isN=x=>typeof x==="number",uS=u=>u[0]==="h"?3600:u[0]==="m"?60:1,sp=n=>" ".repeat(n);
 const cR=(a,lo,hi)=>A(a)?a.filter(i=>i>=lo&&i<=hi):[];
@@ -114,6 +244,11 @@ const askA=a=>a.t==="s"?`Which spare channel? ${jn(a.c.map(i=>`Spare ${i+1}`))}.
 function process(rawText,ctx={}){
 const ns=ALL.map(i=>String(ctx.names?.[i]??"").trim()||DEF[i]),rl=A(ctx.relays)&&ctx.relays.length===8?ctx.relays:Array(8).fill(null),tm=A(ctx.timers)?ctx.timers:[];
 const now=ctx.now instanceof Date?ctx.now:new Date(isN(ctx.now)?ctx.now:Date.now()),ms=now.getTime(),mem=cloneM(ctx.memory);
+const memL=A(ctx.memories)?ctx.memories.map(x=>String(x||"").trim()).filter(x=>x):[];
+const rtL=A(ctx.routines)?ctx.routines.slice(0,6):[];
+while(rtL.length<6)rtL.push(null);
+const rtN=rtL.filter(r=>r&&r.name);
+const rtIdx=q=>{q=norm(q||"").replace(/\broutines?\b/g," ").replace(/["']/g,"").trim();if(!q)return -1;for(let i=0;i<6;i++){const r=rtL[i];if(r&&norm(r.name)===q)return i}if(q.length<3)return -1;for(let i=0;i<6;i++){const r=rtL[i];if(r&&norm(r.name).includes(q))return i}return -1};
 let actions=[],rep=[],needsConfirmation=false,confirmLabel="",fbHit=false;
 const add=o=>actions.push(o),say=s=>rep.push(s),tNm=ch=>ch===9?"all switches":ns[ch-1],P=(k,v)=>say(pick(mem,k,v));
 const sw=(i,a)=>add({type:"switch",idx:i,action:a}),aSw=a=>add({type:"all_switches",action:a}),tc=t=>add({type:"timer_cancel",target:t}),ts=(t,a,s)=>add({type:"timer_set",target:t,action:a,seconds:s});
@@ -125,6 +260,31 @@ if(mem.pendingConfirm){const p=mem.pendingConfirm;mem.pendingConfirm=null;if(R_C
 if(/^(?:never ?mind|forget it|scratch that)$/.test(st))return done(pick(mem,"canC"));
 st=st.replace(/^(?:no,? wait|wait,? no|actually,? no)[,! ]*/,"");
 if(!st&&wk0!==cl)return done(pick(mem,"greet"));if(/\b(?:never ?mind|forget it)$/.test(st)&&st.split(" ").length>2)return done(pick(mem,"canC"));
+if(/\b(?:create|make|set up|add|build)\b.*\broutines?\b|\broutines?\b.*\b(?:create|make|set up|add|build)\b|\bnew\s+routines?\b|\broutines?\s+(?:called|named)\b/.test(st)){
+let name="",body="";
+const km=/(?:called|named)\s+([^:,;]+?)(?=\s*[:,]|\s+(?:that|where|which|with)\b|$)/.exec(st);
+if(km){name=trm(km[1]);body=st.slice(km.index+km[0].length)}
+else{const km2=/\b(?:create|make|set up|add|build|new)\b(?:\s+(?:a|an|the|my))?\s+(.+?)\s+routines?\b/.exec(st);if(km2){name=trm(km2[1]);body=st.slice(km2.index+km2[0].length)}else body=st.replace(/^.*?\broutines?\b/,"")}
+body=trm(body.replace(/^[\s:,]+/,"").replace(/^(?:that|where|which)\s+/,"").replace(/\bturns\b/g,"turn").replace(/\bswitches\b/g,"switch"));
+const sched=parseSchedule(body);
+sched.phrases.forEach(p=>{body=trm(body.split(p).join(" "))});
+name=name.replace(/\broutines?\b/g,"").replace(/["']/g,"").replace(/^(?:a|an|the|my)\s+/,"").replace(/\s+/g," ").trim().slice(0,24).replace(/^(?:a|an|the|my)$/,"");
+if(!name)say(pick(mem,"rName"));
+else if(!body)say(pick(mem,"rWhat"));
+else{const pr=parseRoutineSteps(body,ns);
+if(pr.allOn)say(pick(mem,"rAllOn"));
+else if(pr.bad.length)say(pick(mem,"rBad",{c:pr.bad[0]}));
+else if(!pr.steps.length)say(pick(mem,"rWhat"));
+else if(pr.steps.length>RT_STEPS)say(pick(mem,"rMany"));
+else{const enc=encodeRoutine({name,steps:pr.steps,time:sched.time,days:sched.days});
+if(!enc)say(pick(mem,"rTooLong"));
+else{let slot=-1;
+for(let i=0;i<6;i++){if(rtL[i]&&norm(rtL[i].name)===norm(name)){slot=i;break}}
+if(slot<0)for(let i=0;i<6;i++){if(!rtL[i]){slot=i;break}}
+if(slot<0)say(pick(mem,"rFull"));
+else{add({type:"routine_save",slot,name,steps:pr.steps,time:sched.time,days:sched.days,encoded:enc});say(`Saved routine ${name}: ${describeSteps(pr.steps,ns)}.${sched.time?` It runs ${daysDesc(sched.days)} at ${fmt12(sched.time)}.`:` Say run ${name} to use it.`}`)}}}}
+return done();
+}
 const cls=splitC(st),neg={},sitU=[];let pNeg=0;
 for(let i=0;i<cls.length;i++){
 const rc=cls[i].t,sep=i?cls[i-1].s:"",c=trm(rc.replace(/^(?:please|kindly|just|actually|instead|and|or) /g,"").replace(/ please$/,"")),h=r=>r.test(c);if(!c)continue;
@@ -134,6 +294,19 @@ pNeg=0;
 if(h(/^(?:hi|hello|hey|yo|greetings|good (?:morning|afternoon|evening)|how are you|what'?s up)(?: there)?$/)){const m=/(morning|afternoon|evening)/.exec(c);m?P("tod",{g:m[1],G:m[1][0].toUpperCase()+m[1].slice(1)}):P(h(/how/)?"howru":"greet");continue}
 if(h(/^(?:thanks|thank you|awesome|cool|great)(?: june)?$/)){P("thanks");continue}
 if(h(/\b(?:help|what can you do|commands|examples)\b/)){say("Speak naturally, chain actions, say turn it off for context, set timers, check sensors, or use negations like do not touch the light. I ask before turning all eight on.");continue}
+if(h(/\bwho (?:made|created|built|developed|wrote|programmed|coded|designed)\b.*\byou\b|\byour (?:maker|creator|developer|author|designer)\b|who made june\b/)){P("madeBy");continue}
+if(h(/\bwhat do you (?:remember|know)\b/)||h(/\bdo you remember\b/)||h(/\b(?:list|show|tell) me?(?: my| the)? memories?\b/)||h(/\bmy memories\b/)){if(memL.length){say(`I remember ${memL.length} ${memL.length===1?"thing":"things"}: ${memL.slice(0,10).map((x,i)=>`${i+1}) ${x}`).join("; ")}${memL.length>10?` (and ${memL.length-10} more)`:""}. You can edit them in Settings.`)}else P("memNone");continue}
+if(h(/\b(?:remember|note|keep in mind)\b/)&&!h(/\b(?:what|which|list|show|tell)\b.*\b(?:remember|memories)\b/)){const rm=/(?:remember|note|keep in mind)\b(?:\s+(?:that|this|it))?\s*[:,]?\s*(.+)$/i.exec(c);const txt=rm?trm(rm[1]):"";if(!txt){say("Remember what?");continue}const t=txt.slice(0,300);add({type:"memory_add",text:t});say(pick(mem,"memAdd",{t}));continue}
+if(h(/\bforget\b/)||(h(/\b(?:delete|remove|clear)\b/)&&h(/\bmemor(?:y|ies)\b/))){const fq=trm(c.replace(/^.*?\b(?:forget|delete|remove|clear)\b/,"").replace(/\b(?:that|this|it|memory|memories|memorized|saved|about|the|my|from|thing)\b/g," "));if(!memL.length)P("memNone");else if(!fq){add({type:"memory_del_last"});say(pick(mem,"memDel",{t:memL[memL.length-1]}))}else{const toks=fq.split(/\s+/).filter(w=>w.length>=3);const hits=[];memL.forEach((x,i)=>{const xl=x.toLowerCase();if(toks.some(w=>xl.includes(w)))hits.push(i)});if(hits.length===1){add({type:"memory_del",idx:hits[0]});say(pick(mem,"memDel",{t:memL[hits[0]]}))}else if(hits.length>1)say(pick(mem,"memWhich",{n:hits.length}));else P("memNo")}continue}
+if(memL.length&&(h(/^where\b/)||h(/\bwhere\b/)||h(/^why\b/)||h(/^what\b/))&&!h(/\b(?:turn|switch|put|flip|toggle|kill|shut|cancel|stop|timer|time|date|temp|humid|press|motion|mq|gas|status|auto|on|off|routine)\b/)){const qs=c.replace(/\b(?:where|what|why|is|are|was|were|the|a|an|my|me|did|i|you|do|does|know|tell|about|again|please|it)\b/g," ");const toks=qs.split(/\s+/).filter(w=>w.length>=3);if(toks.length){let bi=-1,bs=0;memL.forEach((x,i)=>{const xl=x.toLowerCase();let sc=0;toks.forEach(w=>{xl.includes(w)&&sc++});if(sc>bs){bs=sc;bi=i}});if(bi>=0&&bs>=1){say(pick(mem,"memRecall",{t:memL[bi]}));continue}}}
+if(h(/\broutines?\b/)){
+if(h(/\b(?:what|which|list|show|tell|how many)\b/)&&!h(/\b(?:create|make|add|new|delete|remove|erase|drop|run|build)\b/)){say(rtN.length?`You have ${rtN.length} routine${rtN.length===1?"":"s"}. ${rtN.map(r=>describeRoutine(r,ns)).join("; ")}.`:"No routines yet. Say create a routine or add one in Settings.");continue}
+if(h(/\b(?:stop|cancel|abort|end|halt)\b/)){const run=ctx.runningRoutine&&typeof ctx.runningRoutine==="object"?ctx.runningRoutine:null;if(run&&run.slot>=0){add({type:"routine_stop"});say(`Stopped ${run.name||"the routine"}.`)}else say("No routine is running.");continue}
+if(h(/\b(?:stop|cancel|abort|end|halt)\b/)){const run=ctx.runningRoutine&&typeof ctx.runningRoutine==="object"?ctx.runningRoutine:null;if(run&&run.slot>=0){add({type:"routine_stop"});say(`Stopped ${run.name||"the routine"}.`)}else say("No routine is running.");continue}
+if(h(/\b(?:delete|remove|erase|drop|clear)\b/)){const q=trm(c.replace(/^.*?\b(?:delete|remove|erase|drop|clear)\b/,"").replace(/\broutines?\b/g," "));const i=rtIdx(q);if(i>=0){add({type:"routine_delete",slot:i});say(`Deleted routine ${rtL[i].name}.`)}else say(rtN.length?`No routine called ${q||"that"}. You have: ${rtN.map(r=>r.name).join(", ")}.`:"No routines to delete.");continue}
+if(h(/\b(?:run|trigger|launch|execute|play|start|begin)\b/)){if(!rtN.length){P("rNone");continue}const q=trm(c.replace(/^.*?\b(?:run|trigger|launch|execute|play|start|begin)\b/,"").replace(/\b(?:the|my|please|now|up)\b/g," "));if(!q){say(`Run which routine? You have: ${rtN.map(r=>r.name).join(", ")}.`);continue}const i=rtIdx(q);if(i>=0){add({type:"routine_run",slot:i});say(pick(mem,"rRun",{n:rtL[i].name}))}else say(pick(mem,"rNoRun",{n:q})+` You have: ${rtN.map(r=>r.name).join(", ")}.`);continue}
+}
+if(h(/\b(?:run|trigger|launch|execute|play)\b/)&&rtN.length){const q=trm(c.replace(/^.*?\b(?:run|trigger|launch|execute|play)\b/,"").replace(/\b(?:the|my|please|now|routine)\b/g," "));if(!q)say(`Run which routine? You have: ${rtN.map(r=>r.name).join(", ")}.`);else{const i=rtIdx(q);i>=0?(add({type:"routine_run",slot:i}),say(pick(mem,"rRun",{n:rtL[i].name}))):say(pick(mem,"rNoRun",{n:q})+` You have: ${rtN.map(r=>r.name).join(", ")}.`)}continue}
 const sit=SIT.find(([r])=>h(r));if(sit){const[,x,a,k]=sit;x<0?(aSw("turn_off"),sL(ALL,"all_off"),P(k)):(sw(x,a),sL([x],a),P(k,{n:ns[x],e:""}),sitU.push({idx:x,action:a,repIdx:rep.length-1}));continue}
 if(h(/^(?:do (?:that|it) again|repeat(?: that)?|same again|again)$/)){const la=mem.lastAction,lr=mem.lastRelays;say(!la?"Nothing to repeat.":la==="all_on"||(la==="turn_on"&&lr.length===8)?askAll("all_on"):la==="all_off"?(aSw("turn_off"),"All off again."):lr.length?(lr.forEach(x=>sw(x,la)),`Repeating for ${nof(lr,ns)}.`):"Which switch?");continue}
 if(h(/\b(?:cancel|stop|clear|remove|delete|abort)\b/)&&(h(/\b(?:timers?|countdowns?)\b/)||(h(/\b(?:it|that|this)\b/)&&mem.lastTimerRelays.length&&!h(/\b(?:turn|switch)\b/)))){
@@ -163,8 +336,602 @@ const tmOn=actions.filter(a=>a.type==="timer_set"&&a.action===1),tmSet=new Set()
 if(needsConfirmation){actions=[];const p=mem.pendingConfirm;rep=[p&&p.type==="timer_all_on"?`Confirm all eight on in ${formatDuration(p.seconds)}?`:pick(mem,"askOn")]}else if(new Set(actions.filter(t1).map(a=>a.idx)).size===8){actions=[];rep=[askAll("all_on")]}else if(tmSet.size===8){actions=[];rep=[askAll("timer_all_on",tmOn[0].seconds)]}
 return done(undefined,!(fbHit&&rep.length===1&&!actions.length&&!needsConfirmation));
 }
-G.RyvoNLU={process,createMemory,parseDuration,formatDuration};
+G.RyvoNLU={process,createMemory,parseDuration,formatDuration,encodeRoutine,decodeRoutine,parseSchedule,parseRoutineSteps,describeSteps,describeRoutine,fmt12,daysDesc,byteLen,ROUTINE_LIMITS:{steps:RT_STEPS,wait:RT_WAIT,len:RT_LEN,slots:RT_SLOTS}};
 })(typeof globalThis!=="undefined"?globalThis:window);
+
+/* --- june_lang.js --- */
+((G)=>{
+"use strict";
+const BN_R=/[\u0980-\u09FF]/,HI_R=/[\u0900-\u097F]/;
+const BND="০১২৩৪৫৬৭৮৯",HID="०१२३४५६७८९";
+const DEF=["Light","Fan","Spare 3","Spare 4","Spare 5","Spare 6","Spare 7","Spare 8"];
+const convDig=s=>s.replace(/[০-৯]/g,c=>String(BND.indexOf(c))).replace(/[०-९]/g,c=>String(HID.indexOf(c)));
+const A=Array.isArray;
+const U0="(?<![\\p{L}\\p{N}\\p{M}])",U1="(?![\\p{L}\\p{N}\\p{M}])";
+const HI_LAT=new Set("kar karo kardo kariye kijiye chalu chaloo jalao jala jalado bujha bujhao bujhado band bandh bund mat nahi nahin batti pankha pankhaa sab sabkuch kaun kaunsa kitna kitne kahan kaha kab kyun kyo kaise yaad bhool radd mita routine banao bana banaiye subah raat shaam dopahar baje ghanta ghante minat minute minit sekand aadha adha dedh roj rozz pratidin somwar sombar mangalwar budhwar guruwar shukrawar shaniwar ravivar".split(" "));
+const BN_LAT=new Set("koro kor korun chalu chaloo jalao jala nivo nivao nivhe neba nebhe bondho bondh mat bati baati batti pakha pakhha pakhi shob sob sobkichu koto kothay keno kemon mone bhule radd muchhe mucho muchai routine banao banaiye banan toiri sokal sokale raat sondha sondhe bikele dupure baje ghonta ghanti minit minut sekend aadha adha dedh roj protidin sombar mongolbar budhbar brihospotibar shukrobar shonibar robibar".split(" "));
+
+function detect(text){
+const t=String(text||"");
+const bnN=(t.match(/[\u0980-\u09FF]/g)||[]).length,hiN=(t.match(/[\u0900-\u097F]/g)||[]).length;
+if(bnN||hiN)return{lang:bnN>=hiN?"bn":"hi",script:"native"};
+const toks=t.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+let hi=0,bn=0;
+for(const w of toks){if(HI_LAT.has(w))hi++;if(BN_LAT.has(w))bn++}
+if(hi||bn)return{lang:bn>hi?"bn":hi>bn?"hi":"hi",script:"latin"};
+return{lang:"en",script:"latin"};
+}
+
+const RP=(p,rep)=>[new RegExp(p,"gi"),rep];
+const PH=[
+RP(`${U0}(?:कितने?|kitne|kitna)\\s*(?:बजे|baje)${U1}`,"what time"),
+RP(`${U0}(?:কটা|কয়টা|koto|koyta)\\s*(?:বাজে|baje)${U1}`,"what time"),
+RP(`${U0}याद\\s*रख(?:ो|ना|िए|ूँ)${U1}|yaad rakh(?:na|o)?${U1}`,"remember"),
+RP(`${U0}भूल\\s*जा(?:ओ|ना)?${U1}|bhool ja(?:o|na)?${U1}`,"forget"),
+RP(`${U0}\u09AE\u09A8\u09C7\\s*\u09B0(?:\u0996\u09CB|\u09BE\u0996\u09CB|\u09BE\u0996\u09A8|\u09C7\u0996\u09CB)${U1}|mon\\s*e?\\s*rakho${U1}`,"remember"),
+RP(`${U0}মনে\\s*আছে${U1}|mon\\s*ache${U1}`,"do you remember"),
+RP(`${U0}ভুলে\\s*(?:যাও|জাও)${U1}|bhule\\s*ja(?:o)?${U1}`,"forget"),
+RP(`${U0}(?:रूटीन|रूटिन|রুটিন|routine|rutine)\\s*(?:चलाओ|चलाना|চালাও|চালান|chalao)${U1}`,"run routine"),
+RP(`(?:रूटीन|रूटिन|রুটিন|routine)\\s*(?:बनाओ|बना\\s*दो|बनाना|বানাও|বানান|বানিয়ে\\s*দাও|banao)\\s*([^-:,;]{2,40})`,(m,n)=>`create a routine called ${n.replace(/^[\s:,]+|[\s:]+$/g,"").trim()}`),
+RP(`${U0}([^-:,;]{2,40}?)\\s*(?:रूटीन|रूटिन|রুটিন|routine)\\s*(?:बनाओ|बना\\s*दो|বানাও|বানান|banao)${U1}`,(m,n)=>`create a routine called ${n.trim()}`),
+RP(`${U0}(?:सब\\s*कुछ|सबकुछ|सारे\\s*स्विच|সবকিছু|সব\\s*সুইচ|sab\\s*kuch|shob\\s*kichu)${U1}`,"everything"),
+RP(`${U0}(?:आधा|aadha|adha)\\s*(?:घंटा|घंटे|ghant[ae]?|ঘণ্টা|ঘন্টা|ghonta|ghanti)${U1}`,"half an hour"),
+RP(`${U0}(?:डेढ़|dedh|দেড়)\\s*(?:घंटा|घंटे|ghant[ae]?|ঘণ্টা|ঘন্টা|ghonta|ghanti)${U1}`,"90 minutes"),
+RP(`${U0}(?:एक|ek|এক)\\s*(?:घंटा|घंटे|ghant[ae]?|ঘণ্টা|ঘন্টা|ghonta|ghanti|hour)${U1}`,"1 hour"),
+RP(`${U0}(?:दो|দুই|dui)\\s*(?:घंटा|घंटे|ghant[ae]?|ঘণ্টা|ঘন্টা|ghonta|ghanti|hours)${U1}`,"2 hours"),
+RP(`${U0}(?:तीन|teen|তিন|tin)\\s*(?:घंटे?|ghant[ae]?|ঘণ্টা?|ghonta|hours?)${U1}`,"3 hours"),
+RP(`${U0}(?:दस|das|দশ|dosh)\\s*(?:मिनट|minat|minit|মিনিট|minutes?|mins?)${U1}`,"10 minutes"),
+RP(`${U0}(?:पांच|पाँच|paanch|panch|পাঁচ|panch)\\s*(?:मिनट|minat|minit|মিনিট|minutes?|mins?)${U1}`,"5 minutes"),
+RP(`${U0}(?:पंद्रह|pandrah|পনেরো|ponero)\\s*(?:मिनट|minat|মিনিট|minutes?)${U1}`,"15 minutes"),
+RP(`${U0}(?:बीस|bees|বিশ|bish)\\s*(?:मिनट|minat|মিনিট|minutes?)${U1}`,"20 minutes"),
+RP(`${U0}(?:तीस|tees|ত্রিশ|trish|tis)\\s*(?:मिनट|minat|মিনিট|minutes?)${U1}`,"30 minutes"),
+RP(`${U0}(?:पैंतालीस|paintalis|পঁয়তাল্লিশ|ponyatalish)\\s*(?:मिनट|minat|মিনিট|minutes?)${U1}`,"45 minutes"),
+RP(`${U0}(\\d+)\\s*(?:घंटे?|ghant[ae]?|ঘণ্টা|ঘন্টা|ghonta|ghanti|hours?|hrs?)\\s*(?:के\\s*)?(?:बाद|baad|পরে?|pore|por)${U1}`,"in $1 hours"),
+RP(`${U0}(\\d+)\\s*(?:मिनट|minat|minit|মিনিট|minutes?|mins?)\\s*(?:के\\s*)?(?:बाद|baad|পরে?|pore|por)${U1}`,"in $1 minutes"),
+RP(`${U0}(\\d+)\\s*(?:मिनट|minat|মিনিট|minutes?|mins?)\\s*में${U1}`,"in $1 minutes"),
+RP(`${U0}(\\d+)\\s*(?:सेकंड|sekand|সেকেন্ড|seconds?|secs?)\\s*(?:बाद|baad|পরে?|pore|por)${U1}`,"in $1 seconds"),
+RP(`${U0}(?:रात|शाम|दोपहर|raat|shaam|dopahar|রাত|সন্ধ্যা|দুপুর|বিকেল)\\s*(\\d{1,2})(?::(\\d{2}))?\\s*(?:बजे|বাজে|টায়|টা|baje)?`,(m,h,mm)=>`at ${h}:${mm||"00"} pm`),
+RP(`${U0}(?:सुबह|भोर|subah|সকাল|ভোর|sokal?e?)\\s*(\\d{1,2})(?::(\\d{2}))?\\s*(?:बजे|বাজে|টায়|টা|baje)?`,(m,h,mm)=>`at ${h}:${mm||"00"} am`),
+RP(`${U0}(\\d{1,2})(?::(\\d{2}))?\\s*(?:बजे|বাজে|টায়|টা)\\s*(?:रात|शाम|raat|রাত|সন্ধ্যা)`,(m,h,mm)=>`at ${h}:${mm||"00"} pm`),
+RP(`${U0}(\\d{1,2})(?::(\\d{2}))?\\s*(?:बजे|বাজে|টায়|টা)\\s*(?:सुबह|subah|সকাল)`,(m,h,mm)=>`at ${h}:${mm||"00"} am`),
+RP(`${U0}(?:रोज|रोज़|प्रतिदिन|हर\\s*रोज|roj|pratidin|রোজ|প্রতিদিন)${U1}`,"every day"),
+RP(`${U0}(?:सप्ताह\\s*के?\\s*दिन|हफ़्ते\\s*के?\\s*दिन|weekdays)${U1}`,"weekdays"),
+RP(`${U0}(?:वीकेंड|सप्ताहांत|উইকেন্ড|weekends?)${U1}`,"weekends"),
+];
+
+const EXACT={};
+const PRE={};
+const add=(map,src,dst)=>{src.split("|").forEach(k=>{map[k]=dst})};
+add(EXACT,"लाइट|লাইট|बत्ती|बत्ति|बल्ब|বাতি|বাল্ব|light|lite|batti|bati|baati|bulb","light");
+add(EXACT,"पंखा|पंखी|फ्यान|ফ্যান|পাখা|পাখি|fan|pankha|pankhha|pakha|pakhha|pakhi","fan");
+add(EXACT,"चालू|चालु|ऑन|অন|চালু|on|chalu|chaloo","on");
+add(EXACT,"बंद|ऑफ|অফ|বন্ধ|off|band|bandh|bund|bondho|bondh","off");
+add(EXACT,"क्या|किस|কী|কি|kya","what");
+add(EXACT,"है|हैं|আছে|ache|hai|hain","is");
+add(EXACT,"कौन|কোন|কোনটা|kaun|kon","which");
+add(EXACT,"कितने|कितना|কত|koto|kitna|kitne","how much");
+add(EXACT,"कहाँ|कहां|কোথায়|kothay|kahan|kaha","where");
+add(EXACT,"क्यों|কেন|keno|kyun|kyo","why");
+add(EXACT,"कब|কখন|kab|kokhon","when");
+add(EXACT,"कैसे|কেমন|kemon|kaise","how");
+add(EXACT,"मत|mat","don't");
+add(EXACT,"नहीं|नही|ना|না|nahi|nahin|na","don't");
+add(EXACT,"सब|सबकुछ|सारे|সব|সবকিছু|sab|sob|shob|sabkuch","everything");
+add(EXACT,"समय|टाइम|সময়|টাইম|time","time");
+add(EXACT,"तापमान|তাপমাত্রা|temperature","temperature");
+add(EXACT,"नमी|আর্দ্রতা|humidity","humidity");
+add(EXACT,"स्टेटस|हालत|स्थिति|স্ট্যাটাস|অবস্থা|status","status");
+add(EXACT,"गैस|গ্যাস|gas","gas");
+add(EXACT,"मोशन|हलचल|নড়াচড়া|মোশন|motion","motion");
+add(EXACT,"रूटीन|रूटिन|রুটিন|routine|rutine","routine");
+add(EXACT,"सुबह|ভোর|subah","am");
+add(EXACT,"रात|রাত|raat","pm");
+add(EXACT,"शाम|सन्ध्यা|shaam","pm");
+add(EXACT,"दोपहर|দুপুর|dupur|dopahar","pm");
+add(EXACT,"बिकेल|bikele","pm");
+add(EXACT,"सोमवार|सोम|সোমবার|সোম|somwar|sombar|monday","monday");
+add(EXACT,"मंगलवार|मंगल|মঙ্গলবার|মঙ্গল|mongolbar|tuesday","tuesday");
+add(EXACT,"बुधवार|बुध|বুধবার|বুধ|budhwar|budhbar|wednesday","wednesday");
+add(EXACT,"गुरुवार|गुरु|बृहस्पतिवार|बृहस्पति|বৃহস্পতিবার|বৃহস্পতি|guruwar|thursday","thursday");
+add(EXACT,"शुक्रवार|शुक्र|শুক্রবার|শুক্র|shukrawar|shukrobar|friday","friday");
+add(EXACT,"शनिवार|शनि|শনিবার|শনি|shaniwar|shonibar|saturday","saturday");
+add(EXACT,"रविवार|रवि|রবিবার|রবি|ravivar|ravibar|sunday","sunday");
+add(EXACT,"करो|कर|कीजिए|करें|करना|करदो|कि|করো|কর|করুন|করেন|কোরো|কোর|করে|karo|kar|kardo|kariye|kijiye|koro|kor|korun|chalao|ki|কি","");
+add(EXACT,"दाओ|दे|dao|de|dawa","");
+add(EXACT,"जलाओ|जला|জ্বালাও|জ্বালা|জ্বালান|jalao|jala","on");
+add(EXACT,"बुझाओ|बुझा|বুঝাও|বুঝা|নিভাও|নিভা|নিভিয়ে|নেভা|nivao|nivo|nivhe|neba|bujhao|bujha","off");
+add(EXACT,"চালাও|চালান","on");
+add(EXACT,"बनाओ|बना|बनाना|बनाइए|বানাও|বানান|বানা|তৈরি|banao|bana|banaiye|toiri","create");
+add(EXACT,"मिटाओ|मिटा|মুছে|মুছো|মিটা|mitao|mucho|muchhe","delete");
+add(EXACT,"रद्द|রদ্দ|radd","cancel");
+add(EXACT,"थाक|থাক|thak|thaak","cancel");
+add(EXACT,"দেখাও|dekhao|dikha","show");
+add(EXACT,"बताओ|बता|বলো|batao|bolo","tell");
+add(EXACT,"लिस्ट|লিস্ট|list","list");
+add(EXACT,"टॉगल|টগল|toggle","toggle");
+add(PRE,"जला|ज्बाल|জ্বাল","on");
+add(PRE,"बुझा|बुझ|বুঝা|নিভ|নেভ","off");
+
+function mapTok(w){
+if(!w)return w;
+const lw=w.toLowerCase();
+if(EXACT[lw]!==undefined)return EXACT[lw];
+for(const k in PRE){if(k.length>=3&&lw.startsWith(k))return PRE[k]}
+return null;
+}
+
+function toEnglish(raw){
+let t=String(raw||"").trim();
+if(!t)return null;
+t=convDig(t);
+for(const[re,rep]of PH)t=typeof rep==="function"?t.replace(re,rep):t.replace(re,rep);
+const parts=t.split(/(\s+)/);
+const out=[];
+for(let i=0;i<parts.length;i++){
+const seg=parts[i];
+if(!seg.trim()){out.push(seg);continue}
+const m=/^([^\p{L}\p{N}\p{M}]*)([\s\S]*?)([^\p{L}\p{N}\p{M}]*)$/u.exec(seg);
+const core=m?m[2]:seg;
+const e1=m?m[1]:"",e2=m?m[3]:"";
+let rep=mapTok(core);
+if(rep===null)rep=BN_R.test(core)||HI_R.test(core)?core:core.toLowerCase();
+out.push(e1+rep+e2);
+}
+t=out.join("").replace(/\s+/g," ").trim();
+t=t.replace(/(?:^|(?<=\s))(?:am|pm)\s+(\d{1,2})(?::(\d{2}))?(?=\s|$)/g,(m,a,h,mm)=>`${h}:${mm||"00"} ${a}`);
+t=t.replace(/\bwhat\s+(on|off)\s+is\b/gi,"what is $1");
+return t||null;
+}
+
+function metaOf(t){
+const h=r=>r.test(t);
+return{
+on:h(/\bon\b/),off:h(/\boff\b/),toggle:h(/\btoggle\b/),
+everything:h(/\beverything\b|\ball\b/),
+neg:h(/\bdon'?t\b/),remember:h(/\bremember\b/),forget:h(/\bforget\b/),
+memList:h(/\bmemor|do you remember/),
+status:h(/\bstatus\b/)||h(/\bwhat (?:is|are)?\s*on\b/)||h(/\bwhat(?:'s| is) on\b/),
+time:h(/\bwhat time\b|\bthe time\b|^time$/),
+question:h(/\b(?:where|what|which|how|who|why)\b/),
+routine:h(/\broutine/),create:h(/\bcreate\b/),run:h(/\brun\b/),del:h(/\bdelete\b/),stop:h(/\b(?:stop|cancel)\b/),
+routineList:h(/\broutine/)&&(h(/\blist\b|\bshow\b|\btell\b|\bwhat\b|\bwhich\b|\bhow many\b/))&&!h(/\bcreate\b|\brun\b|\bdelete\b|\bstop\b/),
+onOff:h(/\b(?:on|off)\b/)
+};
+}
+
+const T_HI={
+on:["{n} चालू कर दिया।","ठीक है, {n} चालू।","{n} अब चालू है।"],
+off:["{n} बंद कर दिया।","ठीक है, {n} बंद।","{n} अब बंद है।"],
+tog:["{n} टॉगल कर दिया।","{n} की स्थिति बदल दी।"],
+allOff:["सब बंद कर दिया।","सब कुछ बंद।"],
+askOn:["क्या मैं सब आठों स्विच चालू कर दूँ?","सब आठ चालू करने हैं? हाँ कहें।"],
+doneOn:["सब आठों चालू कर दिए।"],
+tAOnD:["सब आठों स्विच {d} में चालू होंगे।"],
+canC:["कोई बात नहीं, कुछ नहीं छुआ।","रद्द कर दिया।"],
+exp:["बहुत देर हो गई, कुछ नहीं किया।"],
+neg:["छोड़ दिया, कुछ नहीं छुआ।","जैसा था वैसा ही रहने दिया।"],
+which:["कौन सा स्विच?","किसे चालू या बंद करूँ?"],
+tSet:["{n} {a} हो जाएगा {d} में।","{d} में {n} {a}।"],
+tCan:["टाइमर रद्द कर दिया।","टाइमर हटा दिया।"],
+time:["अभी समय {t} है।","समय {t} हुआ।"],
+fb:["मैं समझ नहीं पाया। जैसे: पंखा चालू करो, लाइट बंद करो।"],
+statusAll:["सारे स्विच बंद हैं।"],
+statusOn:["चालू: {l}।"],
+statusUn:["स्विच की स्थिति पता नहीं।"],
+memAdd:["याद रख लिया: {t}।","ठीक है, याद रखूँगा: {t}।"],
+memDel:["भूल गया।","मिटा दिया।"],
+memNone:["अभी कुछ याद नहीं है। याद रखो कहें, मैं रख लूँगा।"],
+memList:["मुझे {n} बातें याद हैं: {l}।"],
+memRecall:["आपने कहा था: {t}।","मेरी याद से: {t}।"],
+rSaved:["रूटीन '{n}' सेव कर दिया: {s}।"],
+rSched:" यह {d} {t} को चलेगा।",
+rRun:["रूटीन '{n}' चालू कर दिया।"],
+rDel:["रूटीन '{n}' हटा दिया।"],
+rStop:["रूटीन रोक दिया।"],
+rNoStop:["कोई रूटीन नहीं चल रहा।"],
+rList:["आपकी {n} रूटीन: {l}।"],
+rNone:["अभी कोई रूटीन नहीं है। रूटीन बनाओ कहें या Settings में जोड़ें।"],
+made:["मैं जून हूँ। मुझे अरित्र साहा ने बनाया, जो 'हृक' कहलाते हैं।","मेरे निर्माता अरित्र साहा हैं, जो 'हृक' नाम से जाने जाते हैं।"],
+secret:"पासवर्ड, पिन या कीज़ कुछ भी मैं याद नहीं रखती।",
+voiceMissing:"(इस फ़ोन में हिंदी आवाज़ नहीं है, इसलिए यह जवाब बोल नहीं पाऊँगी।)",
+confirmBtn:"सभी 8 चालू करें",cancelBtn:"रद्द करें",confirmBtnT:"सभी 8 शेड्यूल करें",
+and:"और",every:"रोज़",wk:"हफ़्ते के दिन",we:"वीकेंड",
+days:["सोम","मंगल","बुध","गुरु","शुक्र","शनि","रवि"],
+hr:"घंटा",hrs:"घंटे",min:"मिनट",sec:"सेकंड",
+slot:["भोर","सुबह","दोपहर","शाम","रात"],
+wait:"रुको",alloff:"सब बंद",
+toStr:{on:"चालू",off:"बंद"}
+};
+const T_BN={
+on:["{n} চালু করলাম।","ঠিক আছে, {n} চালু।","{n} এখন চালু।"],
+off:["{n} বন্ধ করলাম।","ঠিক আছে, {n} বন্ধ।","{n} এখন বন্ধ।"],
+tog:["{n} টগল করলাম।","{n} এর অবস্থা বদলে দিলাম।"],
+allOff:["সব বন্ধ করলাম।","সবকিছু বন্ধ।"],
+askOn:["সব ৮টা সুইচ চালু করব?","সব আটটা চালু করতে বলো?"],
+doneOn:["সব আটটা চালু করলাম।"],
+tAOnD:["সব আটটা সুইচ {d} পরে চালু হবে।"],
+canC:["ঠিক আছে, কিছু করিনি।","বাতিল করলাম।"],
+exp:["অনেক দেরি হয়ে গেছে, কিছু করিনি।"],
+neg:["ছেড়ে দিলাম, কিছু ছুঁচি না।","যেমন ছিল তেমনই রাখলাম।"],
+which:["কোন সুইচ?","কোনটা চালু বা বন্ধ করব?"],
+tSet:["{d} পরে {n} {a} হবে।","{n} {a} হবে {d} পরে।"],
+tCan:["টাইমার বাতিল করলাম।","টাইমার মুছে দিলাম।"],
+time:["এখন সময় {t}।","সময় হয়েছে {t}।"],
+fb:["বুঝতে পারিনি। যেমন: পাখা চালু করো, লাইট বন্ধ করো।"],
+statusAll:["সব সুইচ বন্ধ।"],
+statusOn:["চালু: {l}।"],
+statusUn:["সুইচের অবস্থা জানি না।"],
+memAdd:["মনে রাখলাম: {t}।","ঠিক আছে, মনে রাখব: {t}।"],
+memDel:["ভুলে গেলাম।","মুছে দিলাম।"],
+memNone:["এখনো কিছু মনে নেই। 'মনে রেখো' বললে রেখে দেব।"],
+memList:["আমার {n} টা কথা মনে আছে: {l}।"],
+memRecall:["তুমি বলেছিলে: {t}।","আমার মনে পড়ছে: {t}।"],
+rSaved:["রুটিন '{n}' সেভ করলাম: {s}।"],
+rSched:" এটা {d} {t} এ চলবে।",
+rRun:["রুটিন '{n}' চালু করলাম।"],
+rDel:["রুটিন '{n}' মুছে দিলাম।"],
+rStop:["রুটিন থামিয়ে দিলাম।"],
+rNoStop:["কোনো রুটিন চলছে না।"],
+rList:["তোমার {n} টা রুটিন: {l}।"],
+rNone:["এখনো কোনো রুটিন নেই। 'রুটিন বানাও' বলো বা Settings এ যোগ করো।"],
+made:["আমি জুন। আমাকে বানিয়েছেন অরিত্র সাহা, যিনি 'হৃক' নামে পরিচিত।","আমার নির্মাতা অরিত্র সাহা, যিনি 'হৃক' নামে পরিচিত।"],
+secret:"পাসওয়ার্ড, পিন বা কি কিছুই আমি মনে রাখি না।",
+voiceMissing:"(এই ফোনে বাংলা ভয়েস নেই, তাই এই উত্তরটা পড়ে শোনাতে পারছি না।)",
+confirmBtn:"সব ৮টি চালু করো",cancelBtn:"বাতিল",confirmBtnT:"সব ৮টি শিডিউল করো",
+and:"এবং",every:"রোজ",wk:"সপ্তাহের দিনগুলো",we:"উইকেন্ড",
+days:["সোম","মঙ্গল","বুধ","বৃহঃ","শুক্র","শনি","রবি"],
+hr:"ঘণ্টা",hrs:"ঘণ্টা",min:"মিনিট",sec:"সেকেন্ড",
+slot:["ভোর","সকাল","দুপুর","বিকেল","রাত"],
+wait:"অপেক্ষা",alloff:"সব বন্ধ",
+toStr:{on:"চালু",off:"বন্ধ"}
+};
+
+const vc={};
+const T_of=l=>l==="hi"?T_HI:T_BN;
+function pickL(l,k){const a=T_of(l)[k];vc[l+k]=((vc[l+k]??-1)+1)%a.length;return a[vc[l+k]]}
+const fill=(s,p)=>s.replace(/\{(\w+)\}/g,(_,x)=>p&&p[x]!==undefined?p[x]:"");
+function numL(n,l){n=String(n);return l==="bn"?n.replace(/\d/g,d=>BND[+d]):l==="hi"?n.replace(/\d/g,d=>HID[+d]):n}
+function formatDur(sec,l){
+const T=T_of(l),n=Math.max(0,Math.round(+sec||0));
+const p=[];
+const h=Math.floor(n/3600),m=Math.floor((n%3600)/60),s=n%60;
+if(h)p.push(`${numL(h,l)} ${h===1?T.hr:T.hrs}`);
+if(m)p.push(`${numL(m,l)} ${T.min}`);
+if(!p.length)p.push(`${numL(s,l)} ${T.sec}`);
+return p.join(" ");
+}
+function daysDescL(d,l){
+const T=T_of(l);
+if(d==null||d===127)return T.every;
+if(d===31)return T.wk;
+if(d===96)return T.we;
+const o=[];
+for(let i=0;i<7;i++)if(d&(1<<i))o.push(T.days[i]);
+return o.join(", ");
+}
+function fmt12L(t,l){
+const[h,m]=t.split(":").map(Number);
+const T=T_of(l);
+const slot=h<5?4:h<12?1:h<16?2:h<19?3:4;
+const h12=h%12||12;
+return`${T.slot[slot]} ${numL(String(h12),l)}:${numL(String(m).padStart(2,"0"),l)}`;
+}
+const jnL=(xs,l)=>{const T=T_of(l);return xs.length<2?xs[0]||"":xs.length<3?`${xs[0]} ${T.and} ${xs[1]}`:`${xs.slice(0,-1).join(", ")} ${T.and} ${xs[xs.length-1]}`};
+const namesOf=ctx=>A(ctx&&ctx.names)&&ctx.names.length===8?ctx.names:[...DEF];
+const nmOf=(ctx,i)=>String((namesOf(ctx)[i]||DEF[i]||"").trim())||`Switch ${i+1}`;
+function describeStepsL(steps,ctx,l){
+const T=T_of(l);
+return steps.map(s=>s.wait?`${formatDur(s.wait,l)} ${T.wait}`:s.ch===0?T.alloff:`${nmOf(ctx,s.ch-1)} ${T.toStr[s.act?"on":"off"]}`).join(", ");
+}
+
+function creatorQ(t){
+return/किसने[\s\S]*?बनाया|तुम्हें\s*किसने\s*बनाया|(?:तुम्हारे?|अपने)\s*(?:मालिक|निर्माता|सृष्टिकर्ता)|किसने\s*बनाई|কে\s*তোমাকে\s*বানিয়েছে|তোমার\s*(?:নির্মাতা|স্রষ্টা)|kisne\s*banaya|tumhe\s*kisne\s*banaya|tomake\s*ke\s*banie?c?he|ke\s*tomake\s*banie?c?he|tomar\s*(?:nirmata|sroshtha|maker)|who\s+made\s+you/i.test(t);
+}
+function confirmW(t,l){
+const s=t.trim();
+if(l==="hi")return/^(?:हाँ|हां|हाँ\s*जी|जी|हाँ\s*करो|हाँ\s*कर\s*दो|कर\s*दो|करदो|ओके|ओक|ठीक\s*है|चलो|हाँ\s*ज़रूर|yes|ok|okay|haan|han|kardo|theek|chalo)[\s।!.,]*$/i.test(s);
+return/^(?:হ্যাঁ|হাঁ|হ্যাঁ\s*করো|হ্যাঁ\s*করে\s*দাও|করো|করে\s*দাও|ঠিক\s*আছে|আচ্ছা|ওকে|হ্যাঁ\s*জি|yes|ok|okay|hyye|hyan|koro|kore\s*dao|thik\s*ache|achha)[\s।!.,]*$/i.test(s);
+}
+function cancelW(t,l){
+const s=t.trim();
+if(l==="hi")return/^(?:नहीं|नही|ना|ना\s*ना|मत\s*करो|मत\s*कर|रद्द|रद्द\s*करो|छोड़ो|नो|no|nahi|nahin|na|mat\s*karo|cancel|radd|chhodo)[\s।!.,]*$/i.test(s);
+return/^(?:না|না\s*না|না\s*থাক|থাক|মানা|মানা\s*করো|বাদ\s*দাও|রদ্দ|রদ্দ\s*করো|নো|no|na|na\s*thak|thak|mana|bad\s*dao|cancel)[\s।!.,]*$/i.test(s);
+}
+
+const MEMCUT=[
+new RegExp(`${U0}\u092F\u093E\u0926\\s*\u0930\u0916(?:\u094B|\u0928\u093E|\u093F\u094F|\u0942\u0901)${U1}|yaad\\s*rakh(?:na|o)?${U1}|${U0}\u09AE\u09A8\u09C7\\s*\u09B0(?:\u0996\u09CB|\u09BE\u0996\u09CB|\u09BE\u0996\u09A8|\u09C7\u0996\u09CB)${U1}|mon\\s*e?\\s*rakho${U1}`,"i"),
+new RegExp(`${U0}remember(?:\\s+(?:that|this|it))?${U1}`,"i"),
+];
+function memTextRaw(raw){
+for(const re of MEMCUT){
+const m=re.exec(raw);
+if(m)return raw.slice(m.index+m[0].length).replace(/^[\s,:;।-]+/,"").trim()||null;
+}
+return null;
+}
+
+function recallFrom(ctx,raw,norm){
+const mem=A(ctx&&ctx.memories)?ctx.memories.map(x=>String(x||"").trim()).filter(x=>x):[];
+if(!mem.length)return null;
+const strip=t=>t.toLowerCase().replace(/(?:\b|(?<=[\s]))(?:where|what|which|how|who|why|is|are|the|a|an|my|me|did|i|you|do|does|know|tell|about|it|hai|hain|ache|kya|ki|kothay|kahan|है|कहाँ|আছে|কী|কোথায়)\b/g," ");
+for(const src of[raw,norm]){
+const toks=strip(src).split(/[^\p{L}\p{N}\p{M}]+/u).filter(w=>w&&w.length>=3);
+if(!toks.length)continue;
+let best=-1,bs=0;
+mem.forEach((x,i)=>{const xl=x.toLowerCase();let sc=0;toks.forEach(w=>{xl.includes(w)&&sc++});if(sc>bs){bs=sc;best=i}});
+if(best>=0)return mem[best];
+}
+return null;
+}
+
+function render(out,meta,ctx,lang){
+const T=T_of(lang),l=lang;
+const F=(k,p)=>fill(pickL(l,k),p);
+if(meta&&meta.creator)return{text:pickL(l,"made"),confirmLabel:"",cancelLabel:""};
+if(out.needsConfirmation){
+const pc=out.memory&&out.memory.pendingConfirm;
+if(pc&&pc.type==="timer_all_on")return{text:F("tAOnD",{d:formatDur(pc.seconds,l)}),confirmLabel:T.confirmBtnT,cancelLabel:T.cancelBtn};
+return{text:F("askOn"),confirmLabel:T.confirmBtn,cancelLabel:T.cancelBtn};
+}
+const acts=A(out&&out.actions)?out.actions:[];
+const reps=[];
+const sw={},al=[];
+for(const a of acts){
+if(a.type==="switch"){(sw[a.action]=sw[a.action]||[]).push(a.idx)}
+else if(a.type==="all_switches"){al.push(a.action)}
+else if(a.type==="memory_add")reps.push(F("memAdd",{t:meta&&meta.memTextRaw?meta.memTextRaw:a.text}));
+else if(a.type==="memory_del")reps.push(F("memDel")+(ctx&&A(ctx.memories)&&ctx.memories[a.idx]?` (${ctx.memories[a.idx]})`:""));
+else if(a.type==="memory_del_last")reps.push(F("memDel")+(ctx&&A(ctx.memories)&&ctx.memories.length?` (${ctx.memories[ctx.memories.length-1]})`:""));
+else if(a.type==="routine_save")reps.push(F("rSaved",{n:a.name,s:describeStepsL(a.steps||[],ctx,l)})+(a.time?fill(T.rSched,{d:daysDescL(a.days,l),t:fmt12L(a.time,l)}):""));
+else if(a.type==="routine_run")reps.push(F("rRun",{n:ctx&&A(ctx.routines)&&ctx.routines[a.slot]?String(ctx.routines[a.slot].name||""):""}));
+else if(a.type==="routine_delete")reps.push(F("rDel",{n:ctx&&A(ctx.routines)&&ctx.routines[a.slot]?String(ctx.routines[a.slot].name||""):""}));
+else if(a.type==="routine_stop")reps.push(F("rStop"));
+else if(a.type==="timer_set")reps.push(F("tSet",{n:a.target===9?(l==="hi"?"सब":"সব"):nmOf(ctx,a.target-1),a:a.action?T.toStr.on:T.toStr.off,d:formatDur(a.seconds,l)}));
+else if(a.type==="timer_cancel"||a.type==="timer_cancel_all")reps.push(F("tCan"));
+}
+for(const k of["turn_on","turn_off","toggle"]){
+const xs=sw[k]||[];
+if(xs.length)reps.push(F(k==="toggle"?"tog":k==="turn_on"?"on":"off",{n:jnL(xs.map(x=>nmOf(ctx,x)),l)}));
+}
+for(const a of al){
+if(a==="turn_off")reps.push(F("allOff"));
+else if(a==="turn_on")reps.push(F("doneOn"));
+}
+if(reps.length)return{text:reps.join(" "),confirmLabel:"",cancelLabel:""};
+if(meta){
+if(meta.confirmMapped)return{text:meta.confirmMapped==="yes"?F("exp"):F("canC"),confirmLabel:"",cancelLabel:""};
+if(meta.time){
+const now=ctx&&ctx.now instanceof Date?ctx.now:new Date();
+const h=now.getHours(),m=now.getMinutes();
+const t12=`${numL(String(h%12||12),l)}:${numL(String(m).padStart(2,"0"),l)} ${h>=12?"PM":"AM"}`;
+return{text:F("time",{t:t12}),confirmLabel:"",cancelLabel:""};
+}
+if(meta.memList){
+const mem=(ctx&&ctx.memories||[]).map(x=>String(x||"").trim()).filter(x=>x);
+if(!mem.length)return{text:F("memNone"),confirmLabel:"",cancelLabel:""};
+return{text:F("memList",{n:numL(mem.length,l),l:mem.slice(0,10).map((x,i)=>`${numL(i+1,l)}) ${x}`).join("; ")}),confirmLabel:"",cancelLabel:""};
+}
+if(meta.recall&&meta.recallText)return{text:F("memRecall",{t:meta.recallText}),confirmLabel:"",cancelLabel:""};
+if(meta.status){
+const rl=ctx&&A(ctx.relays)&&ctx.relays.length===8?ctx.relays:Array(8).fill(null);
+const on=[];let known=0;
+rl.forEach((v,i)=>{if(v===true)on.push(nmOf(ctx,i));if(v===true||v===false)known++});
+if(!known)return{text:F("statusUn"),confirmLabel:"",cancelLabel:""};
+return{text:on.length?F("statusOn",{l:jnL(on,l)}):F("statusAll"),confirmLabel:"",cancelLabel:""};
+}
+if(meta.routineList){
+const rt=(ctx&&ctx.routines||[]).filter(r=>r);
+if(!rt.length)return{text:F("rNone"),confirmLabel:"",cancelLabel:""};
+return{text:F("rList",{n:numL(rt.length,l),l:rt.map(r=>r.name).join(", ")}),confirmLabel:"",cancelLabel:""};
+}
+if(meta.stop&&meta.routine)return{text:F("rNoStop"),confirmLabel:"",cancelLabel:""};
+if(meta.neg)return{text:F("neg"),confirmLabel:"",cancelLabel:""};
+if(meta.onOff)return{text:F("which"),confirmLabel:"",cancelLabel:""};
+}
+if(out.handled)return{text:out.reply,confirmLabel:"",cancelLabel:""};
+return{text:F("fb"),confirmLabel:"",cancelLabel:""};
+}
+
+function route(raw,ctx){
+const d=detect(raw);
+const base={lang:d.lang,script:d.script};
+const mem=ctx&&ctx.memory;
+if(mem&&mem.pendingConfirm){
+// single yes/no words (native or Latin) may not be detectable; try both languages.
+// English-detected words the engine already handles stay on the English path.
+const t2=String(raw||"").trim().toLowerCase().replace(/[.!?,;:\u0964]+$/,"");
+const enH=typeof R_CFM!=="undefined"?R_CFM.test(t2):false,enC=typeof R_CAN!=="undefined"?R_CAN.test(t2):false;
+if(!(d.lang==="en"&&(enH||enC))){
+for(const l of["hi","bn"]){
+if(confirmW(raw,l))return{lang:l,script:d.script,text:"yes",meta:{confirmMapped:"yes"}};
+if(cancelW(raw,l))return{lang:l,script:d.script,text:"cancel",meta:{confirmMapped:"cancel"}};
+}
+}
+}
+if(d.lang==="en")return{...base,text:String(raw||"").trim(),meta:null};
+if(creatorQ(raw))return{...base,text:"who made you",meta:{creator:true}};
+const norm=toEnglish(raw);
+if(!norm)return{...base,text:null,meta:null};
+const m=metaOf(norm);
+if(m.remember)m.memTextRaw=memTextRaw(raw)||norm.replace(/^.*?\bremember\b(?:\s+(?:that|this|it))?[\s,:]*/,"").trim();
+if(m.question&&!m.on&&!m.off&&!m.everything&&!m.remember&&!m.forget&&!m.routine&&!m.status&&!m.neg&&!m.time&&!m.memList){
+const rc=recallFrom(ctx,raw,norm);
+if(rc){m.recall=true;m.recallText=rc}
+}
+return{...base,text:norm,meta:m};
+}
+
+G.RyvoLang={detect,toEnglish,metaOf,render,route,creatorQ,confirmW,cancelW,formatDur,daysDescL,fmt12L,numL,voiceNote:l=>T_of(l).voiceMissing,secretRefusal:l=>l==="hi"?T_HI.secret:l==="bn"?T_BN.secret:"I won't store passwords or keys in my memory.",CREATOR:"Aritra Saha (Hrik)"};
+})(typeof globalThis!=="undefined"?globalThis:window);
+
+/* --- ryvo_memory.js --- */
+((G) => {
+  "use strict";
+
+  const KEY = "ryvo_june_memories";
+  const MAX_MEMORIES = 50;
+  const MAX_CHARS = 300;
+
+  // Credential-like content June must never store (passwords, keys, tokens...).
+  // Plain household words like "my keys are in the drawer" stay allowed.
+  const SECRET_RX = new RegExp(
+    [
+      "\\bp(?:ass|wd|w)[\\s\\W]*?(?:word|code|phrase)?",
+      "pass\\s*word",
+      "\\bpasswd\\b",
+      "\\bpasscode\\b",
+      "\\bpassphrase\\b",
+      "\\bcredential\\w*\\b",
+      "\\bapi[\\s-]?key\\b",
+      "\\bsecret\\s+key\\b",
+      "\\bprivate\\s+key\\b",
+      "\\bssh[\\s-]?key\\b",
+      "\\bpgp[\\s-]?key\\b",
+      "\\baccess[\\s-]?key\\b",
+      "\\bencryption[\\s-]?key\\b",
+      "\\btoken\\b",
+      "\\botp\\b",
+      "\\bpin\\s*(?:code|number|no)?\\b",
+      "\\bauth\\s*key\\b",
+      "\\bbearer\\b",
+      "-----begin",
+      "\\bsk-[a-z0-9]{16,}\\b",
+      "\\bghp_[a-z0-9]{20,}\\b",
+      "\\baka[a-z0-9]{16,}\\b",
+      // Bengali / Hindi
+      "\u09aa\u09be\u09b8\u0993\u09df\u09be\u09b0\u09cd\u09a1",
+      "\u09aa\u09be\u09b8\u0993\u09af\u09bc\u09be\u09b0\u09a1",
+      "\u09aa\u09be\u09b8\u0993\u09af\u09bc\u09be\u09b0\u09cd\u09a1",
+      "\u09aa\u09be\u0989\u09df\u09be\u09b0\u09a1",
+      "\u09aa\u09be\u09b6\u0993\u09df\u09be\u09b0\u09a1",
+      "\u092a\u093e\u0938\u0935\u0930\u094d\u0921",
+      "\u092a\u093e\u0938\u0935\u0930\u094d\u0921",
+      "\u0917\u0941\u092a\u094d\u0924\u0915\u0941\u0902\u091c\u0940",
+      "\u0917\u0941\u092a\u094d\u0924\u0915\u0941\u0902\u091c\u0940",
+      "\u0917\u0941\u092a\u094d\u0924\u0915\u0941\u0902\u091c\u093c\u0940",
+      "\u0915\u0941\u0902\u091c\u0940\\s*(?:\u0939\u0948|\u0939\u0948\u0902)?\\s*(?:\u092a\u093e\u0938\u0935\u0930\u094d\u0921|\u0917\u0941\u092a\u094d\u0924)",
+      "\u09aa\u09bf\u09a8\\s*(?:\u0995\u09cb\u09a1|\u09a8\u09ae\u09cd\u09ac\u09b0|\u09a8\u09ae\u09cd\u09ac\u09b0\u09c7\u09b0)",
+      "\u09aa\u09bf\u09a8\\s*(?:\u0915\u094b\u0921|\u0928\u0902\u092c\u0930|\u0928\u0902\u092c\u0930)",
+    ].join("|"),
+    "iu"
+  );
+
+  function isSecretText(raw) {
+    const s = String(raw || "");
+    if (!s.trim()) return false;
+    return SECRET_RX.test(s);
+  }
+
+  function cleanText(raw) {
+    return String(raw || "")
+      .replace(/[\u0000-\u001f\u007f]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, MAX_CHARS);
+  }
+
+  function create(opts) {
+    const o = opts && typeof opts === "object" ? opts : {};
+    const storage =
+      "storage" in o ? o.storage : typeof G.localStorage !== "undefined" ? G.localStorage : null;
+    let lastError = "";
+
+    function load() {
+      if (!storage || typeof storage.getItem !== "function") return [];
+      let raw = "";
+      try {
+        raw = String(storage.getItem(KEY) || "");
+      } catch {
+        return [];
+      }
+      if (!raw) return [];
+      try {
+        const arr = JSON.parse(raw);
+        if (!Array.isArray(arr)) return [];
+        return arr
+          .filter((x) => x && typeof x === "object" && typeof x.text === "string" && x.text.trim())
+          .map((x) => ({ text: cleanText(x.text), at: Number.isFinite(x.at) ? x.at : 0 }))
+          .slice(-MAX_MEMORIES);
+      } catch {
+        return [];
+      }
+    }
+
+    function persist(list) {
+      if (!storage || typeof storage.setItem !== "function") {
+        lastError = "Browser storage is unavailable.";
+        return false;
+      }
+      try {
+        const val = JSON.stringify(list.slice(-MAX_MEMORIES));
+        storage.setItem(KEY, val);
+        if (storage.getItem(KEY) !== val) {
+          lastError = "Browser did not keep the memory.";
+          return false;
+        }
+        return true;
+      } catch (err) {
+        lastError =
+          err && err.name === "QuotaExceededError"
+            ? "Browser storage is full."
+            : "Browser blocked saving the memory.";
+        return false;
+      }
+    }
+
+    function add(raw) {
+      const text = cleanText(raw);
+      if (!text) return { ok: false, reason: "empty" };
+      if (isSecretText(text)) return { ok: false, reason: "secret" };
+      const list = load();
+      if (list.length >= MAX_MEMORIES) return { ok: false, reason: "full" };
+      list.push({ text, at: Date.now() });
+      if (!persist(list)) return { ok: false, reason: "error", error: lastError };
+      return { ok: true, text, list };
+    }
+
+    function removeAt(idx) {
+      const list = load();
+      const i = Number.isInteger(idx) ? idx : parseInt(idx, 10);
+      if (!Number.isInteger(i) || i < 0 || i >= list.length) return { ok: false, reason: "missing" };
+      const removed = list.splice(i, 1)[0];
+      if (!persist(list)) return { ok: false, reason: "error", error: lastError };
+      return { ok: true, text: removed.text, list };
+    }
+
+    function removeLast() {
+      const list = load();
+      if (!list.length) return { ok: false, reason: "missing" };
+      return removeAt(list.length - 1);
+    }
+
+    function editAt(idx, raw) {
+      const text = cleanText(raw);
+      if (!text) return { ok: false, reason: "empty" };
+      if (isSecretText(text)) return { ok: false, reason: "secret" };
+      const list = load();
+      const i = Number.isInteger(idx) ? idx : parseInt(idx, 10);
+      if (!Number.isInteger(i) || i < 0 || i >= list.length) return { ok: false, reason: "missing" };
+      list[i] = { text, at: Date.now() };
+      if (!persist(list)) return { ok: false, reason: "error", error: lastError };
+      return { ok: true, text, list };
+    }
+
+    function clear() {
+      if (!storage || typeof storage.removeItem !== "function") return true;
+      try {
+        storage.removeItem(KEY);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    return { load, add, removeAt, removeLast, editAt, clear, isSecretText, get lastError() { return lastError; } };
+  }
+
+  G.RyvoMemory = { create, isSecretText, MAX_MEMORIES, MAX_CHARS };
+})(typeof globalThis !== "undefined" ? globalThis : window);
 
 /* --- ryvo_voice.js --- */
 (() => {
@@ -288,6 +1055,17 @@ function create(opts) {
   const stop = () => { if (syn && isFn(syn.cancel)) safe(() => syn.cancel()); };
   const getPrefs = () => ({ ...prefs });
 
+  const langOf = (v) => str(v && v.lang).replace(/_/g, "-").toLowerCase();
+  const voiceForLang = (tag) => {
+    const want = str(tag).replace(/_/g, "-").toLowerCase();
+    if (!want) return null;
+    const base = want.split("-")[0];
+    const list = getVoices();
+    const match = (p) => list.filter((v) => langOf(v).startsWith(p));
+    return match(want)[0] || (base !== want ? match(base)[0] : null) || null;
+  };
+  const hasVoiceFor = (tag) => !!voiceForLang(tag);
+
   function onVoicesChange(cb) {
     if (!isFn(cb)) return () => {};
     const call = (l) => safe(() => cb(l));
@@ -317,16 +1095,22 @@ function create(opts) {
     return getPrefs();
   }
 
-  function speak(text, force = false) {
+  function speak(text, force = false, langTag = null) {
     if ((!force && prefs.muted) || !isSupported()) return false;
     const clean = sanitizeForSpeech(text);
     if (!clean) return false;
     stop();
     try {
       const utt = new globalThis.SpeechSynthesisUtterance(clean);
-      const sel = getSelectedVoice();
+      let sel = null;
+      if (langTag) {
+        sel = voiceForLang(langTag);
+        if (!sel) return false;
+      } else {
+        sel = getSelectedVoice();
+      }
       if (sel && sel.raw) utt.voice = sel.raw;
-      utt.lang = sel && sel.lang ? sel.lang.replace(/_/g, "-") : "en-IN";
+      utt.lang = sel && sel.lang ? sel.lang.replace(/_/g, "-") : (langTag || "en-IN");
       utt.rate = prefs.rate;
       utt.pitch = prefs.pitch;
       syn.speak(utt);
@@ -336,7 +1120,7 @@ function create(opts) {
     }
   }
 
-  return { isSupported, getVoices, getSelectedVoice, onVoicesChange, getPrefs, setPrefs, speak, preview: () => speak(PREVIEW_TEXT, true), stop };
+  return { isSupported, getVoices, getSelectedVoice, onVoicesChange, getPrefs, setPrefs, speak, preview: () => speak(PREVIEW_TEXT, true), stop, hasVoiceFor, voiceForLang };
 }
 
 globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
@@ -633,17 +1417,29 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     const names = Array.isArray(ctx && ctx.names) ? ctx.names : [];
     const mapping = names.map((n, i) => `Channel ${i + 1}: ${String(n || "").slice(0, 22)}`).join(", ");
     const nowStr = ctx && ctx.now instanceof Date ? ctx.now.toString() : "";
+    const memories = Array.isArray(ctx && ctx.memories) ? ctx.memories.filter((x) => typeof x === "string" && x.trim()) : [];
+    const routines = Array.isArray(ctx && ctx.routines) ? ctx.routines.filter((r) => r && r.name) : [];
+    const memText = memories.length
+      ? `Things the user asked you to remember (saved in their browser): ${memories.slice(0, 8).map((m) => String(m).slice(0, 120)).join(" | ")}.`
+      : "";
+    const rtText = routines.length
+      ? `Routines the user set up on the device: ${routines.slice(0, 6).map((r) => `${String(r.name).slice(0, 24)}${r.time ? ` (runs ${r.time})` : " (manual)"}`).join(", ")}. You cannot change or run routines; only the user can, from the app.`
+      : "";
     return [
-      "You are June, a warm, brief, natural room assistant.",
+      "You are June, a warm, brief, natural room assistant made by Aritra Saha, who goes by Hrik.",
       "Reply in 1 to 3 short plain sentences. Never use emojis, markdown, asterisks, or bullet lists because your replies are read aloud.",
       "You can chat naturally about anything.",
+      "Always reply in the same language the user used. If they wrote Hindi or Bengali in native script, reply in that script. If they wrote Hinglish or Banglish (Latin-script Hindi or Bengali), reply in that language using its native script (Devanagari or Bengali).",
       "For room control, you only have the declared functions: set_switch (1-8), all_off, get_status, set_timer, cancel_timer.",
       "Never claim to have changed a switch or timer unless a function call returned ok true.",
       "You cannot change app settings, names, voice settings, API keys, auto mode thresholds, Wi-Fi, or OTA.",
+      "You cannot save, change, or delete the user's memories or routines; those are handled locally on their device. Just refer to them naturally when relevant.",
       "If the user asks to turn all 8 switches on (now or with a timer), do not try to bypass confirmation by calling set_switch 8 times. Tell them to tap the on-screen confirmation button.",
       "The MQ-2 gas voltage sensor is an uncalibrated indicator only, not a safety alarm, and controls nothing. Missing sensors must be described as not connected.",
       mapping ? `Current switch labels: ${mapping}.` : "",
       nowStr ? `Local phone time: ${nowStr}.` : "",
+      memText,
+      rtText,
     ]
       .filter(Boolean)
       .join(" ");
@@ -999,6 +1795,8 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
   const NLU = globalThis.RyvoNLU;
   const Voice = globalThis.RyvoVoice;
   const Gemini = globalThis.RyvoGemini;
+  const Lang = globalThis.RyvoLang;
+  const Memory = globalThis.RyvoMemory;
 
   const DEFAULT_NAMES = [
     "Light",
@@ -1130,6 +1928,7 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
   const savedTheme = safeGet("ryvo_theme", "");
   const voice = Voice.create({ defaultRate: 0.98, defaultPitch: 1.02 });
   const gemini = Gemini.create();
+  const memory = Memory.create({ storage: storageAvailable ? window.localStorage : null });
 
   const state = {
     theme: savedTheme === "dark" || savedTheme === "light" ? savedTheme : (prefersDark ? "dark" : "light"),
@@ -1163,6 +1962,15 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     conn: "connecting",
     lastSeen: 0,
     gotAnyState: false,
+    memories: memory.load(),
+    routineSlots: Array(6).fill(""),
+    routines: Array(6).fill(null),
+    routineRunning: null,
+    timeSynced: null,
+    nodeClock: "",
+    routineBusy: false,
+    rtEditSlot: -1,
+    rtDraft: null,
   };
 
   // Seed Gemini context from persisted chat history (last 6 plain-text messages)
@@ -1663,7 +2471,102 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     lockRow.append(lockMeta, el("span", "s-badge ok", "Locked"));
     lockSec.appendChild(lockRow);
 
-    sBody.append(swSec, themeSec, voiceSec, aiSec, histSec, lockSec);
+    // Routines section (saved and run on the ESP32)
+    const rtSec = el("div", "s-sec");
+    const rtHead = el("div", "s-head");
+    rtHead.appendChild(el("span", "s-title", "Routines"));
+    const rtSyncBadge = el("span", "s-badge", "…");
+    rtSyncBadge.id = "rtSyncBadge";
+    rtHead.appendChild(rtSyncBadge);
+    const rtSub = el("div", "s-sub", "Saved on Ryvo and run there, even with this page closed. Only switches and delays: a routine can never turn everything on. After a restart nothing switches on by itself and missed schedules are skipped.");
+    rtSub.id = "rtSub";
+    const rtRunLine = el("div", "s-rt-run");
+    rtRunLine.id = "rtRunLine";
+    const rtRunText = el("span", "");
+    rtRunText.id = "rtRunText";
+    const rtStopBtn = el("button", "s-btn-secondary", "Stop");
+    rtStopBtn.id = "rtStopBtn";
+    rtStopBtn.type = "button";
+    rtRunLine.append(rtRunText, rtStopBtn);
+    const rtList = el("div", "");
+    rtList.id = "rtList";
+    const rtForm = el("div", "s-rt-form");
+    rtForm.id = "rtForm";
+    const rtNameInput = document.createElement("input");
+    rtNameInput.type = "text";
+    rtNameInput.id = "rtNameInput";
+    rtNameInput.className = "s-field";
+    rtNameInput.placeholder = "Routine name (e.g. good night)";
+    rtNameInput.setAttribute("autocomplete", "off");
+    rtNameInput.maxLength = 24;
+    const rtStepList = el("div", "");
+    rtStepList.id = "rtStepList";
+    const rtAddStepBtn = el("button", "s-btn-secondary", "Add step");
+    rtAddStepBtn.id = "rtAddStepBtn";
+    rtAddStepBtn.type = "button";
+    const rtSchedRow = el("div", "s-rt-schedrow");
+    const rtSchedToggle = el("button", "s-toggle", "Daily");
+    rtSchedToggle.id = "rtSchedToggle";
+    rtSchedToggle.type = "button";
+    rtSchedToggle.setAttribute("aria-label", "Run daily at a set time");
+    const rtTimeInput = document.createElement("input");
+    rtTimeInput.type = "time";
+    rtTimeInput.id = "rtTimeInput";
+    rtTimeInput.className = "s-field s-time";
+    const rtDayWrap = el("div", "s-day-wrap");
+    rtDayWrap.id = "rtDayWrap";
+    ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].forEach((d, i) => {
+      const chip = el("button", "s-day-chip", d);
+      chip.type = "button";
+      chip.dataset.day = String(i);
+      chip.addEventListener("click", () => {
+        if (!state.rtDraft) return;
+        state.rtDraft.sched.days ^= 1 << i;
+        chip.classList.toggle("on", !!(state.rtDraft.sched.days & (1 << i)));
+      });
+      rtDayWrap.appendChild(chip);
+    });
+    rtSchedRow.append(rtSchedToggle, rtTimeInput, rtDayWrap);
+    const rtFormBtns = el("div", "s-btn-row");
+    const rtSaveBtn = el("button", "s-btn-primary", "Save to Ryvo");
+    rtSaveBtn.id = "rtSaveBtn";
+    rtSaveBtn.type = "button";
+    const rtCancelBtn = el("button", "s-btn-secondary", "Cancel");
+    rtCancelBtn.id = "rtCancelBtn";
+    rtCancelBtn.type = "button";
+    rtFormBtns.append(rtSaveBtn, rtCancelBtn);
+    rtForm.append(rtNameInput, rtStepList, rtAddStepBtn, rtSchedRow, rtFormBtns);
+    const rtBtns = el("div", "s-btn-row");
+    const rtNewBtn = el("button", "s-btn-primary", "New routine");
+    rtNewBtn.id = "rtNewBtn";
+    rtNewBtn.type = "button";
+    rtBtns.append(rtNewBtn);
+    rtSec.append(rtHead, rtSub, rtRunLine, rtList, rtForm, rtBtns);
+
+    // June's memory section (saved in this browser)
+    const memSec = el("div", "s-sec");
+    const memHead = el("div", "s-head");
+    memHead.appendChild(el("span", "s-title", "June's memory"));
+    memHead.appendChild(el("span", "s-badge ok", "This browser"));
+    const memSub = el("div", "s-sub", "June only remembers what you ask, and uses it in replies. Say \"remember that…\" or \"forget that\". Never store passwords or keys here.");
+    const memList = el("div", "");
+    memList.id = "memList";
+    const memAddRow = el("div", "s-rt-addrow");
+    const memInput = document.createElement("input");
+    memInput.type = "text";
+    memInput.id = "memInput";
+    memInput.className = "s-field";
+    memInput.placeholder = "Ask June to remember something";
+    memInput.setAttribute("autocomplete", "off");
+    const memAddBtn = el("button", "s-btn-primary", "Remember");
+    memAddBtn.id = "memAddBtn";
+    memAddBtn.type = "button";
+    memAddRow.append(memInput, memAddBtn);
+    const memCount = el("div", "s-sub", "0 of 50 saved");
+    memCount.id = "memCount";
+    memSec.append(memHead, memSub, memList, memAddRow, memCount);
+
+    sBody.append(swSec, themeSec, voiceSec, aiSec, rtSec, memSec, histSec, lockSec);
     sheet.append(sHead, sBody);
     backdrop.appendChild(sheet);
     document.body.appendChild(backdrop);
@@ -1926,6 +2829,344 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
       });
       row.append(inp, vis);
       wrap.appendChild(row);
+    }
+  }
+
+  // ----- Routines (ESP32) -----
+  function routineScheduleText(r) {
+    if (!r.time) return "Manual";
+    return `${NLU.daysDesc(r.days)} ${NLU.fmt12(r.time)}`;
+  }
+
+  function renderRoutines() {
+    const list = $("rtList");
+    if (!list) return;
+    const badge = $("rtSyncBadge");
+    if (badge) {
+      if (state.timeSynced === true) {
+        badge.textContent = state.nodeClock ? `Synced · ${state.nodeClock} IST` : "Time synced";
+        badge.className = "s-badge ok";
+      } else if (state.timeSynced === false) {
+        badge.textContent = "Time not synced";
+        badge.className = "s-badge err";
+      } else {
+        badge.textContent = "…";
+        badge.className = "s-badge";
+      }
+    }
+    const sub = $("rtSub");
+    if (sub) {
+      sub.textContent = state.timeSynced === false
+        ? "Warning: Ryvo's clock isn't synced, so daily schedules won't run yet. It syncs on its own over the internet. Routines run on Ryvo with this page closed, can never turn everything on, and after a restart nothing switches on by itself."
+        : "Saved on Ryvo and run there, even with this page closed. Only switches and delays: a routine can never turn everything on. After a restart nothing switches on by itself and missed schedules are skipped.";
+    }
+    const rl = $("rtRunLine");
+    if (rl) {
+      const run = state.routineRunning;
+      rl.classList.toggle("show", !!run);
+      if (run) {
+        const nm = (state.routines[run.slot] && state.routines[run.slot].name) || run.name || "Routine";
+        $("rtRunText").textContent = `Running "${nm}" — step ${Math.min(run.step + 1, run.of || run.step + 1)} of ${run.of || "?"}${run.wait > 0 ? `, ${fmtClock(run.wait)} left` : ""}`;
+      }
+    }
+    list.textContent = "";
+    for (let i = 0; i < 6; i++) {
+      const r = state.routines[i];
+      const row = el("div", "s-rt-row");
+      if (!r) {
+        row.appendChild(el("span", "s-rt-empty", `Slot ${i + 1} · empty`));
+        list.appendChild(row);
+        continue;
+      }
+      const meta = el("div", "s-rt-meta");
+      meta.appendChild(el("span", "s-rt-name", r.name));
+      meta.appendChild(el("span", "s-rt-sched", routineScheduleText(r)));
+      meta.appendChild(el("span", "s-rt-steps", NLU.describeSteps(r.steps, state.names)));
+      const acts = el("div", "s-rt-actions");
+      const runBtn = el("button", "s-btn-secondary", "Run");
+      runBtn.type = "button";
+      runBtn.addEventListener("click", async () => { await runRoutineCmd(i); });
+      const editBtn = el("button", "s-btn-secondary", "Edit");
+      editBtn.type = "button";
+      editBtn.addEventListener("click", () => { openRtEditor(i); });
+      const delBtn = el("button", "s-btn-danger", "Delete");
+      delBtn.type = "button";
+      delBtn.addEventListener("click", async () => {
+        if (delBtn.dataset.armed === "1") {
+          await deleteRoutineCmd(i);
+        } else {
+          delBtn.dataset.armed = "1";
+          delBtn.textContent = "Confirm?";
+          setTimeout(() => { delBtn.dataset.armed = ""; delBtn.textContent = "Delete"; }, 2500);
+        }
+      });
+      acts.append(runBtn, editBtn, delBtn);
+      row.append(meta, acts);
+      list.appendChild(row);
+    }
+  }
+
+  async function runRoutineCmd(i) {
+    if (state.routineBusy) return;
+    state.routineBusy = true;
+    try {
+      await apiFetch(`/button/Routine%20Run%20${i + 1}/press`, { method: "POST", body: "" });
+      clearError();
+      showToast("Routine started", "ok");
+    } catch (err) {
+      showError(`Could not start the routine: ${err.message}`);
+    } finally {
+      state.routineBusy = false;
+    }
+  }
+
+  async function deleteRoutineCmd(i) {
+    try {
+      await setTextRaw(`Routine Slot ${i + 1}`, "");
+      state.routineSlots[i] = "";
+      state.routines[i] = null;
+      renderRoutines();
+      showToast("Routine deleted", "ok");
+    } catch (err) {
+      showError(`Could not delete the routine: ${err.message}`);
+    }
+  }
+
+  function openRtEditor(slot) {
+    const r = slot >= 0 ? state.routines[slot] : null;
+    state.rtEditSlot = slot;
+    state.rtDraft = {
+      name: r ? r.name : "",
+      steps: r
+        ? r.steps.map((s) => s.wait
+          ? { kind: "wait", min: Math.max(1, Math.round(s.wait / 60)) }
+          : s.ch === 0 ? { kind: "alloff" } : { kind: "switch", ch: s.ch, act: s.act })
+        : [{ kind: "switch", ch: 1, act: 0 }],
+      sched: r && r.time
+        ? { on: true, time: r.time, days: r.days == null ? 127 : r.days }
+        : { on: false, time: "22:00", days: 127 },
+    };
+    renderRtForm();
+    $("rtForm").classList.add("open");
+    $("rtNameInput").focus();
+  }
+
+  function closeRtEditor() {
+    $("rtForm").classList.remove("open");
+    state.rtEditSlot = -1;
+    state.rtDraft = null;
+  }
+
+  function renderRtForm() {
+    const d = state.rtDraft;
+    if (!d) return;
+    $("rtNameInput").value = d.name;
+    const wrap = $("rtStepList");
+    wrap.textContent = "";
+    d.steps.forEach((st, idx) => {
+      wrap.appendChild(rtStepRow(st, idx));
+    });
+    $("rtSchedToggle").classList.toggle("on", d.sched.on);
+    $("rtSchedToggle").setAttribute("aria-pressed", String(d.sched.on));
+    $("rtTimeInput").value = d.sched.time;
+    $("rtTimeInput").disabled = !d.sched.on;
+    $("rtDayWrap").classList.toggle("dim", !d.sched.on);
+    [...$("rtDayWrap").children].forEach((chip) => {
+      const i = Number(chip.dataset.day || "0");
+      chip.classList.toggle("on", !!(d.sched.days & (1 << i)));
+    });
+  }
+
+  function rtStepRow(st, idx) {
+    const d = state.rtDraft;
+    const row = el("div", "s-step-row");
+    const kind = document.createElement("select");
+    kind.className = "s-field s-step-kind";
+    [["switch", "Switch"], ["alloff", "All off"], ["wait", "Wait"]].forEach(([v, t]) => {
+      const o = document.createElement("option");
+      o.value = v;
+      o.textContent = t;
+      if (st.kind === v) o.selected = true;
+      kind.appendChild(o);
+    });
+    kind.addEventListener("change", () => {
+      const nv = kind.value;
+      d.steps[idx] = nv === "wait" ? { kind: "wait", min: 10 } : nv === "alloff" ? { kind: "alloff" } : { kind: "switch", ch: 1, act: 0 };
+      renderRtForm();
+    });
+    const mid = el("div", "s-step-mid");
+    if (st.kind === "switch") {
+      const chSel = document.createElement("select");
+      chSel.className = "s-field";
+      for (let c = 1; c <= 8; c++) {
+        const o = document.createElement("option");
+        o.value = String(c);
+        o.textContent = `${c}. ${state.names[c - 1]}`;
+        if (st.ch === c) o.selected = true;
+        chSel.appendChild(o);
+      }
+      chSel.addEventListener("change", () => { st.ch = Number(chSel.value) || 1; });
+      const actSel = document.createElement("select");
+      actSel.className = "s-field";
+      [["1", "On"], ["0", "Off"]].forEach(([v, t]) => {
+        const o = document.createElement("option");
+        o.value = v;
+        o.textContent = t;
+        if (String(st.act) === v) o.selected = true;
+        actSel.appendChild(o);
+      });
+      actSel.addEventListener("change", () => { st.act = Number(actSel.value); });
+      mid.append(chSel, actSel);
+    } else if (st.kind === "wait") {
+      const minIn = document.createElement("input");
+      minIn.type = "number";
+      minIn.className = "s-field s-step-min";
+      minIn.min = "1";
+      minIn.max = "1440";
+      minIn.value = String(st.min || 10);
+      minIn.setAttribute("aria-label", "Wait minutes");
+      minIn.addEventListener("input", () => { st.min = Math.max(1, Math.min(1440, Number(minIn.value) || 10)); });
+      mid.append(minIn, el("span", "s-step-note", "minutes"));
+    } else {
+      mid.appendChild(el("span", "s-step-note", "Turns all 8 switches off"));
+    }
+    const del = el("button", "s-step-del", "×");
+    del.type = "button";
+    del.setAttribute("aria-label", "Remove step");
+    del.addEventListener("click", () => {
+      if (d.steps.length > 1) {
+        d.steps.splice(idx, 1);
+        renderRtForm();
+      }
+    });
+    row.append(kind, mid, del);
+    return row;
+  }
+
+  async function saveRtEditor() {
+    const d = state.rtDraft;
+    if (!d) return;
+    const name = $("rtNameInput").value.replace(/[|"/\\]/g, " ").replace(/\s+/g, " ").trim().slice(0, 24);
+    if (!name) { showToast("Give the routine a name", "err"); return; }
+    if (!d.steps.length) { showToast("Add at least one step", "err"); return; }
+    const steps = d.steps.map((s) =>
+      s.kind === "wait" ? { wait: Math.min(86400, Math.max(60, Math.round((s.min || 10) * 60))) }
+        : s.kind === "alloff" ? { ch: 0, act: 0 }
+          : { ch: Math.min(8, Math.max(1, s.ch | 0)), act: s.act ? 1 : 0 });
+    if (steps.length > 16) { showToast("Keep it to 16 steps or fewer", "err"); return; }
+    const schedOn = d.sched.on && /^\d{2}:\d{2}$/.test(d.sched.time);
+    const enc = NLU.encodeRoutine({
+      name,
+      steps,
+      time: schedOn ? d.sched.time : null,
+      days: schedOn ? (d.sched.days | 0) & 127 : null,
+    });
+    if (!enc) { showToast("That routine is too long to save", "err"); return; }
+    let slot = state.rtEditSlot;
+    if (slot < 0) {
+      slot = state.routines.findIndex((r) => !r);
+      if (slot < 0) { showToast("All 6 routine slots are full. Delete one first.", "err"); return; }
+    }
+    try {
+      await setTextRaw(`Routine Slot ${slot + 1}`, enc);
+      state.routineSlots[slot] = enc;
+      state.routines[slot] = NLU.decodeRoutine(enc);
+      closeRtEditor();
+      renderRoutines();
+      showToast("Saved to Ryvo", "ok");
+    } catch (err) {
+      showError(`Could not save the routine: ${err.message}`);
+    }
+  }
+
+  // ----- June's memory (this browser) -----
+  function renderMemoryList() {
+    const wrap = $("memList");
+    if (!wrap) return;
+    wrap.textContent = "";
+    if (!state.memories.length) {
+      wrap.appendChild(el("div", "s-sub", "Nothing saved yet. Say \"remember that the fan is above my desk\"."));
+      return;
+    }
+    state.memories.forEach((m, i) => {
+      const row = el("div", "s-rt-row");
+      const txt = el("span", "s-mem-text", m.text);
+      const acts = el("div", "s-rt-actions");
+      const editBtn = el("button", "s-btn-secondary", "Edit");
+      editBtn.type = "button";
+      editBtn.addEventListener("click", () => {
+        const inp = document.createElement("input");
+        inp.type = "text";
+        inp.className = "s-field";
+        inp.value = m.text;
+        inp.maxLength = 300;
+        const save = el("button", "s-btn-secondary", "Save");
+        save.type = "button";
+        const cancel = el("button", "s-btn-secondary", "Cancel");
+        cancel.type = "button";
+        const editRow = el("div", "s-step-row");
+        editRow.append(inp, save, cancel);
+        row.textContent = "";
+        row.appendChild(editRow);
+        inp.focus();
+        cancel.addEventListener("click", () => renderMemoryList());
+        save.addEventListener("click", () => {
+          const res = memory.editAt(i, inp.value);
+          if (res.ok) {
+            state.memories = res.list;
+            renderMemoryList();
+            updateMemoryCount();
+            showToast("Saved in this browser", "ok");
+          } else if (res.reason === "secret") {
+            showToast("June won't store passwords or keys", "err");
+          } else {
+            showToast(res.error || "Couldn't save", "err");
+          }
+        });
+      });
+      const delBtn = el("button", "s-btn-danger", "Delete");
+      delBtn.type = "button";
+      delBtn.addEventListener("click", () => {
+        if (delBtn.dataset.armed === "1") {
+          const res = memory.removeAt(i);
+          if (res.ok) {
+            state.memories = res.list;
+            renderMemoryList();
+            updateMemoryCount();
+          }
+        } else {
+          delBtn.dataset.armed = "1";
+          delBtn.textContent = "Confirm?";
+          setTimeout(() => { delBtn.dataset.armed = ""; delBtn.textContent = "Delete"; }, 2500);
+        }
+      });
+      acts.append(editBtn, delBtn);
+      row.append(txt, acts);
+      wrap.appendChild(row);
+    });
+  }
+
+  function updateMemoryCount() {
+    const c = $("memCount");
+    if (c) c.textContent = `${state.memories.length} of ${Memory.MAX_MEMORIES} saved`;
+  }
+
+  function addMemoryFromInput() {
+    const v = $("memInput").value.trim();
+    if (!v) return;
+    const res = memory.add(v);
+    if (res.ok) {
+      state.memories = res.list;
+      $("memInput").value = "";
+      renderMemoryList();
+      updateMemoryCount();
+      showToast("Saved in this browser", "ok");
+    } else if (res.reason === "secret") {
+      showToast("June won't store passwords or keys", "err");
+    } else if (res.reason === "full") {
+      showToast("Memory is full. Delete something first.", "err");
+    } else {
+      showToast(res.error || "Couldn't save", "err");
     }
   }
 
@@ -2207,6 +3448,30 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
       } catch {}
       return;
     }
+    if (id.startsWith("text/Routine Slot ")) {
+      const idx = parseInt(id.slice("text/Routine Slot ".length), 10) - 1;
+      if (idx >= 0 && idx < 6) {
+        const raw = typeof rawState === "string" ? rawState : (typeof val === "string" ? val : "");
+        state.routineSlots[idx] = raw;
+        state.routines[idx] = NLU.decodeRoutine(raw);
+        renderRoutines();
+      }
+      return;
+    }
+    if (id === "text_sensor/Routine State") {
+      try {
+        const parsed = JSON.parse(typeof rawState === "string" && rawState ? rawState : (val || "{}"));
+        if (parsed && typeof parsed === "object") {
+          state.timeSynced = parsed.sync === 1 ? true : parsed.sync === 0 ? false : null;
+          state.nodeClock = typeof parsed.clk === "string" ? parsed.clk : "";
+          state.routineRunning = parsed.run && typeof parsed.run === "object" && Number.isFinite(parsed.run.slot) && parsed.run.slot >= 0 && parsed.run.slot < 6
+            ? { slot: parsed.run.slot, name: String(parsed.run.name || ""), step: Number(parsed.run.step) || 0, of: Number(parsed.run.of) || 0, wait: Number(parsed.run.wait) || 0 }
+            : null;
+          renderRoutines();
+        }
+      } catch {}
+      return;
+    }
     if (id === "switch/Auto Mode") {
       state.autoMode = Boolean(val);
     } else if (id === "sensor/Room Temperature") {
@@ -2269,6 +3534,8 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
       ...RELAY_NAMES.map((n) => ["switch", n]),
       ["switch", "Auto Mode"],
       ["text_sensor", "Active Timers"],
+      ...Array.from({ length: 6 }, (_, i) => ["text", `Routine Slot ${i + 1}`]),
+      ["text_sensor", "Routine State"],
       ["binary_sensor", "BME280 Connected"],
       ["binary_sensor", "MCP23017 Connected"],
       ["binary_sensor", "Motion"],
@@ -2396,13 +3663,13 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     }
   }
 
-  function appendMsgDom(role, text, confirmLabel = "") {
+  function appendMsgDom(role, text, confirmLabel = "", cancelLabel = "Cancel") {
     const box = el("div", "msg " + role);
     box.appendChild(el("div", "", text));
     if (confirmLabel) {
       const row = el("div", "msg-confirm-row");
       const y = el("button", "s-btn-primary", confirmLabel);
-      const n = el("button", "s-btn-secondary", "Cancel");
+      const n = el("button", "s-btn-secondary", cancelLabel);
       y.type = "button";
       n.type = "button";
       const disable = () => { y.disabled = true; n.disabled = true; row.style.opacity = "0.45"; };
@@ -2422,8 +3689,8 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     return box;
   }
 
-  function addMsg(role, text, confirmLabel = "", speakIt = true, persist = true) {
-    const box = appendMsgDom(role, text, confirmLabel);
+  function addMsg(role, text, confirmLabel = "", speakIt = true, persist = true, cancelLabel = "Cancel") {
+    const box = appendMsgDom(role, text, confirmLabel, cancelLabel);
     if (persist) {
       state.chatHistory.push({ role, text: String(text || "").slice(0, 600) });
       persistChatHistory();
@@ -2540,6 +3807,9 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
       timers: currentTimers(),
       memory: state.juneMemory,
       now: new Date(),
+      memories: state.memories.map((m) => m && m.text ? m.text : "").filter(Boolean),
+      routines: state.routines,
+      runningRoutine: state.routineRunning,
     };
   }
 
@@ -2547,6 +3817,7 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     const succeeded = [];
     const failed = [];
     const okRelays = [];
+    let memBlocked = null;
     for (const a of actions) {
       if (a.type === "switch") {
         state.busy[a.idx] = true;
@@ -2610,9 +3881,93 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
         const r = await cancelAllTimersCmd();
         if (r.ok) succeeded.push("cancel all timers");
         else failed.push(r.error);
+      } else if (a.type === "memory_add") {
+        const res = memory.add(a.text);
+        if (res.ok) {
+          state.memories = res.list;
+          renderMemoryList();
+          updateMemoryCount();
+          succeeded.push("memory");
+        } else {
+          memBlocked = res.reason === "secret" ? "secret" : res.reason;
+          failed.push(res.reason === "secret" ? "That looks like a password or key, so I won't store it."
+            : res.reason === "full" ? "My memory is full. Delete something first."
+            : (res.error || "Couldn't save that memory."));
+        }
+      } else if (a.type === "memory_del") {
+        const res = memory.removeAt(a.idx);
+        if (res.ok) {
+          state.memories = res.list;
+          renderMemoryList();
+          updateMemoryCount();
+          succeeded.push("memory");
+        } else {
+          failed.push("Couldn't delete that memory.");
+        }
+      } else if (a.type === "memory_del_last") {
+        const res = memory.removeLast();
+        if (res.ok) {
+          state.memories = res.list;
+          renderMemoryList();
+          updateMemoryCount();
+          succeeded.push("memory");
+        } else {
+          failed.push("Nothing to forget.");
+        }
+      } else if (a.type === "routine_save") {
+        try {
+          await setTextRaw(`Routine Slot ${a.slot + 1}`, a.encoded);
+          state.routineSlots[a.slot] = a.encoded;
+          state.routines[a.slot] = NLU.decodeRoutine(a.encoded);
+          renderRoutines();
+          succeeded.push("routine");
+        } catch (err) {
+          failed.push(`Could not save the routine: ${err.message}`);
+        }
+      } else if (a.type === "routine_delete") {
+        try {
+          await setTextRaw(`Routine Slot ${a.slot + 1}`, "");
+          state.routineSlots[a.slot] = "";
+          state.routines[a.slot] = null;
+          renderRoutines();
+          succeeded.push("routine");
+        } catch (err) {
+          failed.push(`Could not delete the routine: ${err.message}`);
+        }
+      } else if (a.type === "routine_run") {
+        try {
+          await apiFetch(`/button/Routine%20Run%20${a.slot + 1}/press`, { method: "POST", body: "" });
+          clearError();
+          succeeded.push("routine");
+        } catch (err) {
+          failed.push(`Could not start the routine: ${err.message}`);
+        }
+      } else if (a.type === "routine_stop") {
+        try {
+          await apiFetch("/button/Routine%20Stop/press", { method: "POST", body: "" });
+          clearError();
+          succeeded.push("routine stop");
+        } catch (err) {
+          failed.push(`Could not stop the routine: ${err.message}`);
+        }
       }
     }
-    return { succeeded, failed, okRelays };
+    return { succeeded, failed, okRelays, memBlocked };
+  }
+
+  function replyBot(text, confirmLabel, cancelLabel, lang) {
+    let speakIt = true;
+    let langTag = null;
+    if (lang === "hi" || lang === "bn") {
+      langTag = lang === "hi" ? "hi-IN" : "bn-IN";
+      if (voice.hasVoiceFor && !voice.hasVoiceFor(langTag)) {
+        text = `${text} ${Lang.voiceNote(lang)}`;
+        speakIt = false;
+        langTag = null;
+      }
+    }
+    addMsg("bot", text, confirmLabel, false, true, cancelLabel || "Cancel");
+    if (speakIt) voice.speak(text, false, langTag);
   }
 
   async function handleJune(raw, fromConfirmBtn = false) {
@@ -2623,50 +3978,76 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     if (!fromConfirmBtn) addMsg("user", msg, "", false, true);
 
     const prevMemory = state.juneMemory;
-    const out = NLU.process(msg, buildNluCtx());
+    const ctx = buildNluCtx();
+    const routed = Lang && Lang.route ? Lang.route(msg, ctx) : { lang: "en", text: msg, meta: null };
+    const isNonEn = routed.lang === "hi" || routed.lang === "bn";
+    let out = null;
+    if (routed.text) out = NLU.process(routed.text, ctx);
 
-    if (out.handled || !gemini.hasKey()) {
-      if (out.actions && out.actions.length > 0) {
-        const { succeeded, failed, okRelays } = await executeActions(out.actions);
-        if (failed.length > 0) {
-          if (succeeded.length > 0) {
-            state.juneMemory = {
-              ...out.memory,
-              lastRelays: okRelays.length ? okRelays : prevMemory.lastRelays,
-            };
-            addMsg("bot", `Done for ${succeeded.join(", ")}. Something else failed. ${failed[0]}`);
-          } else {
-            state.juneMemory = { ...prevMemory, pendingConfirm: null };
-            addMsg("bot", `Nothing changed. ${failed[0]}`);
-          }
-          return;
-        }
+    if ((!out || !out.handled) && gemini.hasKey()) {
+      state.juneMemory = { ...prevMemory, pendingConfirm: null };
+      const thinkingBox = appendMsgDom("bot", routed.lang === "bn" ? "ভাবছি…" : (routed.lang === "hi" ? "सोच रही हूँ…" : "Thinking…"));
+      const aiRes = await gemini.chat(msg, ctx, executeGeminiTool);
+      if (thinkingBox && thinkingBox.parentNode) thinkingBox.parentNode.removeChild(thinkingBox);
+      syncAiControls();
+      let confirmLabel = "";
+      let cancelLabel = "Cancel";
+      if (aiRes.needsConfirmation) {
+        state.juneMemory.pendingConfirm = {
+          ...aiRes.needsConfirmation,
+          expiresAt: Date.now() + 60000,
+        };
+        confirmLabel = aiRes.needsConfirmation.type === "timer_all_on"
+          ? "Schedule all 8 on"
+          : "Turn all 8 on";
       }
-      state.juneMemory = out.memory;
-      const reply = !out.handled && !gemini.hasKey()
-        ? `${out.reply} Add a Gemini key in Settings to chat about anything.`
-        : out.reply;
-      addMsg("bot", reply, out.needsConfirmation ? (out.confirmLabel || "Turn all 8 on") : "");
+      replyBot(aiRes.reply || "I couldn't get a reply right now.", confirmLabel, cancelLabel, routed.lang);
       return;
     }
 
-    state.juneMemory = { ...prevMemory, pendingConfirm: null };
-    const thinkingBox = appendMsgDom("bot", "Thinking…");
-    const aiRes = await gemini.chat(msg, buildNluCtx(), executeGeminiTool);
-    if (thinkingBox && thinkingBox.parentNode) thinkingBox.parentNode.removeChild(thinkingBox);
-    syncAiControls();
-
-    let confirmLabel = "";
-    if (aiRes.needsConfirmation) {
-      state.juneMemory.pendingConfirm = {
-        ...aiRes.needsConfirmation,
-        expiresAt: Date.now() + 60000,
-      };
-      confirmLabel = aiRes.needsConfirmation.type === "timer_all_on"
-        ? "Schedule all 8 on"
-        : "Turn all 8 on";
+    if (!out) {
+      const rr = Lang.render({ handled: true, actions: [], memory: ctx.memory }, {}, ctx, routed.lang);
+      replyBot(rr.text, "", "Cancel", routed.lang);
+      return;
     }
-    addMsg("bot", aiRes.reply || "I couldn't get a reply right now.", confirmLabel);
+
+    if (isNonEn && routed.meta && routed.meta.memTextRaw) {
+      (out.actions || []).forEach((a) => {
+        if (a && a.type === "memory_add") a.text = routed.meta.memTextRaw;
+      });
+    }
+
+    if (out.actions && out.actions.length > 0) {
+      const { succeeded, failed, okRelays, memBlocked } = await executeActions(out.actions);
+      if (memBlocked === "secret") {
+        state.juneMemory = out.memory;
+        replyBot(isNonEn ? Lang.secretRefusal(routed.lang) : "I won't store passwords or keys in my memory.", "", "Cancel", routed.lang);
+        return;
+      }
+      if (failed.length > 0) {
+        if (succeeded.length > 0) {
+          state.juneMemory = {
+            ...out.memory,
+            lastRelays: okRelays.length ? okRelays : prevMemory.lastRelays,
+          };
+          addMsg("bot", `Done for ${succeeded.join(", ")}. Something else failed. ${failed[0]}`);
+        } else {
+          state.juneMemory = { ...prevMemory, pendingConfirm: null };
+          addMsg("bot", `Nothing changed. ${failed[0]}`);
+        }
+        return;
+      }
+    }
+    state.juneMemory = out.memory;
+    if (isNonEn) {
+      const rr = Lang.render(out, routed.meta || {}, ctx, routed.lang);
+      replyBot(rr.text, rr.confirmLabel, rr.cancelLabel || "Cancel", routed.lang);
+    } else {
+      const reply = !out.handled && !gemini.hasKey()
+        ? `${out.reply} Add a Gemini key in Settings to chat about anything.`
+        : out.reply;
+      replyBot(reply, out.needsConfirmation ? (out.confirmLabel || "Turn all 8 on") : "", "Cancel", "en");
+    }
   }
 
   function setupMic() {
@@ -2701,6 +4082,9 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     syncVoiceControls();
     syncAiControls();
     updateHistCount();
+    renderRoutines();
+    renderMemoryList();
+    updateMemoryCount();
     $("settingsBackdrop").classList.add("open");
   }
 
@@ -2840,6 +4224,54 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
         : (gemini.getLastStorageError() || "Couldn't remove key.");
       showToast(ok ? "Key removed" : "Couldn't remove key", ok ? "ok" : "err");
       syncAiControls();
+    });
+
+    // Routines controls
+    $("rtNewBtn").addEventListener("click", () => {
+      if (state.routines.every((r) => r)) {
+        showToast("All 6 routine slots are full. Delete one first.", "err");
+        return;
+      }
+      openRtEditor(-1);
+    });
+    $("rtAddStepBtn").addEventListener("click", () => {
+      if (state.rtDraft && state.rtDraft.steps.length < 16) {
+        state.rtDraft.steps.push({ kind: "switch", ch: 1, act: 0 });
+        renderRtForm();
+      } else if (state.rtDraft) {
+        showToast("Keep it to 16 steps or fewer", "err");
+      }
+    });
+    $("rtSaveBtn").addEventListener("click", () => saveRtEditor());
+    $("rtCancelBtn").addEventListener("click", () => closeRtEditor());
+    $("rtNameInput").addEventListener("input", () => {
+      if (state.rtDraft) state.rtDraft.name = $("rtNameInput").value;
+    });
+    $("rtSchedToggle").addEventListener("click", () => {
+      if (!state.rtDraft) return;
+      state.rtDraft.sched.on = !state.rtDraft.sched.on;
+      renderRtForm();
+    });
+    $("rtTimeInput").addEventListener("input", () => {
+      if (state.rtDraft) state.rtDraft.sched.time = $("rtTimeInput").value || "22:00";
+    });
+    $("rtStopBtn").addEventListener("click", async () => {
+      try {
+        await apiFetch("/button/Routine%20Stop/press", { method: "POST", body: "" });
+        clearError();
+        showToast("Routine stopped", "ok");
+      } catch (err) {
+        showError(`Could not stop the routine: ${err.message}`);
+      }
+    });
+
+    // June's memory controls
+    $("memAddBtn").addEventListener("click", () => addMemoryFromInput());
+    $("memInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        addMemoryFromInput();
+      }
     });
 
     // Clear chat history

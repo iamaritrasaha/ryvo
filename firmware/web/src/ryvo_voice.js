@@ -119,6 +119,17 @@ function create(opts) {
   const stop = () => { if (syn && isFn(syn.cancel)) safe(() => syn.cancel()); };
   const getPrefs = () => ({ ...prefs });
 
+  const langOf = (v) => str(v && v.lang).replace(/_/g, "-").toLowerCase();
+  const voiceForLang = (tag) => {
+    const want = str(tag).replace(/_/g, "-").toLowerCase();
+    if (!want) return null;
+    const base = want.split("-")[0];
+    const list = getVoices();
+    const match = (p) => list.filter((v) => langOf(v).startsWith(p));
+    return match(want)[0] || (base !== want ? match(base)[0] : null) || null;
+  };
+  const hasVoiceFor = (tag) => !!voiceForLang(tag);
+
   function onVoicesChange(cb) {
     if (!isFn(cb)) return () => {};
     const call = (l) => safe(() => cb(l));
@@ -148,16 +159,22 @@ function create(opts) {
     return getPrefs();
   }
 
-  function speak(text, force = false) {
+  function speak(text, force = false, langTag = null) {
     if ((!force && prefs.muted) || !isSupported()) return false;
     const clean = sanitizeForSpeech(text);
     if (!clean) return false;
     stop();
     try {
       const utt = new globalThis.SpeechSynthesisUtterance(clean);
-      const sel = getSelectedVoice();
+      let sel = null;
+      if (langTag) {
+        sel = voiceForLang(langTag);
+        if (!sel) return false;
+      } else {
+        sel = getSelectedVoice();
+      }
       if (sel && sel.raw) utt.voice = sel.raw;
-      utt.lang = sel && sel.lang ? sel.lang.replace(/_/g, "-") : "en-IN";
+      utt.lang = sel && sel.lang ? sel.lang.replace(/_/g, "-") : (langTag || "en-IN");
       utt.rate = prefs.rate;
       utt.pitch = prefs.pitch;
       syn.speak(utt);
@@ -167,7 +184,7 @@ function create(opts) {
     }
   }
 
-  return { isSupported, getVoices, getSelectedVoice, onVoicesChange, getPrefs, setPrefs, speak, preview: () => speak(PREVIEW_TEXT, true), stop };
+  return { isSupported, getVoices, getSelectedVoice, onVoicesChange, getPrefs, setPrefs, speak, preview: () => speak(PREVIEW_TEXT, true), stop, hasVoiceFor, voiceForLang };
 }
 
 globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };

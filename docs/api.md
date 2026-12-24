@@ -10,7 +10,8 @@ Reference for the ESPHome 2026.6.5 web server on `ryvo-room1` (`192.168.0.225`, 
 
 - **Firmware version:** ESPHome `2026.6.5` (`esp-idf`, `esp32dev` / WROOM-32)
 - **Web server:** port `80`, `version: 2`, `local: false`, `css_url: ""`, `js_url: ""`, `css_include: ../web/ryvo.css`, `js_include: ../web/ryvo.js`, `log: false`, `ota: false` (no external CDN, server, or PC required; OTA stays on native `esphome` port `3232` with `ota_password`)
-- **Compiled size:** `983,559 B` (`53.6%` of `1,835,008 B` OTA partition; `RAM 15.3%` / `50,084 B`; `851,449 B` free OTA headroom)
+- **Compiled size:** `1,020,751 B` (`55.6%` of `1,835,008 B` OTA partition; `RAM 16.2%` / `52,988 B`; `814,257 B` free OTA headroom)
+- **SNTP time source:** `node_time` (`Asia/Kolkata`). Required by routine daily schedules; the UI shows a "time not synced" warning until the clock is valid, and scheduled routines simply do not fire (nothing is replayed later)
 - **Authentication:** HTTP Basic Auth (`Authorization: Basic ...`, `web_username` / `web_password`) protecting page, assets, SSE stream, and commands
 - **Fallback hotspot (unauthenticated captive portal):** `http://192.168.4.1/` when Wi-Fi is unreachable
 - **Native encrypted API:** TCP port `6053` (`api_encryption_key`)
@@ -107,6 +108,34 @@ Timers run directly on the ESP32 (`interval: 1s`, non-restoring `globals:`) so t
 | `button` `Timer Cancel All` | `POST .../press` | Clears all 8 timer slots immediately |
 | `text_sensor` `Active Timers` | JSON array | Compact `[{"ch":2,"act":0,"rem":595}]`, pushed on change and every `5 s` while active |
 
+### Routines (ESP32, Authenticated)
+
+Routines are saved and executed entirely on the ESP32 (`interval: 1s` engine), so they survive restarts and keep running with the phone page closed. Only switch actions, all-off, and delays are representable — the wire format has **no encoding for "turn everything on"**, so no routine can bypass the on-screen all-on confirmation. Malformed or oversized slots are ignored (the run finishes without touching any relay). A restart never switches anything on by itself: all relays stay `ALWAYS_OFF` at boot, the run state is non-restoring, and missed schedule minutes are never replayed (per-slot fired-minute dedup uses non-restoring globals, and schedules only fire once SNTP time is valid and the node has been up for at least 65 s).
+
+| Domain & Entity Name | Values | Purpose |
+| --- | --- | --- |
+| `text` `Routine Slot 1` … `Routine Slot 6` | `max_length: 255`, NVS-restored (`sync_nvs_soon`) | Routine definition wire string (format below); empty string = free slot |
+| `button` `Routine Run 1` … `Routine Run 6` | `POST .../press` | Requests that slot's routine; the 1 s engine validates it before acting |
+| `button` `Routine Stop` | `POST .../press` | Stops the running routine and clears its pending delay |
+| `text_sensor` `Routine State` | JSON, pushed on change and every `5 s` while running | `{"sync":1,"clk":"22:31:05","run":null}` or `{"sync":1,"clk":"22:31:05","run":{"slot":0,"name":"good night","step":1,"of":4,"wait":3599}}` (`sync` = SNTP clock valid) |
+
+Wire format: `name|sched|steps`
+
+- `name` — friendly name, up to 24 characters (the app strips `|`, `\`, `"`, `/`, newlines, and tabs)
+- `sched` — `-` (manual only, no schedule) or `HHMM;DDDDDDD` where `DDDDDDD` are day bits `Mon..Sun` (e.g. `2300;1100011` = 23:00 on Mon/Tue/Sun; `1111111` = every day)
+- `steps` — comma-separated list of `ch:act` (channel `1-8`, `0` = off / `1` = on), `0:0` (all off), `w<seconds>` (delay, `1-86400`); capped to 16 steps
+
+Example: `good night|2300;1111111|1:0,2:1,w3600,2:0` — at 23:00 daily: light off, fan on, wait 1 h, fan off.
+
+Endpoints (all authenticated, URL-encoded names as usual):
+
+```bash
+curl -u "$RYVO_USER:$RYVO_PASS" http://192.168.0.225/text/Routine%20Slot%203
+curl -u "$RYVO_USER:$RYVO_PASS" -X POST -H "Content-Length: 0" "http://192.168.0.225/text/Routine%20Slot%203/set?value=good%20night%7C-%7C1%3A0"
+curl -u "$RYVO_USER:$RYVO_PASS" -X POST -H "Content-Length: 0" http://192.168.0.225/button/Routine%20Run%203/press
+curl -u "$RYVO_USER:$RYVO_PASS" -X POST -H "Content-Length: 0" http://192.168.0.225/button/Routine%20Stop/press
+```
+
 ### Persistent Room Config (ESP32 NVS, Authenticated)
 
 Stored in ESP32 NVS flash with immediate `sync_nvs_soon` flush (`100 ms` delay + `global_preferences->sync()`) so changes survive an ESP32 restart and sync live to every connected phone via `/events`. All relays and `Auto Mode` still force `ALWAYS_OFF` after a restart.
@@ -123,12 +152,26 @@ Stored in ESP32 NVS flash with immediate `sync_nvs_soon` flush (`100 ms` delay +
 ### Embedded Custom Assets
 
 - `GET /` — minimal `191 B` HTML loader referencing `/0.css`, `/0.js`, and `<esp-app></esp-app>` (authenticated)
-- `GET /0.css` — gzipped `firmware/web/ryvo.css` (`4,608 B` gzip / `24,528 B` raw, authenticated)
-- `GET /0.js` — gzipped `firmware/web/ryvo.js` (`34,974 B` gzip / `123,230 B` raw, authenticated), bundled from `firmware/web/src/{june_nlu.js,ryvo_voice.js,ryvo_gemini.js,ryvo_app.js}` via `node june/build_web.mjs`. Keeps the Room Plate layout intact (hiding spares marked hidden in ESP32 NVS) while simplifying **June's** pane (slim header with dot + Settings gear, no shortcut chips or technical text, fixed bottom input, unified Settings sheet, verified `localStorage` saving for last 50 chat messages, theme, voice settings, and Gemini key/model, plus live AI status badge and `Saved`/error toasts).
+- `GET /0.css` — gzipped `firmware/web/ryvo.css` (`5,083 B` gzip / `27,229 B` raw, authenticated)
+- `GET /0.js` — gzipped `firmware/web/ryvo.js` (`57,656 B` gzip / `202,787 B` raw, authenticated), bundled from `firmware/web/src/{june_nlu.js,june_lang.js,ryvo_memory.js,ryvo_voice.js,ryvo_gemini.js,ryvo_app.js}` via `node june/build_web.mjs`. Keeps the Room Plate layout intact (hiding spares marked hidden in ESP32 NVS) while simplifying **June's** pane (slim header with dot + Settings gear, no shortcut chips or technical text, fixed bottom input, unified Settings sheet, verified `localStorage` saving for last 50 chat messages, theme, voice settings, Gemini key/model, June's memory list, and the routine editor with day chips and time-sync badge; live AI status badge and `Saved`/error toasts; offline Bengali/Hindi/English command parsing with localized replies and matching `bn-IN`/`hi-IN` speech voices).
 
 ---
 
-## 2. Optional Legacy PC Bridge (`june/june.py`)
+## 2. June Chat Commands (Browser, Offline)
+
+June parses these locally in the browser — zero API quota, no internet needed for switching. Bengali, Hindi, and English are understood in native or Latin script, including mixed messages; June replies in the language used and reads replies with a matching voice when the phone has one installed (she says so in text if not). Anything unrecognized falls through to optional Gemini chat. When unsure, June asks instead of switching.
+
+- **Switches:** `"turn on the light"`, `"fan off"`, `"toggle relay 3"`, `"turn off relays 1, 2 and 3"`, context follow-ups (`"turn it on"`, `"turn it back on"`), negations (`"don't turn on the light"`)
+- **Everything:** `"all off"`, `"turn off everything"`; `"all on"`, `"turn on everything"` always asks the on-screen confirmation (60 s expiry; `yes` / `go ahead` / `no` / `cancel` or localized confirm words also answer it)
+- **Timers (ESP32-run):** `"fan off in 10 minutes"`, `"set a timer for relay 2 off in 10 minutes"`, `"turn off everything in 5 minutes"` and `"all on in 10 minutes"` (both ask confirmation), `"cancel fan timer"`, `"cancel all timers"`, `"any timers running?"`
+- **Memory (this browser only):** `"remember that the fan is above my desk"`, `"what do you remember"`, `"forget that"`, `"forget the fan memory"` (asks when ambiguous); view, edit, and delete in Settings. June refuses to store anything that looks like a password, key, or token — in English, Hindi, or Bengali — and says so.
+- **Routines:** `"create a routine called good night: light off, fan on, fan off after 1 hour"` with an optional schedule (`"every day at 10:30 pm"`, `"weekdays at 6:30 am"`, `"weekends at 9 am"`, `"monday at 7am"`); `"run good night"`, `"what routines do i have"`, `"delete routine good night"`, `"cancel the routine"`. All-on steps are refused (`"create a routine called blast: turn everything on"` asks you to tap the confirmation instead). Bare `"good night"` still means the all-off sleep shortcut; routines need `"run good night"`. Create, edit, run, and delete also work from Settings.
+- **Status / sensors:** `"status"`, `"temperature"`, `"humidity"`, `"what time is it"` (shown only after SNTP sync)
+- **Identity:** `"who made you"` — June knows she was made by Aritra Saha, who goes by Hrik.
+
+---
+
+## 3. Optional Legacy PC Bridge (`june/june.py`)
 
 No longer required for normal phone use because JUNE now runs in the browser directly from the ESP32 (`http://192.168.0.225/`). Kept only if you want an optional PC-side HTTPS proxy (`--https`) for in-page Web Speech microphone capture.
 

@@ -277,4 +277,48 @@ await test("hybrid routing: RyvoNLU sets handled=true for local commands, handle
   assert.equal(NLU.process("why is the sky blue", ctx).handled, false);
 });
 
+await test("system instruction carries creator, memories, routines, and language rules", async () => {
+  let body = null;
+  const fakeFetch = async (_url, init) => {
+    body = JSON.parse(init.body);
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ candidates: [{ content: { role: "model", parts: [{ text: "Sure." }] } }] }),
+    };
+  };
+  const client = G.create({ storage: memStorage(), fetchFn: fakeFetch });
+  client.setKey("FAKE-KEY");
+  const ctx = {
+    names: ["Light", "Fan", "Spare 3", "Spare 4", "Spare 5", "Spare 6", "Spare 7", "Spare 8"],
+    relays: Array(8).fill(false), timers: [], now: new Date("2026-12-24T14:15:00+05:30"),
+    memories: ["the fan is above my desk", "guests come on Sunday"],
+    routines: [
+      { name: "good night", time: "23:00", days: 31 },
+      { name: "warm-up", time: null, days: null },
+      null, null, null, null,
+    ],
+  };
+  await client.chat("hello", ctx, async () => ({ ok: true }));
+  const sys = body.systemInstruction && body.systemInstruction.parts[0].text;
+  assert.ok(sys, "system instruction missing from request body");
+  // Creator identity: Aritra Saha, goes by Hrik
+  assert.match(sys, /made by Aritra Saha, who goes by Hrik/i);
+  // Memories are listed and attributed to the browser
+  assert.match(sys, /the fan is above my desk/);
+  assert.match(sys, /saved in their browser/i);
+  // Routines are summarized with schedule vs manual
+  assert.match(sys, /good night \(runs 23:00\)/);
+  assert.match(sys, /warm-up \(manual\)/);
+  assert.match(sys, /You cannot change or run routines/i);
+  // Reply-language rules for Hindi and Bengali, native and Latin script
+  assert.match(sys, /same language the user used/i);
+  assert.match(sys, /Hinglish or Banglish/i);
+  assert.match(sys, /Devanagari or Bengali/i);
+  // All-8-on confirmation must not be bypassed
+  assert.match(sys, /do not try to bypass confirmation/i);
+  // No memory or secret leakage beyond the intended fields
+  assert.ok(!sys.includes("FAKE-KEY"));
+});
+
 console.log(`\n${passed}/${passed} Gemini tests passed.`);

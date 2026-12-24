@@ -44,6 +44,19 @@ web_server:
     password: !secret web_password
 
 # ---------------------------------------------------------------------
+# SNTP time source (Asia/Kolkata). Needed by routine daily schedules.
+# If the node has no internet, time never syncs: the UI shows a warning
+# and scheduled routines simply don't run (nothing is replayed later).
+# ---------------------------------------------------------------------
+time:
+  - platform: sntp
+    id: node_time
+    timezone: "Asia/Kolkata"
+    on_time_sync:
+      then:
+        - script.execute: publish_routine_state
+
+# ---------------------------------------------------------------------
 # I2C bus (shared by BME280 and MCP23017)
 # ---------------------------------------------------------------------
 i2c:
@@ -83,6 +96,36 @@ globals:
     type: int
     restore_value: false
     initial_value: '-1'
+
+  # --- Routine engine (non-restoring: a restart never resumes a run) ---
+  - id: routine_run_slot
+    type: int
+    restore_value: false
+    initial_value: '-1'
+  - id: routine_run_step
+    type: int
+    restore_value: false
+    initial_value: '0'
+  - id: routine_run_wait
+    type: int
+    restore_value: false
+    initial_value: '0'
+  - id: routine_boot_min
+    type: int
+    restore_value: false
+    initial_value: '-1'
+  - id: routine_sync_pub
+    type: int
+    restore_value: false
+    initial_value: '-1'
+  - id: routine_pub_counter
+    type: int
+    restore_value: false
+    initial_value: '-1'
+  - id: routine_sched_fired
+    type: int[6]
+    restore_value: false
+    initial_value: '{-1, -1, -1, -1, -1, -1}'
 
 # ---------------------------------------------------------------------
 # Scripts for Auto Mode (active only when auto_mode switch is ON)
@@ -153,6 +196,62 @@ script:
           }
           buf[pos] = '\0';
           id(active_timers).publish_state(buf);
+
+  # Publishes routine engine state JSON for the UI:
+  # {"sync":1,"clk":"22:31:05","run":null} or
+  # {"sync":1,"clk":"22:31:05","run":{"slot":0,"name":"good night","step":1,"of":4,"wait":3599}}
+  - id: publish_routine_state
+    mode: single
+    then:
+      - lambda: |-
+          char buf[420];
+          int sync = id(node_time).now().is_valid() ? 1 : 0;
+          char clk[12] = "";
+          if (sync == 1) {
+            auto tnow = id(node_time).now();
+            snprintf(clk, sizeof(clk), "%02d:%02d:%02d", (int) tnow.hour, (int) tnow.minute, (int) tnow.second);
+          }
+          int n = 0;
+          if (id(routine_run_slot) < 0) {
+            n = snprintf(buf, sizeof(buf), "{\"sync\":%d,\"clk\":\"%s\",\"run\":null}", sync, clk);
+          } else {
+            std::string def;
+            switch (id(routine_run_slot)) {
+              case 0: def = id(routine_slot_1).state; break;
+              case 1: def = id(routine_slot_2).state; break;
+              case 2: def = id(routine_slot_3).state; break;
+              case 3: def = id(routine_slot_4).state; break;
+              case 4: def = id(routine_slot_5).state; break;
+              case 5: def = id(routine_slot_6).state; break;
+              default: def = ""; break;
+            }
+            std::string name;
+            std::string esc;
+            int nsteps = 0;
+            size_t p1 = def.find('|');
+            if (p1 != std::string::npos && p1 > 0) {
+              size_t p2 = def.find('|', p1 + 1);
+              name = def.substr(0, p1);
+              if (p2 != std::string::npos && p2 + 1 < def.size()) {
+                nsteps = 1;
+                for (size_t i = p2 + 1; i < def.size(); i++) {
+                  if (def[i] == ',') nsteps++;
+                }
+              }
+            }
+            esc.reserve(name.size() + 4);
+            for (size_t i = 0; i < name.size(); i++) {
+              char c = name[i];
+              if (c == '"' || c == '\\') esc += '\\';
+              esc += c;
+            }
+            n = snprintf(buf, sizeof(buf),
+              "{\"sync\":%d,\"clk\":\"%s\",\"run\":{\"slot\":%d,\"name\":\"%s\",\"step\":%d,\"of\":%d,\"wait\":%d}}",
+              sync, clk, id(routine_run_slot), esc.c_str(), id(routine_run_step), nsteps, id(routine_run_wait));
+          }
+          if (n > 0 && (size_t) n < sizeof(buf)) {
+            id(routine_state).publish_state(buf);
+          }
 
 # ---------------------------------------------------------------------
 # Switches: 8 relays (ALWAYS_OFF at boot) + Auto Mode (ALWAYS_OFF)
@@ -332,6 +431,83 @@ text:
     min_length: 0
     max_length: 200
     initial_value: "Light|Fan|Spare 3|Spare 4|Spare 5|Spare 6|Spare 7|Spare 8"
+    optimistic: true
+    restore_value: true
+    set_action:
+      - script.execute: sync_nvs_soon
+
+  # ---------------------------------------------------------------------
+  # Routine definitions (6 slots, max 255 bytes each, NVS-persisted).
+  # Wire format: "name|sched|steps"
+  #   sched: "-" (manual) or "HHMM;DDDDDDD" (7 day bits, Mon..Sun)
+  #   steps: comma list of "ch:act" (ch 1-8, act 0/1), "0:0" (all off),
+  #          or "w<seconds>" (delay 1-86400). There is NO all-on step:
+  #          routines can never turn all 8 switches on.
+  # The UI (Basic Auth protected) writes these; the 1s engine parses
+  # and executes them. Malformed slots are ignored, never executed.
+  # ---------------------------------------------------------------------
+  - platform: template
+    id: routine_slot_1
+    name: "Routine Slot 1"
+    mode: text
+    min_length: 0
+    max_length: 255
+    initial_value: ""
+    optimistic: true
+    restore_value: true
+    set_action:
+      - script.execute: sync_nvs_soon
+  - platform: template
+    id: routine_slot_2
+    name: "Routine Slot 2"
+    mode: text
+    min_length: 0
+    max_length: 255
+    initial_value: ""
+    optimistic: true
+    restore_value: true
+    set_action:
+      - script.execute: sync_nvs_soon
+  - platform: template
+    id: routine_slot_3
+    name: "Routine Slot 3"
+    mode: text
+    min_length: 0
+    max_length: 255
+    initial_value: ""
+    optimistic: true
+    restore_value: true
+    set_action:
+      - script.execute: sync_nvs_soon
+  - platform: template
+    id: routine_slot_4
+    name: "Routine Slot 4"
+    mode: text
+    min_length: 0
+    max_length: 255
+    initial_value: ""
+    optimistic: true
+    restore_value: true
+    set_action:
+      - script.execute: sync_nvs_soon
+  - platform: template
+    id: routine_slot_5
+    name: "Routine Slot 5"
+    mode: text
+    min_length: 0
+    max_length: 255
+    initial_value: ""
+    optimistic: true
+    restore_value: true
+    set_action:
+      - script.execute: sync_nvs_soon
+  - platform: template
+    id: routine_slot_6
+    name: "Routine Slot 6"
+    mode: text
+    min_length: 0
+    max_length: 255
+    initial_value: ""
     optimistic: true
     restore_value: true
     set_action:
@@ -647,6 +823,82 @@ button:
           id(timer_pub_counter) = 0;
           id(publish_timers).execute();
 
+  # ---------------------------------------------------------------------
+  # Routine controls (Basic Auth protected). The Run buttons only mark
+  # a slot as "requested"; the 1s engine validates and executes it, so
+  # an empty or malformed slot can never switch anything. Routine Stop
+  # halts the running routine immediately.
+  # ---------------------------------------------------------------------
+  - platform: template
+    id: routine_run_1
+    name: "Routine Run 1"
+    on_press:
+      - lambda: |-
+          id(routine_run_slot) = 0;
+          id(routine_run_step) = 0;
+          id(routine_run_wait) = 0;
+          id(routine_pub_counter) = 0;
+          id(publish_routine_state).execute();
+  - platform: template
+    id: routine_run_2
+    name: "Routine Run 2"
+    on_press:
+      - lambda: |-
+          id(routine_run_slot) = 1;
+          id(routine_run_step) = 0;
+          id(routine_run_wait) = 0;
+          id(routine_pub_counter) = 0;
+          id(publish_routine_state).execute();
+  - platform: template
+    id: routine_run_3
+    name: "Routine Run 3"
+    on_press:
+      - lambda: |-
+          id(routine_run_slot) = 2;
+          id(routine_run_step) = 0;
+          id(routine_run_wait) = 0;
+          id(routine_pub_counter) = 0;
+          id(publish_routine_state).execute();
+  - platform: template
+    id: routine_run_4
+    name: "Routine Run 4"
+    on_press:
+      - lambda: |-
+          id(routine_run_slot) = 3;
+          id(routine_run_step) = 0;
+          id(routine_run_wait) = 0;
+          id(routine_pub_counter) = 0;
+          id(publish_routine_state).execute();
+  - platform: template
+    id: routine_run_5
+    name: "Routine Run 5"
+    on_press:
+      - lambda: |-
+          id(routine_run_slot) = 4;
+          id(routine_run_step) = 0;
+          id(routine_run_wait) = 0;
+          id(routine_pub_counter) = 0;
+          id(publish_routine_state).execute();
+  - platform: template
+    id: routine_run_6
+    name: "Routine Run 6"
+    on_press:
+      - lambda: |-
+          id(routine_run_slot) = 5;
+          id(routine_run_step) = 0;
+          id(routine_run_wait) = 0;
+          id(routine_pub_counter) = 0;
+          id(publish_routine_state).execute();
+  - platform: template
+    id: routine_stop
+    name: "Routine Stop"
+    on_press:
+      - lambda: |-
+          id(routine_run_slot) = -1;
+          id(routine_run_wait) = 0;
+          id(routine_pub_counter) = 0;
+          id(publish_routine_state).execute();
+
 # ---------------------------------------------------------------------
 # Text Sensors: Active countdown timers JSON (event-driven publishing)
 # ---------------------------------------------------------------------
@@ -654,6 +906,12 @@ text_sensor:
   - platform: template
     id: active_timers
     name: "Active Timers"
+    update_interval: never
+
+  # Routine engine state for the UI (see publish_routine_state).
+  - platform: template
+    id: routine_state
+    name: "Routine State"
     update_interval: never
 
 # ---------------------------------------------------------------------
@@ -704,4 +962,167 @@ interval:
             }
           } else {
             id(timer_pub_counter) = 0;
+          }
+
+# ---------------------------------------------------------------------
+# Routine engine tick (1s). Runs entirely on the ESP32.
+#
+# Safety & restart rules:
+#   - Definitions persist in NVS, but run state does NOT restore:
+#     after a restart nothing is running, and relays stay ALWAYS_OFF.
+#   - A scheduled routine only fires when the wall-clock minute
+#     matches RIGHT NOW. Minutes missed while offline are never
+#     replayed (no catch-up).
+#   - Nothing can fire in the boot minute or the first minute after
+#     the clock becomes valid (millis() > 65 s and epoch-minute must
+#     be strictly after routine_boot_min), so a restart can never
+#     switch anything on by itself.
+#   - Only "ch:act" (1-8), "0:0" (all off) and "w<sec>" steps exist.
+#     There is no encoding for all-on, so no routine can bypass the
+#     all-on confirmation. Malformed slots stop without executing.
+# ---------------------------------------------------------------------
+  - interval: 1s
+    then:
+      - lambda: |-
+          auto slot_def = [](int i) -> std::string {
+            switch (i) {
+              case 0: return id(routine_slot_1).state;
+              case 1: return id(routine_slot_2).state;
+              case 2: return id(routine_slot_3).state;
+              case 3: return id(routine_slot_4).state;
+              case 4: return id(routine_slot_5).state;
+              case 5: return id(routine_slot_6).state;
+              default: return std::string("");
+            }
+          };
+          auto tnow = id(node_time).now();
+          bool synced = tnow.is_valid();
+          int sync_i = synced ? 1 : 0;
+          long emin = -1;
+          if (synced) {
+            emin = (long) (tnow.timestamp / 60);
+            if (id(routine_boot_min) == -1) {
+              id(routine_boot_min) = emin;
+            }
+          }
+          if (id(routine_sync_pub) != sync_i) {
+            id(routine_sync_pub) = sync_i;
+            id(routine_pub_counter) = 0;
+            id(publish_routine_state).execute();
+          }
+          // 1) Scheduled triggers (single daily time + day mask per slot)
+          if (synced && id(routine_boot_min) >= 0 && emin > id(routine_boot_min) && millis() > 65000) {
+            int now_min_of_day = (int) tnow.hour * 60 + (int) tnow.minute;
+            int dow = (int) tnow.day_of_week;             // ESPHome: sunday=1 .. saturday=7
+            int mask_bit = (dow == 1) ? 6 : dow - 2;      // Mon..Sun -> 0..6
+            for (int s = 0; s < 6; s++) {
+              if (id(routine_sched_fired)[s] == emin) continue;
+              std::string def = slot_def(s);
+              if (def.size() < 9) continue;
+              size_t p1 = def.find('|');
+              if (p1 == std::string::npos || p1 == 0) continue;
+              size_t p2 = def.find('|', p1 + 1);
+              if (p2 == std::string::npos || p2 - p1 != 13) continue;  // "-|" or "HHMM;DDDDDDD|"
+              std::string sched = def.substr(p1 + 1, 12);
+              if (sched[4] != ';') continue;
+              int st = 0;
+              bool ok = true;
+              for (int i = 0; i < 4; i++) {
+                if (sched[i] < '0' || sched[i] > '9') { ok = false; break; }
+                st = st * 10 + (sched[i] - '0');
+              }
+              if (!ok) continue;
+              int hh = st / 100, mm = st % 100;
+              if (hh > 23 || mm > 59) continue;
+              if (sched[5 + mask_bit] != '1') continue;
+              if (hh * 60 + mm == now_min_of_day) {
+                id(routine_sched_fired)[s] = emin;
+                id(routine_run_slot) = s;
+                id(routine_run_step) = 0;
+                id(routine_run_wait) = 0;
+                id(routine_pub_counter) = 0;
+                id(publish_routine_state).execute();
+              }
+            }
+          }
+          // 2) Advance the running routine
+          if (id(routine_run_slot) >= 0) {
+            bool changed = false;
+            if (id(routine_run_wait) > 0) {
+              id(routine_run_wait)--;
+              if (id(routine_run_wait) == 0) {
+                id(routine_run_step)++;
+                changed = true;
+              }
+            } else {
+              esphome::switch_::Switch *const relays[8] = {
+                id(relay_1), id(relay_2), id(relay_3), id(relay_4),
+                id(relay_5), id(relay_6), id(relay_7), id(relay_8)
+              };
+              std::string def = slot_def(id(routine_run_slot));
+              bool finished = false;
+              size_t p1 = def.find('|');
+              size_t p2 = (p1 == std::string::npos) ? std::string::npos : def.find('|', p1 + 1);
+              if (p1 == std::string::npos || p1 == 0 || p2 == std::string::npos || p2 + 1 >= def.size()) {
+                finished = true;
+              } else {
+                std::string steps = def.substr(p2 + 1);
+                int idx = 0;
+                size_t start = 0;
+                std::string tok;
+                bool found = false;
+                while (start <= steps.size()) {
+                  size_t comma = steps.find(',', start);
+                  size_t end = (comma == std::string::npos) ? steps.size() : comma;
+                  if (idx == id(routine_run_step)) {
+                    tok = steps.substr(start, end - start);
+                    found = true;
+                    break;
+                  }
+                  idx++;
+                  if (comma == std::string::npos) break;
+                  start = comma + 1;
+                }
+                if (!found || tok.size() < 3 || tok.size() > 8) {
+                  finished = true;
+                } else if (tok[0] == 'w') {
+                  long secs = strtol(tok.c_str() + 1, nullptr, 10);
+                  if (secs <= 0 || secs > 86400) {
+                    finished = true;
+                  } else {
+                    id(routine_run_wait) = (int) secs;
+                    changed = true;
+                  }
+                } else if (tok == "0:0") {
+                  for (int i = 0; i < 8; i++) relays[i]->turn_off();
+                  id(routine_run_step)++;
+                  changed = true;
+                } else if (tok.size() == 3 && tok[1] == ':' && tok[0] >= '1' && tok[0] <= '8' && (tok[2] == '0' || tok[2] == '1')) {
+                  int ch = tok[0] - '1';
+                  if (tok[2] == '1') relays[ch]->turn_on(); else relays[ch]->turn_off();
+                  id(routine_run_step)++;
+                  changed = true;
+                } else {
+                  finished = true;
+                }
+              }
+              if (!finished && id(routine_run_step) > 16) finished = true;
+              if (finished) {
+                id(routine_run_slot) = -1;
+                id(routine_run_wait) = 0;
+                changed = true;
+              }
+            }
+            if (changed) {
+              id(routine_pub_counter) = 0;
+              id(publish_routine_state).execute();
+            } else {
+              id(routine_pub_counter)++;
+              if (id(routine_pub_counter) >= 5) {
+                id(routine_pub_counter) = 0;
+                id(publish_routine_state).execute();
+              }
+            }
+          } else {
+            id(routine_pub_counter) = 0;
           }
