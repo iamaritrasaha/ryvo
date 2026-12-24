@@ -23,6 +23,7 @@ const moduleYaml = fs
   .map((f) => `# ==== module: ${f} ====\n` + fs.readFileSync(path.join(modulesDir, f), "utf8"))
   .join("\n");
 
+const nodeYaml = read("firmware/nodes/ryvo-room1-full.yaml");
 const baseYaml = read("firmware/common/base.yaml");
 const boardYaml = read("firmware/boards/esp32-room1.yaml");
 
@@ -134,9 +135,29 @@ test("atomic Timer Command entity exists and legacy entities stay (B6)", () => {
   }
 });
 
+// --- Engine limits: one config place -----------------------------------
+test("counts, timezone and default names come from the node config only", () => {
+  for (const sub of ["switch_count", "routine_slots", "routine_max_steps", "routine_queue_depth", "timezone", "default_switch_names"]) {
+    assert.match(nodeYaml, new RegExp(`^\\s*${sub}: `, "m"), `${sub} must be defined in the node file`);
+  }
+  assert.match(nodeYaml, /switch_count: "8"/);
+  assert.match(nodeYaml, /routine_slots: "6"/);
+  assert.match(nodeYaml, /routine_queue_depth: "8"/);
+  assert.match(nodeYaml, /timezone: "Asia\/Kolkata"/);
+  // Modules reference the substitutions, never the literals.
+  assert.match(moduleYaml, /timezone: "\$\{timezone\}"/, "timezone from config");
+  assert.equal((moduleYaml.match(/int\[\$\{switch_count\}\]/g) || []).length, 2, "two timer slot arrays");
+  assert.match(moduleYaml, /type: int\[\$\{routine_queue_depth\}\]/, "queue array sized from config");
+  assert.ok((moduleYaml.match(/i < \$\{switch_count\}/g) || []).length >= 6, "relay loops use switch_count");
+  assert.match(moduleYaml, /s >= \$\{routine_slots\}/, "slot range check from config");
+  assert.match(moduleYaml, /id\(routine_run_step\) > \$\{routine_max_steps\}/, "step cap from config");
+  assert.match(moduleYaml, /initial_value: "\$\{default_switch_names\}"/, "default names from config");
+  assert.ok(!moduleYaml.includes("Asia/Kolkata"), "no hardcoded timezone in modules");
+});
+
 test("routine queue exists: start-or-queue, stop cancels, depth published (B10)", () => {
   assert.match(moduleYaml, /id: routine_q\b[\s\S]*?initial_value: '\{-1, -1, -1, -1, -1, -1, -1, -1\}'/);
-  assert.match(moduleYaml, /id: routine_request[\s\S]*?if \(id\(routine_q_len\) >= 8\)/, "bounded queue");
+  assert.match(moduleYaml, /id: routine_request[\s\S]*?if \(id\(routine_q_len\) >= \$\{routine_queue_depth\}\)/, "bounded queue");
   // Run buttons route through the queue request script.
   assert.equal((moduleYaml.match(/id\(routine_req_slot\) = \d;/g) || []).length, 6, "six run buttons request");
   assert.equal((moduleYaml.match(/- script\.execute: routine_request/g) || []).length, 6, "six button script calls");
@@ -144,7 +165,7 @@ test("routine queue exists: start-or-queue, stop cancels, depth published (B10)"
   // Stop clears the queue.
   assert.match(moduleYaml, /id: routine_stop[\s\S]*?id\(routine_q_len\) = 0;/);
   // Engine pops the queue when a run finishes; state JSON carries "q".
-  assert.match(moduleYaml, /if \(id\(routine_q_len\) > 0\) \{[\s\S]*?id\(routine_q_head\) = \(id\(routine_q_head\) \+ 1\) % 8;/);
+  assert.match(moduleYaml, /if \(id\(routine_q_len\) > 0\) \{[\s\S]*?id\(routine_q_head\) = \(id\(routine_q_head\) \+ 1\) % \$\{routine_queue_depth\};/);
   assert.ok(moduleYaml.includes(String.raw`\"q\":%d`), "state JSON carries the queue depth");
   // The queue is non-restoring: a restart clears it (part of B10).
   for (const g of ["routine_req_slot", "routine_q_head", "routine_q_len"]) {

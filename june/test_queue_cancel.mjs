@@ -66,7 +66,7 @@ test("Routine Stop still aborts the running routine AND clears the queue", () =>
 
 test("queue globals are non-restoring: any restart clears the queue", () => {
   for (const g of ["routine_q ", "routine_q_head", "routine_q_len"]) {
-    const m = new RegExp(`id: ${g.trim()}\\s*\\n\\s*type: int(\\[8\\])?\\s*\\n\\s*restore_value: false`).exec(moduleYaml);
+    const m = new RegExp(`id: ${g.trim()}\\s*\\n\\s*type: int(\\[[^\\]]*\\])?\\s*\\n\\s*restore_value: false`).exec(moduleYaml);
     assert.ok(m, `${g.trim()} must be restore_value: false`);
   }
 });

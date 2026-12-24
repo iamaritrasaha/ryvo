@@ -20,20 +20,40 @@
 # =====================================================================
 
 substitutions:
+  # ---- Identity --------------------------------------------------------
   node_name: ryvo-room1
   friendly_name: Ryvo Room 1
 
+  # ---- Room wiring (hardware attached to this node) --------------------
   # Change to "false" if your relay board is active-high.
   relay_active_low: "true"
-
   # I2C addresses (check boot I2C scan log if a device shows Disconnected).
   # Most GY-BME280 breakouts use 0x76; Adafruit/some others use 0x77.
   bme280_address: "0x76"
   mcp23017_address: "0x20"
 
+  # ---- User-facing tunables (defaults; the UI stores live values) ------
   # Auto mode defaults (Auto Mode itself always starts OFF at boot).
   fan_temp_on_default: "28.0"
   motion_hold_default: "60"
+  # Timezone for routine schedules (IANA name).
+  timezone: "Asia/Kolkata"
+  # Factory-default switch names, |-joined, in channel order. Only used
+  # when Switch Names has never been saved.
+  default_switch_names: "Light|Fan|Spare 3|Spare 4|Spare 5|Spare 6|Spare 7|Spare 8"
+
+  # ---- Engine limits ---------------------------------------------------
+  # Channels switched by this node. Loop bounds in timers.yaml and
+  # routines.yaml derive from this. Note: the Timer Command wire format
+  # still uses target 9 = "all channels" (predates channel extension).
+  switch_count: "8"
+  # Routine storage: six NVS slots, 255 bytes each; wire format caps
+  # step lists at routine_max_steps.
+  routine_slots: "6"
+  routine_max_steps: "16"
+  # Pending-routine queue depth (cleared only by Stop, explicit human
+  # all-off, or a restart - see routines.yaml).
+  routine_queue_depth: "8"
 
 packages:
   # Board profile (ESP32 platform, framework, MCU pins, I2C bus, MQ-2 ADC),

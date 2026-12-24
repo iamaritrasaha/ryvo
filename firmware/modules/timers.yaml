@@ -12,12 +12,12 @@
 # ---------------------------------------------------------------------
 globals:
   - id: timer_rem_arr
-    type: int[8]
+    type: int[${switch_count}]
     restore_value: false
     initial_value: '{0, 0, 0, 0, 0, 0, 0, 0}'
 
   - id: timer_act_arr
-    type: int[8]
+    type: int[${switch_count}]
     restore_value: false
     initial_value: '{-1, -1, -1, -1, -1, -1, -1, -1}'
 
@@ -35,7 +35,7 @@ script:
           size_t pos = 0;
           buf[pos++] = '[';
           bool first = true;
-          for (int i = 0; i < 8; i++) {
+          for (int i = 0; i < ${switch_count}; i++) {
             int act = id(timer_act_arr)[i];
             int rem = id(timer_rem_arr)[i];
             if (act != -1 && rem > 0) {
@@ -134,7 +134,7 @@ text:
           int t = atoi(ts.c_str()), a = atoi(as_.c_str()), sec = atoi(ss.c_str());
           if (t < 1 || t > 9 || a < 0 || a > 1 || sec < 0 || sec > 86400) return;
           if (t == 9) {
-            for (int i = 0; i < 8; i++) {
+            for (int i = 0; i < ${switch_count}; i++) {
               if (sec == 0) {
                 id(timer_rem_arr)[i] = 0;
                 id(timer_act_arr)[i] = -1;
@@ -181,7 +181,7 @@ button:
           if (seconds < 0) seconds = 0;
           if (seconds > 86400) seconds = 86400;
           if (target == 9) {
-            for (int i = 0; i < 8; i++) {
+            for (int i = 0; i < ${switch_count}; i++) {
               if (seconds == 0) {
                 id(timer_rem_arr)[i] = 0;
                 id(timer_act_arr)[i] = -1;
@@ -208,7 +208,7 @@ button:
     name: "Timer Cancel All"
     on_press:
       - lambda: |-
-          for (int i = 0; i < 8; i++) {
+          for (int i = 0; i < ${switch_count}; i++) {
             id(timer_rem_arr)[i] = 0;
             id(timer_act_arr)[i] = -1;
           }
@@ -246,7 +246,7 @@ interval:
             id(relay_1), id(relay_2), id(relay_3), id(relay_4),
             id(relay_5), id(relay_6), id(relay_7), id(relay_8)
           };
-          for (int i = 0; i < 8; i++) {
+          for (int i = 0; i < ${switch_count}; i++) {
             int act = id(timer_act_arr)[i];
             if (act == -1) continue;
             int rem = id(timer_rem_arr)[i];

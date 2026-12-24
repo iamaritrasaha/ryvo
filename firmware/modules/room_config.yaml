@@ -39,7 +39,7 @@ text:
     mode: text
     min_length: 0
     max_length: 200
-    initial_value: "Light|Fan|Spare 3|Spare 4|Spare 5|Spare 6|Spare 7|Spare 8"
+    initial_value: "${default_switch_names}"
     optimistic: true
     restore_value: true
     set_action:

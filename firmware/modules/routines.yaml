@@ -7,14 +7,15 @@
 # the on-screen all-on confirmation.
 
 # ---------------------------------------------------------------------
-# SNTP time source (Asia/Kolkata). Needed by routine daily schedules.
+# SNTP time source (timezone from the node config). Needed by routine
+# daily schedules.
 # If the node has no internet, time never syncs: the UI shows a warning
 # and scheduled routines simply don't run (nothing is replayed later).
 # ---------------------------------------------------------------------
 time:
   - platform: sntp
     id: node_time
-    timezone: "Asia/Kolkata"
+    timezone: "${timezone}"
     on_time_sync:
       then:
         - script.execute: publish_routine_state
@@ -56,7 +57,7 @@ globals:
     restore_value: false
     initial_value: '-1'
   - id: routine_sched_fired
-    type: int[6]
+    type: int[${routine_slots}]
     restore_value: false
     initial_value: '{-1, -1, -1, -1, -1, -1}'
 
@@ -75,7 +76,7 @@ globals:
     restore_value: false
     initial_value: '-1'
   - id: routine_q
-    type: int[8]
+    type: int[${routine_queue_depth}]
     restore_value: false
     initial_value: '{-1, -1, -1, -1, -1, -1, -1, -1}'
   - id: routine_q_head
@@ -96,7 +97,7 @@ script:
     then:
       - lambda: |-
           int s = id(routine_req_slot);
-          if (s < 0 || s > 5) return;
+          if (s < 0 || s >= ${routine_slots}) return;
           if (id(routine_run_slot) < 0) {
             id(routine_run_slot) = s;
             id(routine_run_step) = 0;
@@ -105,11 +106,11 @@ script:
             id(publish_routine_state).execute();
             return;
           }
-          if (id(routine_q_len) >= 8) {
+          if (id(routine_q_len) >= ${routine_queue_depth}) {
             ESP_LOGW("routine", "queue full; ignoring run request for slot %d", s);
             return;
           }
-          id(routine_q)[(id(routine_q_head) + id(routine_q_len)) % 8] = s;
+          id(routine_q)[(id(routine_q_head) + id(routine_q_len)) % ${routine_queue_depth}] = s;
           id(routine_q_len)++;
           id(routine_pub_counter) = 0;
           id(publish_routine_state).execute();
@@ -387,7 +388,7 @@ interval:
             int now_min_of_day = (int) tnow.hour * 60 + (int) tnow.minute;
             int dow = (int) tnow.day_of_week;             // ESPHome: sunday=1 .. saturday=7
             int mask_bit = (dow == 1) ? 6 : dow - 2;      // Mon..Sun -> 0..6
-            for (int s = 0; s < 6; s++) {
+            for (int s = 0; s < ${routine_slots}; s++) {
               if (id(routine_sched_fired)[s] == emin) continue;
               std::string def = slot_def(s);
               if (def.size() < 9) continue;
@@ -465,7 +466,7 @@ interval:
                     changed = true;
                   }
                 } else if (tok == "0:0") {
-                  for (int i = 0; i < 8; i++) relays[i]->turn_off();
+                  for (int i = 0; i < ${switch_count}; i++) relays[i]->turn_off();
                   id(routine_run_step)++;
                   changed = true;
                 } else if (tok.size() == 3 && tok[1] == ':' && tok[0] >= '1' && tok[0] <= '8' && (tok[2] == '0' || tok[2] == '1')) {
@@ -477,7 +478,7 @@ interval:
                   finished = true;
                 }
               }
-              if (!finished && id(routine_run_step) > 16) finished = true;
+              if (!finished && id(routine_run_step) > ${routine_max_steps}) finished = true;
               if (finished) {
                 id(routine_run_slot) = -1;
                 id(routine_run_wait) = 0;
@@ -485,7 +486,7 @@ interval:
                 // B10: start the next queued routine, if any.
                 if (id(routine_q_len) > 0) {
                   int s = id(routine_q)[id(routine_q_head)];
-                  id(routine_q_head) = (id(routine_q_head) + 1) % 8;
+                  id(routine_q_head) = (id(routine_q_head) + 1) % ${routine_queue_depth};
                   id(routine_q_len)--;
                   id(routine_run_slot) = s;
                   id(routine_run_step) = 0;
