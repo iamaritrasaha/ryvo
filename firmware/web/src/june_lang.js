@@ -416,7 +416,11 @@ if(mem&&mem.pendingConfirm){
 // single yes/no words (native or Latin) may not be detectable; try both languages.
 // English-detected words the engine already handles stay on the English path.
 const t2=String(raw||"").trim().toLowerCase().replace(/[.!?,;:\u0964]+$/,"");
-const enH=typeof R_CFM!=="undefined"?R_CFM.test(t2):false,enC=typeof R_CAN!=="undefined"?R_CAN.test(t2):false;
+// R_CFM/R_CAN live inside june_nlu.js's IIFE, so the engine exposes its
+// exact confirm/cancel word lists for this guard (bug B3: typeof checks on
+// those consts were always "undefined", so English "yes"/"no" replies came
+// back in Hindi or Bengali).
+const enH=typeof G!=="undefined"&&G.RyvoNLU&&typeof G.RyvoNLU.isConfirmWord==="function"?G.RyvoNLU.isConfirmWord(t2):false,enC=typeof G!=="undefined"&&G.RyvoNLU&&typeof G.RyvoNLU.isCancelWord==="function"?G.RyvoNLU.isCancelWord(t2):false;
 if(!(d.lang==="en"&&(enH||enC))){
 for(const l of["hi","bn"]){
 if(confirmW(raw,l))return{lang:l,script:d.script,text:"yes",meta:{confirmMapped:"yes"}};

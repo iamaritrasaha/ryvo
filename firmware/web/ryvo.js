@@ -337,7 +337,8 @@ const tmOn=actions.filter(a=>a.type==="timer_set"&&a.action===1),tmSet=new Set()
 if(needsConfirmation){actions=[];const p=mem.pendingConfirm;rep=[p&&p.type==="timer_all_on"?`Confirm all eight on in ${formatDuration(p.seconds)}?`:pick(mem,"askOn")]}else if(new Set(actions.filter(t1).map(a=>a.idx)).size===8){actions=[];rep=[askAll("all_on")]}else if(tmSet.size===8){actions=[];rep=[askAll("timer_all_on",tmOn[0].seconds)]}
 return done(undefined,!(fbHit&&rep.length===1&&!actions.length&&!needsConfirmation));
 }
-G.RyvoNLU={process,createMemory,parseDuration,formatDuration,encodeRoutine,decodeRoutine,parseSchedule,parseRoutineSteps,describeSteps,describeRoutine,fmt12,daysDesc,byteLen,ROUTINE_LIMITS:{steps:RT_STEPS,wait:RT_WAIT,len:RT_LEN,slots:RT_SLOTS}};
+const w=(rx)=>(t)=>rx.test(String(t??"").trim().toLowerCase().replace(/[.!?,;:।]+$/,""));
+G.RyvoNLU={process,createMemory,parseDuration,formatDuration,encodeRoutine,decodeRoutine,parseSchedule,parseRoutineSteps,describeSteps,describeRoutine,fmt12,daysDesc,byteLen,isConfirmWord:w(R_CFM),isCancelWord:w(R_CAN),ROUTINE_LIMITS:{steps:RT_STEPS,wait:RT_WAIT,len:RT_LEN,slots:RT_SLOTS}};
 })(typeof globalThis!=="undefined"?globalThis:window);
 
 /* --- june_lang.js --- */
@@ -759,7 +760,11 @@ if(mem&&mem.pendingConfirm){
 // single yes/no words (native or Latin) may not be detectable; try both languages.
 // English-detected words the engine already handles stay on the English path.
 const t2=String(raw||"").trim().toLowerCase().replace(/[.!?,;:\u0964]+$/,"");
-const enH=typeof R_CFM!=="undefined"?R_CFM.test(t2):false,enC=typeof R_CAN!=="undefined"?R_CAN.test(t2):false;
+// R_CFM/R_CAN live inside june_nlu.js's IIFE, so the engine exposes its
+// exact confirm/cancel word lists for this guard (bug B3: typeof checks on
+// those consts were always "undefined", so English "yes"/"no" replies came
+// back in Hindi or Bengali).
+const enH=typeof G!=="undefined"&&G.RyvoNLU&&typeof G.RyvoNLU.isConfirmWord==="function"?G.RyvoNLU.isConfirmWord(t2):false,enC=typeof G!=="undefined"&&G.RyvoNLU&&typeof G.RyvoNLU.isCancelWord==="function"?G.RyvoNLU.isCancelWord(t2):false;
 if(!(d.lang==="en"&&(enH||enC))){
 for(const l of["hi","bn"]){
 if(confirmW(raw,l))return{lang:l,script:d.script,text:"yes",meta:{confirmMapped:"yes"}};

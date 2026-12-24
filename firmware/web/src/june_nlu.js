@@ -336,5 +336,6 @@ const tmOn=actions.filter(a=>a.type==="timer_set"&&a.action===1),tmSet=new Set()
 if(needsConfirmation){actions=[];const p=mem.pendingConfirm;rep=[p&&p.type==="timer_all_on"?`Confirm all eight on in ${formatDuration(p.seconds)}?`:pick(mem,"askOn")]}else if(new Set(actions.filter(t1).map(a=>a.idx)).size===8){actions=[];rep=[askAll("all_on")]}else if(tmSet.size===8){actions=[];rep=[askAll("timer_all_on",tmOn[0].seconds)]}
 return done(undefined,!(fbHit&&rep.length===1&&!actions.length&&!needsConfirmation));
 }
-G.RyvoNLU={process,createMemory,parseDuration,formatDuration,encodeRoutine,decodeRoutine,parseSchedule,parseRoutineSteps,describeSteps,describeRoutine,fmt12,daysDesc,byteLen,ROUTINE_LIMITS:{steps:RT_STEPS,wait:RT_WAIT,len:RT_LEN,slots:RT_SLOTS}};
+const w=(rx)=>(t)=>rx.test(String(t??"").trim().toLowerCase().replace(/[.!?,;:।]+$/,""));
+G.RyvoNLU={process,createMemory,parseDuration,formatDuration,encodeRoutine,decodeRoutine,parseSchedule,parseRoutineSteps,describeSteps,describeRoutine,fmt12,daysDesc,byteLen,isConfirmWord:w(R_CFM),isCancelWord:w(R_CAN),ROUTINE_LIMITS:{steps:RT_STEPS,wait:RT_WAIT,len:RT_LEN,slots:RT_SLOTS}};
 })(typeof globalThis!=="undefined"?globalThis:window);

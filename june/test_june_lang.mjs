@@ -343,6 +343,35 @@ test("configured names survive translation: renamed switch works in bengali", ()
   assert.deepEqual(p2.out.actions, [{ type: "switch", idx: 2, action: "turn_on" }], JSON.stringify(p2.out.actions));
 });
 
+test("confirm flow: english words stay on the english path (B3)", () => {
+  const ask = pipeline("turn on everything");
+  assert.ok(ask.out.memory.pendingConfirm, "pending confirm set");
+  const mem = ask.out.memory;
+  // English confirm/cancel words must not be re-routed to Hindi/Bengali.
+  const yes = Lang.route("yes", { memory: mem });
+  assert.equal(yes.lang, "en");
+  assert.equal(yes.text, "yes");
+  assert.equal(yes.meta, null);
+  const no = Lang.route("nope", { memory: mem });
+  assert.equal(no.lang, "en");
+  assert.equal(no.text, "nope");
+  const out = NLU.process("yes", { ...ctx(), memory: mem });
+  assert.deepEqual(out.actions, [{ type: "all_switches", action: "turn_on" }]);
+  assert.ok(/eight/.test(out.reply), out.reply); // English reply, not Hindi/Bengali
+  assert.equal(NLU.isConfirmWord("Yes."), true);
+  assert.equal(NLU.isConfirmWord("nope"), false);
+  assert.equal(NLU.isCancelWord("nope"), true);
+  assert.equal(NLU.isCancelWord("yes"), false);
+});
+
+test("confirm flow: localized words still map", () => {
+  const ask = pipeline("shob chalu koro");
+  const mem = ask.out.memory;
+  assert.equal(Lang.route("हाँ", { memory: mem }).lang, "hi");
+  assert.equal(Lang.route("হ্যাঁ", { memory: mem }).text, "yes");
+  assert.equal(Lang.route("na thak", { memory: mem }).text, "cancel");
+});
+
 // Size report
 const rawBytes = Buffer.byteLength(langSrc, "utf8");
 assert.ok(rawBytes <= 42000, `File too large: ${rawBytes} bytes`);
