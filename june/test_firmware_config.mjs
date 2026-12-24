@@ -77,4 +77,14 @@ test("timer engine has 8 non-restoring slots", () => {
   assert.match(moduleYaml, /id: timer_act_arr[\s\S]*?restore_value: false[\s\S]*?'\{-1, -1, -1, -1, -1, -1, -1, -1\}'/);
 });
 
+test("bme280 staleness guards exist (B7)", () => {
+  // last-good timestamp global
+  assert.match(moduleYaml, /id: temp_fresh_ms[\s\S]*?restore_value: false[\s\S]*?initial_value: '0'/);
+  // updated on every good temperature reading
+  assert.match(moduleYaml, /id: room_temperature[\s\S]*?id\(temp_fresh_ms\) = millis\(\)/);
+  // fan decisions skip stale readings (60 s) and connectivity requires 90 s freshness
+  assert.match(moduleYaml, /evaluate_fan_auto[\s\S]*?\(uint32_t\) \(millis\(\) - id\(temp_fresh_ms\)\) > 60000/);
+  assert.match(moduleYaml, /id: bme280_connected[\s\S]*?\(uint32_t\) \(millis\(\) - id\(temp_fresh_ms\)\) < 90000/);
+});
+
 console.log(`PASS: ${passed} firmware config tests passed (0 failed).`);

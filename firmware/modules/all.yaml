@@ -131,6 +131,14 @@ globals:
     restore_value: false
     initial_value: '{-1, -1, -1, -1, -1, -1}'
 
+  # B7: millis() of the last good BME280 temperature reading. Runtime I2C
+  # read failures do NOT set is_failed() (that only reflects boot), and the
+  # last published value would drive Auto Mode forever.
+  - id: temp_fresh_ms
+    type: long
+    restore_value: false
+    initial_value: '0'
+
 # ---------------------------------------------------------------------
 # Scripts for Auto Mode (active only when auto_mode switch is ON)
 # and Countdown Timer state publishing
@@ -154,6 +162,8 @@ script:
       - lambda: |-
           if (!id(auto_mode).state) return;
           if (id(bme280_sensor).is_failed()) return;
+          // B7: skip decisions on a stale reading (sensor dropped off mid-run).
+          if (id(temp_fresh_ms) == 0 || (uint32_t) (millis() - id(temp_fresh_ms)) > 60000) return;
           float temp = id(room_temperature).state;
           if (std::isnan(temp)) return;
           float on_thresh = id(fan_temp_threshold).state;
@@ -531,6 +541,7 @@ sensor:
       name: "Room Temperature"
       on_value:
         then:
+          - lambda: 'id(temp_fresh_ms) = millis();'
           - script.execute: evaluate_fan_auto
     humidity:
       id: room_humidity
@@ -755,12 +766,13 @@ binary_sensor:
             then:
               - switch.toggle: relay_8
 
-  # Hardware health indicators for I2C devices
+  # Hardware health indicators for I2C devices. B7: BME280 health also
+  # requires a recent reading (runtime drop-offs freeze the last value).
   - platform: template
     id: bme280_connected
     name: "BME280 Connected"
     device_class: connectivity
-    lambda: "return !id(bme280_sensor).is_failed();"
+    lambda: 'return !id(bme280_sensor).is_failed() && id(temp_fresh_ms) > 0 && (uint32_t) (millis() - id(temp_fresh_ms)) < 90000;'
 
   - platform: template
     id: mcp23017_connected
