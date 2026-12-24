@@ -2,7 +2,13 @@
 
 Reusable configuration blocks, included by the nodes that need them.
 
-Planned (added in later steps, not present yet):
+Active combined module:
+
+| File | Contains |
+| --- | --- |
+| `all.yaml` | `web_server` (port 80, auth, local v3 UI), `i2c`, `bme280_i2c`, motion (`GPIO27`), MQ-2 indicator (`GPIO34`), 8 relays (`relay_1`–`relay_8`), `mcp23017` wall switches, and `auto_mode` |
+
+Planned split (optional future refactor):
 
 | File | Contains | Step |
 | --- | --- | --- |

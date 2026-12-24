@@ -1,0 +1,466 @@
+# =====================================================================
+# Ryvo firmware - full hardware & automation module
+# =====================================================================
+# Included by nodes/ryvo-room1-full.yaml alongside common/base.yaml.
+# Do NOT duplicate definitions from common/base.yaml (esphome, esp32,
+# logger, wifi, captive_portal, ota, safe_mode, api).
+#
+# Expected substitutions from the node file:
+#   relay_active_low:    "true" (active-low opto board) or "false"
+#   bme280_address:      "0x76" (or "0x77" depending on breakout SDO)
+#   mcp23017_address:    "0x20" (A0=A1=A2=GND)
+#   mq2_divider_ratio:   "1.0"  (1.5 for 10k/20k, 2.0 for 10k/10k)
+#   fan_temp_on_default: "28.0" (C, auto-mode fan threshold)
+#   motion_hold_default: "60"   (s, auto-mode light hold after motion)
+#
+# Safety & invariants:
+#   - All 8 relays force ALWAYS_OFF on boot, restart, and OTA.
+#   - Auto mode starts ALWAYS_OFF on boot.
+#   - Missing BME280, MCP23017, motion sensor, or MQ-2 will not prevent
+#     the node, web server, OTA, API, or manual relays from running.
+#   - The MQ-2 is an indicator only (not a safety alarm). Controls NOTHING.
+# =====================================================================
+
+# ---------------------------------------------------------------------
+# Web Server (port 80) - Custom offline Ryvo UI + browser-side JUNE
+# Zero external servers, CDNs, or internet required.
+# css_include and js_include are gzipped into PROGMEM (/0.css, /0.js).
+# HTTP Basic Auth protects /, /0.css, /0.js, /events, and all REST APIs.
+# Web-based OTA upload is disabled here; OTA stays on native esphome OTA
+# (port 3232, ota_password) from common/base.yaml.
+# ---------------------------------------------------------------------
+web_server:
+  port: 80
+  version: 2
+  local: false
+  css_url: ""
+  js_url: ""
+  css_include: ../web/ryvo.css
+  js_include: ../web/ryvo.js
+  log: false
+  ota: false
+  auth:
+    username: !secret web_username
+    password: !secret web_password
+
+# ---------------------------------------------------------------------
+# I2C bus (shared by BME280 and MCP23017)
+# ---------------------------------------------------------------------
+i2c:
+  id: bus_a
+  sda: GPIO21
+  scl: GPIO22
+  frequency: 100kHz
+  scan: true
+
+# ---------------------------------------------------------------------
+# MCP23017 I2C GPIO expander (8 wall switches on GPA0-GPA7)
+# If disconnected at boot, ESPHome marks mcp_hub failed and the node
+# keeps running normally; wall-switch automations ignore failed reads.
+# ---------------------------------------------------------------------
+mcp23017:
+  - id: mcp_hub
+    i2c_id: bus_a
+    address: ${mcp23017_address}
+
+# ---------------------------------------------------------------------
+# Scripts for Auto Mode (active only when auto_mode switch is ON)
+# ---------------------------------------------------------------------
+script:
+  - id: motion_light_off_timer
+    mode: restart
+    then:
+      - delay: !lambda "return (uint32_t)(id(motion_light_timeout).state * 1000.0f);"
+      - if:
+          condition:
+            and:
+              - switch.is_on: auto_mode
+              - binary_sensor.is_off: motion_sensor
+          then:
+            - switch.turn_off: relay_1
+
+  - id: evaluate_fan_auto
+    mode: single
+    then:
+      - lambda: |-
+          if (!id(auto_mode).state) return;
+          if (id(bme280_sensor).is_failed()) return;
+          float temp = id(room_temperature).state;
+          if (std::isnan(temp)) return;
+          float on_thresh = id(fan_temp_threshold).state;
+          float off_thresh = on_thresh - 1.5f;
+          if (temp >= on_thresh) {
+            id(relay_2).turn_on();
+          } else if (temp <= off_thresh) {
+            id(relay_2).turn_off();
+          }
+
+# ---------------------------------------------------------------------
+# Switches: 8 relays (ALWAYS_OFF at boot) + Auto Mode (ALWAYS_OFF)
+# Relay 1 = Light, Relay 2 = Fan, Relays 3-8 = spare channels.
+# ---------------------------------------------------------------------
+switch:
+  - platform: gpio
+    id: relay_1
+    name: "Relay 1"
+    icon: "mdi:lightbulb"
+    pin:
+      number: GPIO16
+      inverted: ${relay_active_low}
+    restore_mode: ALWAYS_OFF
+
+  - platform: gpio
+    id: relay_2
+    name: "Relay 2"
+    icon: "mdi:ceiling-fan"
+    pin:
+      number: GPIO17
+      inverted: ${relay_active_low}
+    restore_mode: ALWAYS_OFF
+
+  - platform: gpio
+    id: relay_3
+    name: "Relay 3"
+    pin:
+      number: GPIO18
+      inverted: ${relay_active_low}
+    restore_mode: ALWAYS_OFF
+
+  - platform: gpio
+    id: relay_4
+    name: "Relay 4"
+    pin:
+      number: GPIO19
+      inverted: ${relay_active_low}
+    restore_mode: ALWAYS_OFF
+
+  - platform: gpio
+    id: relay_5
+    name: "Relay 5"
+    pin:
+      number: GPIO23
+      inverted: ${relay_active_low}
+    restore_mode: ALWAYS_OFF
+
+  - platform: gpio
+    id: relay_6
+    name: "Relay 6"
+    pin:
+      number: GPIO25
+      inverted: ${relay_active_low}
+    restore_mode: ALWAYS_OFF
+
+  - platform: gpio
+    id: relay_7
+    name: "Relay 7"
+    pin:
+      number: GPIO26
+      inverted: ${relay_active_low}
+    restore_mode: ALWAYS_OFF
+
+  - platform: gpio
+    id: relay_8
+    name: "Relay 8"
+    pin:
+      number: GPIO33
+      inverted: ${relay_active_low}
+    restore_mode: ALWAYS_OFF
+
+  # Auto mode: OFF at boot. When ON, motion controls Relay 1 (light)
+  # and temperature controls Relay 2 (fan). MQ-2 controls nothing.
+  - platform: template
+    id: auto_mode
+    name: "Auto Mode"
+    icon: "mdi:auto-mode"
+    optimistic: true
+    restore_mode: ALWAYS_OFF
+    turn_on_action:
+      - if:
+          condition:
+            binary_sensor.is_on: motion_sensor
+          then:
+            - switch.turn_on: relay_1
+      - script.execute: evaluate_fan_auto
+    turn_off_action:
+      - script.stop: motion_light_off_timer
+
+# ---------------------------------------------------------------------
+# Configurable Auto Mode parameters
+# ---------------------------------------------------------------------
+number:
+  - platform: template
+    id: fan_temp_threshold
+    name: "Fan Temp Threshold"
+    icon: "mdi:thermometer-alert"
+    unit_of_measurement: "°C"
+    min_value: 18
+    max_value: 40
+    step: 0.5
+    initial_value: ${fan_temp_on_default}
+    optimistic: true
+    restore_value: true
+    set_action:
+      - script.execute: evaluate_fan_auto
+
+  - platform: template
+    id: motion_light_timeout
+    name: "Motion Light Timeout"
+    icon: "mdi:timer-outline"
+    unit_of_measurement: "s"
+    min_value: 10
+    max_value: 600
+    step: 10
+    initial_value: ${motion_hold_default}
+    optimistic: true
+    restore_value: true
+
+# ---------------------------------------------------------------------
+# Sensors: BME280 (I2C) + MQ-2 (ADC on GPIO34, indicator only) + Wi-Fi
+# ---------------------------------------------------------------------
+sensor:
+  - platform: bme280_i2c
+    id: bme280_sensor
+    i2c_id: bus_a
+    address: ${bme280_address}
+    update_interval: 10s
+    temperature:
+      id: room_temperature
+      name: "Room Temperature"
+      on_value:
+        then:
+          - script.execute: evaluate_fan_auto
+    humidity:
+      id: room_humidity
+      name: "Room Humidity"
+    pressure:
+      id: room_pressure
+      name: "Room Pressure"
+
+  # MQ-2 analog gas indicator through resistor voltage divider on GPIO34
+  # (ADC1_CH6, input-only, Wi-Fi safe). Not a safety alarm. Controls NOTHING.
+  - platform: adc
+    id: mq2_voltage
+    name: "MQ-2 Voltage"
+    icon: "mdi:molecule"
+    pin: GPIO34
+    attenuation: 12db
+    samples: 5
+    update_interval: 5s
+    unit_of_measurement: "V"
+    accuracy_decimals: 2
+    filters:
+      - multiply: ${mq2_divider_ratio}
+
+  - platform: wifi_signal
+    id: wifi_rssi
+    name: "WiFi Signal"
+    update_interval: 60s
+
+# ---------------------------------------------------------------------
+# Binary Sensors: Motion (GPIO27) + 8 Wall Switches (MCP23017) + Health
+# ---------------------------------------------------------------------
+binary_sensor:
+  # HC-SR501 / PIR motion sensor. Internal pulldown keeps the pin LOW
+  # (no false triggers) if the sensor is disconnected.
+  - platform: gpio
+    id: motion_sensor
+    name: "Motion"
+    device_class: motion
+    pin:
+      number: GPIO27
+      mode:
+        input: true
+        pulldown: true
+    on_press:
+      then:
+        - if:
+            condition:
+              switch.is_on: auto_mode
+            then:
+              - script.stop: motion_light_off_timer
+              - switch.turn_on: relay_1
+    on_release:
+      then:
+        - if:
+            condition:
+              switch.is_on: auto_mode
+            then:
+              - script.execute: motion_light_off_timer
+
+  # 8 wall switches on MCP23017 GPA0-GPA7 (wired to GND with internal pull-up).
+  # on_state supports rocker/toggle switches (flip either way to toggle the relay).
+  # For momentary push-buttons, change `on_state:` to `on_press:`.
+  # Guarded by !is_failed() and millis() > 5000 so a missing expander or boot read
+  # never toggles any relay.
+  - platform: gpio
+    id: wall_switch_1
+    name: "Wall Switch 1"
+    pin:
+      mcp23xxx: mcp_hub
+      number: 0
+      mode:
+        input: true
+        pullup: true
+      inverted: true
+    filters:
+      - delayed_on_off: 50ms
+    on_state:
+      then:
+        - if:
+            condition:
+              lambda: "return !id(mcp_hub).is_failed() && millis() > 5000;"
+            then:
+              - switch.toggle: relay_1
+
+  - platform: gpio
+    id: wall_switch_2
+    name: "Wall Switch 2"
+    pin:
+      mcp23xxx: mcp_hub
+      number: 1
+      mode:
+        input: true
+        pullup: true
+      inverted: true
+    filters:
+      - delayed_on_off: 50ms
+    on_state:
+      then:
+        - if:
+            condition:
+              lambda: "return !id(mcp_hub).is_failed() && millis() > 5000;"
+            then:
+              - switch.toggle: relay_2
+
+  - platform: gpio
+    id: wall_switch_3
+    name: "Wall Switch 3"
+    pin:
+      mcp23xxx: mcp_hub
+      number: 2
+      mode:
+        input: true
+        pullup: true
+      inverted: true
+    filters:
+      - delayed_on_off: 50ms
+    on_state:
+      then:
+        - if:
+            condition:
+              lambda: "return !id(mcp_hub).is_failed() && millis() > 5000;"
+            then:
+              - switch.toggle: relay_3
+
+  - platform: gpio
+    id: wall_switch_4
+    name: "Wall Switch 4"
+    pin:
+      mcp23xxx: mcp_hub
+      number: 3
+      mode:
+        input: true
+        pullup: true
+      inverted: true
+    filters:
+      - delayed_on_off: 50ms
+    on_state:
+      then:
+        - if:
+            condition:
+              lambda: "return !id(mcp_hub).is_failed() && millis() > 5000;"
+            then:
+              - switch.toggle: relay_4
+
+  - platform: gpio
+    id: wall_switch_5
+    name: "Wall Switch 5"
+    pin:
+      mcp23xxx: mcp_hub
+      number: 4
+      mode:
+        input: true
+        pullup: true
+      inverted: true
+    filters:
+      - delayed_on_off: 50ms
+    on_state:
+      then:
+        - if:
+            condition:
+              lambda: "return !id(mcp_hub).is_failed() && millis() > 5000;"
+            then:
+              - switch.toggle: relay_5
+
+  - platform: gpio
+    id: wall_switch_6
+    name: "Wall Switch 6"
+    pin:
+      mcp23xxx: mcp_hub
+      number: 5
+      mode:
+        input: true
+        pullup: true
+      inverted: true
+    filters:
+      - delayed_on_off: 50ms
+    on_state:
+      then:
+        - if:
+            condition:
+              lambda: "return !id(mcp_hub).is_failed() && millis() > 5000;"
+            then:
+              - switch.toggle: relay_6
+
+  - platform: gpio
+    id: wall_switch_7
+    name: "Wall Switch 7"
+    pin:
+      mcp23xxx: mcp_hub
+      number: 6
+      mode:
+        input: true
+        pullup: true
+      inverted: true
+    filters:
+      - delayed_on_off: 50ms
+    on_state:
+      then:
+        - if:
+            condition:
+              lambda: "return !id(mcp_hub).is_failed() && millis() > 5000;"
+            then:
+              - switch.toggle: relay_7
+
+  - platform: gpio
+    id: wall_switch_8
+    name: "Wall Switch 8"
+    pin:
+      mcp23xxx: mcp_hub
+      number: 7
+      mode:
+        input: true
+        pullup: true
+      inverted: true
+    filters:
+      - delayed_on_off: 50ms
+    on_state:
+      then:
+        - if:
+            condition:
+              lambda: "return !id(mcp_hub).is_failed() && millis() > 5000;"
+            then:
+              - switch.toggle: relay_8
+
+  # Hardware health indicators for I2C devices
+  - platform: template
+    id: bme280_connected
+    name: "BME280 Connected"
+    device_class: connectivity
+    lambda: "return !id(bme280_sensor).is_failed();"
+
+  - platform: template
+    id: mcp23017_connected
+    name: "MCP23017 Connected"
+    device_class: connectivity
+    lambda: "return !id(mcp_hub).is_failed();"

@@ -12,6 +12,9 @@ secrets.yaml
 **/secrets.yaml
 !**/secrets.yaml.example
 
+# Self-signed TLS certificates generated locally for JUNE HTTPS mode
+june/.certs/
+
 # Editors / OS
 .vscode/
 .idea/

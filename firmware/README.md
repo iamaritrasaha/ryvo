@@ -9,8 +9,11 @@ firmware/
 └── nodes/      one file per ESP32; secrets.yaml lives here too (never committed)
 ```
 
-- `nodes/ryvo-room1.yaml` — Room 1, ESP32 DevKit (WROOM-32)
-- `nodes/secrets.yaml` — Wi-Fi, OTA password, fallback hotspot password, API key. Gitignored.
+- `nodes/ryvo-room1.yaml` — Room 1, Step 1 minimal baseline (Wi-Fi + OTA only)
+- `nodes/ryvo-room1-full.yaml` — Room 1, full config (`common/base.yaml` + `modules/all.yaml`)
+- `modules/all.yaml` — custom offline `web_server` (port 80, Basic Auth, `/0.css` + `/0.js`, in-browser JUNE), BME280, motion, MQ-2 indicator, 8 relays, MCP23017 wall switches, auto mode
+- `web/ryvo.css`, `web/ryvo.js` — custom mobile-first Room Plate + browser-side JUNE chat UI (gzipped into flash, zero external CDNs/PC required)
+- `nodes/secrets.yaml` — Wi-Fi, OTA password, fallback hotspot password, API key, `web_username`, `web_password`. Gitignored.
 
 ## Commands (run from the project root, `D:\Development\Ryvo`)
 

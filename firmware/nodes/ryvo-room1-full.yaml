@@ -1,0 +1,44 @@
+# =====================================================================
+# Ryvo Room 1 - ESP32 DevKit (WROOM-32) - Full Node Configuration
+# =====================================================================
+# Includes common/base.yaml (board, Wi-Fi, OTA, fallback AP, captive
+# portal, safe mode, encrypted native API) and modules/all.yaml (local
+# web_server with auth, BME280, motion, MQ-2 indicator, 8 relays,
+# MCP23017 wall switches, and auto mode).
+#
+# Validate:
+#   $env:PLATFORMIO_CORE_DIR="D:\pio"
+#   .\.venv\Scripts\python.exe -m esphome config  firmware\nodes\ryvo-room1-full.yaml
+# Compile:
+#   .\.venv\Scripts\python.exe -m esphome compile firmware\nodes\ryvo-room1-full.yaml
+# OTA upload:
+#   .\.venv\Scripts\python.exe -m esphome run firmware\nodes\ryvo-room1-full.yaml --device 192.168.0.225
+#
+# Step 1 baseline config (firmware/nodes/ryvo-room1.yaml) is kept as a
+# minimal recovery configuration.
+# =====================================================================
+
+substitutions:
+  node_name: ryvo-room1
+  friendly_name: Ryvo Room 1
+
+  # Change to "false" if your relay board is active-high.
+  relay_active_low: "true"
+
+  # I2C addresses (check boot I2C scan log if a device shows Disconnected).
+  # Most GY-BME280 breakouts use 0x76; Adafruit/some others use 0x77.
+  bme280_address: "0x76"
+  mcp23017_address: "0x20"
+
+  # Voltage divider multiplier for MQ-2 AO -> GPIO34.
+  # 1.0 = reports raw voltage at GPIO34 after divider.
+  # Set to 1.5 for 10k/20k (5V -> 3.33V) or 2.0 for 10k/10k (5V -> 2.5V).
+  mq2_divider_ratio: "1.0"
+
+  # Auto mode defaults (Auto Mode itself always starts OFF at boot).
+  fan_temp_on_default: "28.0"
+  motion_hold_default: "60"
+
+packages:
+  common: !include ../common/base.yaml
+  all: !include ../modules/all.yaml
