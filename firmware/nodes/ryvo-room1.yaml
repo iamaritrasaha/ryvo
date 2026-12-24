@@ -1,0 +1,18 @@
+# =====================================================================
+# Ryvo Room 1 - ESP32 DevKit (WROOM-32)
+# =====================================================================
+# STEP 1 of 8: Wi-Fi + OTA only.
+# Nothing else is enabled yet: no relays, no sensors, no switches, no
+# automations. Adding them comes in later steps so a failure is easy to
+# trace back to a single change.
+#
+# Flash:   esphome run firmware/nodes/ryvo-room1.yaml
+# Update:  same command, choose the OTA device (never USB again)
+# =====================================================================
+
+substitutions:
+  node_name: ryvo-room1
+  friendly_name: Ryvo Room 1
+
+packages:
+  common: !include ../common/base.yaml

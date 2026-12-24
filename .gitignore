@@ -1,0 +1,19 @@
+# ESPHome build artifacts
+.esphome/
+.pio/
+__pycache__/
+*.pyc
+
+# Local Python env used to run the ESPHome CLI
+.venv/
+
+# Secrets: never commit. Wi-Fi, OTA, fallback AP and API keys live here.
+secrets.yaml
+**/secrets.yaml
+!**/secrets.yaml.example
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

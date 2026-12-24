@@ -1,0 +1,81 @@
+# =====================================================================
+# Ryvo firmware - common base for every node
+# =====================================================================
+# Included by each node in ../nodes. Everything here is shared by all
+# rooms/modules: board, network, OTA, API, captive portal, safe mode.
+#
+# DO NOT REMOVE the OTA password, the fallback hotspot, captive_portal
+# or safe_mode. They are the only way back into a node that has been
+# wall-mounted and lost its network.
+#
+# Node files must provide: ${node_name} and ${friendly_name}
+# =====================================================================
+
+esphome:
+  name: ${node_name}
+  friendly_name: ${friendly_name}
+  comment: "Ryvo node (ESP32 DevKit WROOM-32)"
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+
+# ---------------------------------------------------------------------
+# Logs (USB only, first flash / recovery). Cheap to keep.
+# ---------------------------------------------------------------------
+logger:
+  level: INFO
+  baud_rate: 115200
+
+# ---------------------------------------------------------------------
+# Wi-Fi
+# ---------------------------------------------------------------------
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+  # RULE: never reboot just because the network is gone.
+  # 0s = keep running (switch logic and automations stay alive) with no
+  # router, no server and no internet. Default would be 15min.
+  reboot_timeout: 0s
+
+  # Latency matters more than a few mA on a mains-powered node.
+  power_save_mode: none
+
+  # Fallback hotspot. Comes up on its own when the configured network is
+  # unreachable, and then stays up (no reboot timeout above).
+  ap:
+    ssid: "${node_name}-fallback"
+    password: !secret fallback_ap_password
+    ap_timeout: 90s
+
+# Captive portal on the fallback hotspot: connect a phone/laptop to
+# "<node>-fallback", the setup page opens at http://192.168.4.1/
+captive_portal:
+
+# ---------------------------------------------------------------------
+# OTA - the normal update path after the first USB flash
+# ---------------------------------------------------------------------
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+# ---------------------------------------------------------------------
+# Safe mode - boot into a minimal firmware instead of a reboot loop
+# when a new config crashes at startup. Recovery: fix the YAML, then
+# update over OTA (the node stays reachable in safe mode).
+# ---------------------------------------------------------------------
+safe_mode:
+  num_attempts: 10
+
+# ---------------------------------------------------------------------
+# Native API - the encrypted channel Home Assistant will use later.
+# ---------------------------------------------------------------------
+api:
+  encryption:
+    key: !secret api_encryption_key
+
+  # RULE: never reboot because no client (App / Home Assistant) connected.
+  # 0s = stay up forever waiting. Default would be 15min.
+  reboot_timeout: 0s
