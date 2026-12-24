@@ -3438,6 +3438,19 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
   async function setAllRelays(turnOn, fromRoomPlate = false) {
     if (state.allBusy) return { ok: false, failed: [], message: "Another all-switch command is already running." };
     setMasterBusy(true);
+    if (!turnOn) {
+      // Human "all off" (All Off button, June voice, Gemini tool): cancel
+      // pending routines EXPLICITLY. The firmware clears the queue only on
+      // this press or Routine Stop — relays merely becoming all off (a
+      // routine's own all-off step, a timer, Auto Mode, one switch flipped)
+      // must never cancel it. Best effort: if the press fails we still turn
+      // everything off; the queue then simply survives.
+      try {
+        await apiFetch("/button/Routine%20Queue%20Cancel/press", { method: "POST", body: "" });
+      } catch (e) {
+        console.warn("Routine Queue Cancel press failed:", e);
+      }
+    }
     const action = turnOn ? "turn_on" : "turn_off";
     const succeeded = [];
     const failed = [];

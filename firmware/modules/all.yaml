@@ -132,11 +132,15 @@ globals:
     initial_value: '{-1, -1, -1, -1, -1, -1}'
 
   # --- Routine queue (B10) -----------------------------------------------
-  # A run or schedule request arrives while another routine is running is
-  # queued (up to 8) instead of preempting it. Never dropped while queued;
-  # cleared by Stop, by "all off" (all 8 relays off), and by any restart
-  # (non-restoring globals). routine_req_slot carries the requested slot
-  # into the routine_request script.
+  # A run or schedule request that arrives while another routine is
+  # running is queued (up to 8) instead of preempting it. Never dropped
+  # while queued. Cleared ONLY by an explicit human action: Routine Stop,
+  # the Routine Queue Cancel button (the UI/June presses it as part of a
+  # deliberate "all off"), or any restart (non-restoring globals).
+  # Relays merely BECOMING all off — a routine's own 0:0 step, a timer
+  # expiring, Auto Mode, one switch flipped off — never clears it: that is
+  # relay state, not a person's intent. routine_req_slot carries the
+  # requested slot into the routine_request script.
   - id: routine_req_slot
     type: int
     restore_value: false
@@ -227,25 +231,6 @@ script:
           }
           id(routine_q)[(id(routine_q_head) + id(routine_q_len)) % 8] = s;
           id(routine_q_len)++;
-          id(routine_pub_counter) = 0;
-          id(publish_routine_state).execute();
-
-  # B10: "all off" from any source (button, June, another phone) cancels
-  # the pending queue but never the running routine.
-  - id: routine_queue_clear_if_all_off
-    mode: single
-    then:
-      - lambda: |-
-          if (id(routine_q_len) == 0) return;
-          esphome::switch_::Switch *const relays[8] = {
-            id(relay_1), id(relay_2), id(relay_3), id(relay_4),
-            id(relay_5), id(relay_6), id(relay_7), id(relay_8)
-          };
-          for (int i = 0; i < 8; i++) {
-            if (relays[i]->state) return;
-          }
-          id(routine_q_head) = 0;
-          id(routine_q_len) = 0;
           id(routine_pub_counter) = 0;
           id(publish_routine_state).execute();
 
@@ -348,9 +333,6 @@ switch:
       number: GPIO16
       inverted: ${relay_active_low}
     restore_mode: ALWAYS_OFF
-    # B10: any all-off (button, June, another phone) cancels the routine queue.
-    on_turn_off:
-      - script.execute: routine_queue_clear_if_all_off
 
   - platform: gpio
     id: relay_2
@@ -360,9 +342,6 @@ switch:
       number: GPIO17
       inverted: ${relay_active_low}
     restore_mode: ALWAYS_OFF
-    # B10: any all-off (button, June, another phone) cancels the routine queue.
-    on_turn_off:
-      - script.execute: routine_queue_clear_if_all_off
 
   - platform: gpio
     id: relay_3
@@ -371,9 +350,6 @@ switch:
       number: GPIO18
       inverted: ${relay_active_low}
     restore_mode: ALWAYS_OFF
-    # B10: any all-off (button, June, another phone) cancels the routine queue.
-    on_turn_off:
-      - script.execute: routine_queue_clear_if_all_off
 
   - platform: gpio
     id: relay_4
@@ -382,9 +358,6 @@ switch:
       number: GPIO19
       inverted: ${relay_active_low}
     restore_mode: ALWAYS_OFF
-    # B10: any all-off (button, June, another phone) cancels the routine queue.
-    on_turn_off:
-      - script.execute: routine_queue_clear_if_all_off
 
   - platform: gpio
     id: relay_5
@@ -393,9 +366,6 @@ switch:
       number: GPIO23
       inverted: ${relay_active_low}
     restore_mode: ALWAYS_OFF
-    # B10: any all-off (button, June, another phone) cancels the routine queue.
-    on_turn_off:
-      - script.execute: routine_queue_clear_if_all_off
 
   - platform: gpio
     id: relay_6
@@ -404,9 +374,6 @@ switch:
       number: GPIO25
       inverted: ${relay_active_low}
     restore_mode: ALWAYS_OFF
-    # B10: any all-off (button, June, another phone) cancels the routine queue.
-    on_turn_off:
-      - script.execute: routine_queue_clear_if_all_off
 
   - platform: gpio
     id: relay_7
@@ -415,9 +382,6 @@ switch:
       number: GPIO26
       inverted: ${relay_active_low}
     restore_mode: ALWAYS_OFF
-    # B10: any all-off (button, June, another phone) cancels the routine queue.
-    on_turn_off:
-      - script.execute: routine_queue_clear_if_all_off
 
   - platform: gpio
     id: relay_8
@@ -426,9 +390,6 @@ switch:
       number: GPIO33
       inverted: ${relay_active_low}
     restore_mode: ALWAYS_OFF
-    # B10: any all-off (button, June, another phone) cancels the routine queue.
-    on_turn_off:
-      - script.execute: routine_queue_clear_if_all_off
 
   # Auto mode: OFF at boot. When ON, motion controls Relay 1 (light)
   # and temperature controls Relay 2 (fan). MQ-2 controls nothing.
@@ -993,7 +954,8 @@ button:
   # Routine controls (Basic Auth protected). The Run buttons only mark
   # a slot as "requested"; the 1s engine validates and executes it, so
   # an empty or malformed slot can never switch anything. Routine Stop
-  # halts the running routine immediately.
+  # halts the running routine immediately. Routine Queue Cancel drops the
+  # PENDING queue only; it never touches a running routine.
   # ---------------------------------------------------------------------
   - platform: template
     id: routine_run_1
@@ -1038,6 +1000,22 @@ button:
       - lambda: |-
           id(routine_run_slot) = -1;
           id(routine_run_wait) = 0;
+          id(routine_q_head) = 0;
+          id(routine_q_len) = 0;
+          id(routine_pub_counter) = 0;
+          id(publish_routine_state).execute();
+
+  # B10: explicit queue cancel. The UI/June presses this as part of a
+  # human "all off" (All Off button, voice, Gemini tool) BEFORE switching
+  # the relays, so the queue is cleared by intent, never by relay state:
+  # a routine 0:0 step, timers, Auto Mode or a single switch turning
+  # everything off does not cancel pending routines. The running routine
+  # is untouched here — only Routine Stop aborts it.
+  - platform: template
+    id: routine_queue_cancel
+    name: "Routine Queue Cancel"
+    on_press:
+      - lambda: |-
           id(routine_q_head) = 0;
           id(routine_q_len) = 0;
           id(routine_pub_counter) = 0;
