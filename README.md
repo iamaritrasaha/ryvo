@@ -234,7 +234,9 @@ ryvo/
 │   │   ├── timers.yaml          # Countdown timer engine + Timer Command
 │   │   ├── routines.yaml        # Routine engine, queue, schedules, SNTP
 │   │   ├── room_config.yaml    # NVS: switch names + hidden mask
-│   │   └── web_ui.yaml          # Local web server + embedded UI (auth)
+│   │   ├── web_ui.yaml          # Local web server + embedded UI (auth)
+│   │   ├── owner_login.yaml     # NVS owner credentials for the web login
+│   │   └── ota_update.yaml      # Settings firmware update: check/install/upload
 │   ├── nodes/
 │   │   ├── ryvo-room1-full.yaml  # Active Room 1: identity + room config + packages
 │   │   ├── ryvo-room1.yaml       # Minimal recovery baseline

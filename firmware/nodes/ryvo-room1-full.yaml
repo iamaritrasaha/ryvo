@@ -55,6 +55,20 @@ substitutions:
   # all-off, or a restart - see routines.yaml).
   routine_queue_depth: "8"
 
+  # ---- Firmware update (docs/setup-update-plan.md) ---------------------
+  # Project identity: the update entity's "current version" comes from
+  # ryvo_project_version, and the Settings "Check for updates" fetches
+  # update_manifest_url. A release is offered when the manifest's
+  # version differs from this one. Bump ryvo_project_version per
+  # release (tools/make_release.py takes the version from the CLI;
+  # keep them in sync or the device will re-offer its own version).
+  ryvo_project_name: "ryvo.room1"
+  ryvo_project_version: "1.0.0"
+  # "latest release" shortcut URL: serves the manifest.json uploaded
+  # with each GitHub release (public repo). Manual upload from the
+  # Settings page works without this ever being reachable.
+  update_manifest_url: "https://github.com/iamaritrasaha/ryvo/releases/latest/download/manifest.json"
+
 packages:
   # Board profile (ESP32 platform, framework, MCU pins, I2C bus, MQ-2 ADC),
   # shared services, then one file per feature - see firmware/modules/.
@@ -68,3 +82,4 @@ packages:
   routines: !include ../modules/routines.yaml
   room_config: !include ../modules/room_config.yaml
   web_ui: !include ../modules/web_ui.yaml
+  ota_update: !include ../modules/ota_update.yaml

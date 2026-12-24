@@ -1,0 +1,106 @@
+# ---------------------------------------------------------------------
+# Firmware Update: check, download and flash new releases from GitHub,
+# plus manual upload from the phone as the zero-internet fallback.
+# ---------------------------------------------------------------------
+# Design (docs/setup-update-plan.md):
+#   - The device NEVER phones home in the background: update_interval is
+#     "never", so the manifest is fetched only when a person presses
+#     "Check for updates" (the button entity below).
+#   - The download runs over TLS (http_request, verify_ssl) and the
+#     artifact integrity is checked against the manifest MD5.
+#   - Manual upload: the same Settings section posts the .bin to the
+#     web server's /update endpoint (ota: platform: web_server) - works
+#     with no internet on the device at all.
+#   - Progress and errors surface in the UI through two read-only
+#     entities fed by the OTA triggers; the web UI polls them while an
+#     install is running.
+#
+# The node file must define (compile fails otherwise, keeping version
+# and URL in ONE place per node):
+#   ryvo_project_name, ryvo_project_version, update_manifest_url
+# ---------------------------------------------------------------------
+
+esphome:
+  project:
+    # ESPHOME_PROJECT_VERSION feeds the update entity's "current
+    # version", so a release is offered only when the manifest's version
+    # differs from the running one.
+    name: ${ryvo_project_name}
+    version: ${ryvo_project_version}
+
+http_request:
+  # GitHub release downloads redirect (302) to a signed URL; the default
+  # RX buffer cannot hold such a Location header.
+  buffer_size_rx: 2048
+  verify_ssl: true
+
+update:
+  - platform: http_request
+    id: firmware_update
+    name: "Firmware Update"
+    source: ${update_manifest_url}
+    # Manual check only - never background polling.
+    update_interval: never
+
+button:
+  # The web REST API has no "check" action for update entities, so the
+  # Settings button presses this entity to fetch the manifest.
+  - platform: template
+    id: check_updates_button
+    name: "Check for Updates"
+    entity_category: config
+    on_press:
+      - update.check: firmware_update
+
+ota:
+  # GitHub download side of the Update button. Appended to the native
+  # esphome OTA from common/base.yaml (packages concatenate lists).
+  - platform: http_request
+    id: ota_github
+    on_progress:
+      # x = percentage (0-100). Published straight away so the phone can
+      # poll a real number instead of a spinner.
+      - lambda: |-
+          id(update_download_progress).publish_state(x);
+    on_error:
+      # x = OTA error code; the name says what it is, the number says why.
+      - lambda: |-
+          id(update_status).publish_state(str_snprintf("Error %u", 16, x));
+    on_begin:
+      - lambda: |-
+          id(update_status).publish_state("Downloading");
+          id(update_download_progress).publish_state(0);
+    on_end:
+      - lambda: |-
+          id(update_download_progress).publish_state(100);
+          id(update_status).publish_state("Installing - restarting");
+    on_abort:
+      - lambda: |-
+          id(update_status).publish_state("Aborted");
+
+  # Manual upload from the phone (Settings). The upload endpoint comes
+  # with this platform; web_ui.yaml must NOT set web_server ota: false
+  # or the endpoint is compiled out.
+  - platform: web_server
+    id: ota_web_upload
+
+sensor:
+  # Read-only mirror of the download percentage for the phone UI.
+  - platform: template
+    id: update_download_progress
+    name: "Update Download Progress"
+    entity_category: diagnostic
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    icon: "mdi:download"
+    update_interval: never
+
+text_sensor:
+  # Read-only status line ("Downloading" / "Error 9" / ...) so a failed
+  # update is visible on the phone, not just in the serial log.
+  - platform: template
+    id: update_status
+    name: "Update Status"
+    entity_category: diagnostic
+    icon: "mdi:update"
+    update_interval: never

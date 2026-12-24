@@ -17,6 +17,8 @@ pin or a board-specific platform.
 | `routines.yaml` | SNTP time, routine slots, request/queue logic, Run/Stop/Queue Cancel buttons, Routine State JSON, 1 s routine engine |
 | `room_config.yaml` | NVS-persisted switch names + hidden mask, `sync_nvs_soon` |
 | `web_ui.yaml` | Local web server with Basic Auth serving the embedded Ryvo UI + June |
+| `owner_login.yaml` | NVS-backed owner web credentials applied at boot and on change (empty = build-time login) |
+| `ota_update.yaml` | Settings firmware update: GitHub check/install over TLS + manual web upload; progress/status entities; NO background polling |
 
 Cross-file references work because ESPHome merges every `packages:` file
 into one config and all ids are global (e.g. `timers.yaml` switches

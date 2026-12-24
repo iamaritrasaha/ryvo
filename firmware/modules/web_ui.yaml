@@ -3,16 +3,22 @@
 # ---------------------------------------------------------------------
 # Served by the board itself (css/js gzipped into PROGMEM): no CDNs, no
 # internet, no external servers. Basic Auth protects the page, the event
-# stream and every REST entity the UI touches. Web-based OTA upload stays
-# disabled; OTA is the native esphome channel from common/base.yaml.
+# stream and every REST entity the UI touches. OTA is the native esphome
+# channel plus, on nodes with modules/ota_update.yaml, the Settings
+# firmware-update paths (see the note by the web_server block).
 
 # ---------------------------------------------------------------------
 # Web Server (port 80) - Custom offline Ryvo UI + browser-side JUNE
 # Zero external servers, CDNs, or internet required.
 # css_include and js_include are gzipped into PROGMEM (/0.css, /0.js).
 # HTTP Basic Auth protects /, /0.css, /0.js, /events, and all REST APIs.
-# Web-based OTA upload is disabled here; OTA stays on native esphome OTA
-# (port 3232, ota_password) from common/base.yaml.
+# The /update upload endpoint is NOT configured here: it only exists on
+# nodes that include modules/ota_update.yaml (its ota: web_server
+# platform registers the handler). Setting `ota: false` here would
+# compile the endpoint out for every node, so it stays unset; a node
+# without the update module serves no upload endpoint at all. OTA also
+# stays available on native esphome OTA (port 3232, ota_password) from
+# common/base.yaml.
 # ---------------------------------------------------------------------
 # The shared HTTP server instance. owner_login.yaml drives its auth
 # credentials at runtime (the auth middleware reads them per request),
@@ -30,7 +36,6 @@ web_server:
   css_include: ../web/ryvo.css
   js_include: ../web/ryvo.js
   log: false
-  ota: false
   auth:
     username: !secret web_username
     password: !secret web_password
