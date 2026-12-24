@@ -10,7 +10,7 @@ Reference for the ESPHome 2026.6.5 web server on `ryvo-room1` (`192.168.0.225`, 
 
 - **Firmware version:** ESPHome `2026.6.5` (`esp-idf`, `esp32dev` / WROOM-32)
 - **Web server:** port `80`, `version: 2`, `local: false`, `css_url: ""`, `js_url: ""`, `css_include: ../web/ryvo.css`, `js_include: ../web/ryvo.js`, `log: false`, `ota: false` (no external CDN, server, or PC required; OTA stays on native `esphome` port `3232` with `ota_password`)
-- **Compiled size:** `949,235 B` (`51.7%` of `1,835,008 B` OTA partition; `RAM 15.0%` / `49,140 B`)
+- **Compiled size:** `967,551 B` (`52.7%` of `1,835,008 B` OTA partition; `RAM 15.2%` / `49,756 B`; `867,457 B` free OTA headroom)
 - **Authentication:** HTTP Basic Auth (`Authorization: Basic ...`, `web_username` / `web_password`) protecting page, assets, SSE stream, and commands
 - **Fallback hotspot (unauthenticated captive portal):** `http://192.168.4.1/` when Wi-Fi is unreachable
 - **Native encrypted API:** TCP port `6053` (`api_encryption_key`)
@@ -94,6 +94,19 @@ Endpoints:
 
 - `GET /binary_sensor/{Entity%20Name}` — returns JSON state
 
+### ESP32 Countdown Timers (Offline, Authenticated)
+
+Timers run directly on the ESP32 (`interval: 1s`, non-restoring `globals:`) so they keep counting down when the phone page is closed. All timer entities are standard ESPHome entities protected by HTTP Basic Auth.
+
+| Domain & Entity Name | Values | Purpose |
+| --- | --- | --- |
+| `number` `Timer Target` | `1–8` (relay 1–8), `9` (all 8) | Target channel for `Timer Apply` |
+| `number` `Timer Action` | `0` (`OFF`), `1` (`ON`) | Action to run when timer expires |
+| `number` `Timer Seconds` | `0–86400` (`0` cancels) | Countdown duration in seconds |
+| `button` `Timer Apply` | `POST .../press` | Atomically applies `(target, action, seconds)` and publishes `Active Timers` |
+| `button` `Timer Cancel All` | `POST .../press` | Clears all 8 timer slots immediately |
+| `text_sensor` `Active Timers` | JSON array | Compact `[{"ch":2,"act":0,"rem":595}]`, pushed on change and every `5 s` while active |
+
 ### Server-Sent Events (Live Stream)
 
 - `GET /events` — ESPHome SSE stream emitting `ping` (`log: false`) and `state` events (`name_id`, `value`, `state`) used by the custom UI for live updates (authenticated).
@@ -101,8 +114,8 @@ Endpoints:
 ### Embedded Custom Assets
 
 - `GET /` — minimal `191 B` HTML loader referencing `/0.css`, `/0.js`, and `<esp-app></esp-app>` (authenticated)
-- `GET /0.css` — gzipped `firmware/web/ryvo.css` (`3,475 B` gzip / `16,664 B` raw, authenticated)
-- `GET /0.js` — gzipped `firmware/web/ryvo.js` (`~11.5 KB` gzip / `41,957 B` raw, authenticated); includes the Room Plate UI, light/dark theme toggle, editable friendly names (`localStorage`), error banner, `"not connected"` sensor guards, and the in-browser JUNE rule engine with spoken replies (`speechSynthesis`), keyboard voice typing, and confirmation before turning all 8 relays ON.
+- `GET /0.css` — gzipped `firmware/web/ryvo.css` (`3,696 B` gzip / `18,678 B` raw, authenticated)
+- `GET /0.js` — gzipped `firmware/web/ryvo.js` (`~24.9 KB` gzip / `~79.5 KB` raw, authenticated), bundled from `firmware/web/src/{june_nlu.js,ryvo_voice.js,ryvo_app.js}` via `node june/build_web.mjs`. Includes Room Plate UI, light/dark theme toggle, editable friendly names (`localStorage`), ESP32 active timer strip, voice picker (preferring natural `en-IN` voices, preview, speed & pitch sliders, mute, interrupt-on-send, emoji/symbol sanitizer), and JUNE natural-language multi-action/context/negation/timer engine with confirmation before turning all 8 switches ON (immediate or timed).
 
 ---
 

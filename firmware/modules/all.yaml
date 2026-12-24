@@ -64,7 +64,29 @@ mcp23017:
     address: ${mcp23017_address}
 
 # ---------------------------------------------------------------------
+# Globals: ESP32-native countdown timer engine (8 relay slots)
+# Non-restoring so timers clear on reboot/OTA (matches ALWAYS_OFF).
+# timer_pub_counter starts at -1 so the first 1s tick publishes "[]".
+# ---------------------------------------------------------------------
+globals:
+  - id: timer_rem_arr
+    type: int[8]
+    restore_value: false
+    initial_value: '{0, 0, 0, 0, 0, 0, 0, 0}'
+
+  - id: timer_act_arr
+    type: int[8]
+    restore_value: false
+    initial_value: '{-1, -1, -1, -1, -1, -1, -1, -1}'
+
+  - id: timer_pub_counter
+    type: int
+    restore_value: false
+    initial_value: '-1'
+
+# ---------------------------------------------------------------------
 # Scripts for Auto Mode (active only when auto_mode switch is ON)
+# and Countdown Timer state publishing
 # ---------------------------------------------------------------------
 script:
   - id: motion_light_off_timer
@@ -94,6 +116,36 @@ script:
           } else if (temp <= off_thresh) {
             id(relay_2).turn_off();
           }
+
+  - id: publish_timers
+    mode: single
+    then:
+      - lambda: |-
+          char buf[256];
+          size_t pos = 0;
+          buf[pos++] = '[';
+          bool first = true;
+          for (int i = 0; i < 8; i++) {
+            int act = id(timer_act_arr)[i];
+            int rem = id(timer_rem_arr)[i];
+            if (act != -1 && rem > 0) {
+              if (sizeof(buf) - pos <= 2) break;
+              int n = snprintf(buf + pos, sizeof(buf) - pos - 1,
+                               "%s{\"ch\":%d,\"act\":%d,\"rem\":%d}",
+                               first ? "" : ",", i + 1, act, rem);
+              if (n > 0 && static_cast<size_t>(n) < sizeof(buf) - pos - 1) {
+                pos += static_cast<size_t>(n);
+                first = false;
+              } else {
+                break;
+              }
+            }
+          }
+          if (pos < sizeof(buf) - 1) {
+            buf[pos++] = ']';
+          }
+          buf[pos] = '\0';
+          id(active_timers).publish_state(buf);
 
 # ---------------------------------------------------------------------
 # Switches: 8 relays (ALWAYS_OFF at boot) + Auto Mode (ALWAYS_OFF)
@@ -213,6 +265,40 @@ number:
     initial_value: ${motion_hold_default}
     optimistic: true
     restore_value: true
+
+  # Countdown timer inputs (protected by web_server Basic Auth)
+  - platform: template
+    id: timer_target
+    name: "Timer Target"
+    min_value: 1
+    max_value: 9
+    step: 1
+    initial_value: 1
+    optimistic: true
+    restore_value: false
+    mode: box
+
+  - platform: template
+    id: timer_action
+    name: "Timer Action"
+    min_value: 0
+    max_value: 1
+    step: 1
+    initial_value: 0
+    optimistic: true
+    restore_value: false
+    mode: box
+
+  - platform: template
+    id: timer_seconds
+    name: "Timer Seconds"
+    min_value: 0
+    max_value: 86400
+    step: 1
+    initial_value: 0
+    optimistic: true
+    restore_value: false
+    mode: box
 
 # ---------------------------------------------------------------------
 # Sensors: BME280 (I2C) + MQ-2 (ADC on GPIO34, indicator only) + Wi-Fi
@@ -464,3 +550,121 @@ binary_sensor:
     name: "MCP23017 Connected"
     device_class: connectivity
     lambda: "return !id(mcp_hub).is_failed();"
+
+# ---------------------------------------------------------------------
+# Buttons: Countdown timer controls (protected by web_server Basic Auth)
+# ---------------------------------------------------------------------
+button:
+  - platform: template
+    id: timer_apply
+    name: "Timer Apply"
+    on_press:
+      - lambda: |-
+          float t_raw = id(timer_target).state;
+          float a_raw = id(timer_action).state;
+          float s_raw = id(timer_seconds).state;
+          if (std::isnan(t_raw) || std::isnan(a_raw) || std::isnan(s_raw)) return;
+          if (t_raw < 1.0f) t_raw = 1.0f;
+          if (t_raw > 9.0f) t_raw = 9.0f;
+          int target = static_cast<int>(t_raw + 0.5f);
+          if (target < 1) target = 1;
+          if (target > 9) target = 9;
+          int action = (a_raw >= 0.5f) ? 1 : 0;
+          if (s_raw < 0.0f) s_raw = 0.0f;
+          if (s_raw > 86400.0f) s_raw = 86400.0f;
+          int seconds = static_cast<int>(s_raw + 0.5f);
+          if (seconds < 0) seconds = 0;
+          if (seconds > 86400) seconds = 86400;
+          if (target == 9) {
+            for (int i = 0; i < 8; i++) {
+              if (seconds == 0) {
+                id(timer_rem_arr)[i] = 0;
+                id(timer_act_arr)[i] = -1;
+              } else {
+                id(timer_rem_arr)[i] = seconds;
+                id(timer_act_arr)[i] = action;
+              }
+            }
+          } else {
+            int idx = target - 1;
+            if (seconds == 0) {
+              id(timer_rem_arr)[idx] = 0;
+              id(timer_act_arr)[idx] = -1;
+            } else {
+              id(timer_rem_arr)[idx] = seconds;
+              id(timer_act_arr)[idx] = action;
+            }
+          }
+          id(timer_pub_counter) = 0;
+          id(publish_timers).execute();
+
+  - platform: template
+    id: timer_cancel_all
+    name: "Timer Cancel All"
+    on_press:
+      - lambda: |-
+          for (int i = 0; i < 8; i++) {
+            id(timer_rem_arr)[i] = 0;
+            id(timer_act_arr)[i] = -1;
+          }
+          id(timer_pub_counter) = 0;
+          id(publish_timers).execute();
+
+# ---------------------------------------------------------------------
+# Text Sensors: Active countdown timers JSON (event-driven publishing)
+# ---------------------------------------------------------------------
+text_sensor:
+  - platform: template
+    id: active_timers
+    name: "Active Timers"
+    update_interval: never
+
+# ---------------------------------------------------------------------
+# Interval: 1s countdown engine tick (works fully offline on ESP32)
+# ---------------------------------------------------------------------
+interval:
+  - interval: 1s
+    then:
+      - lambda: |-
+          if (id(timer_pub_counter) == -1) {
+            id(timer_pub_counter) = 0;
+            id(publish_timers).execute();
+            return;
+          }
+          bool dirty = false;
+          bool any_active = false;
+          esphome::switch_::Switch *const relays[8] = {
+            id(relay_1), id(relay_2), id(relay_3), id(relay_4),
+            id(relay_5), id(relay_6), id(relay_7), id(relay_8)
+          };
+          for (int i = 0; i < 8; i++) {
+            int act = id(timer_act_arr)[i];
+            if (act == -1) continue;
+            int rem = id(timer_rem_arr)[i];
+            if (rem > 0) rem--;
+            if (rem <= 0) {
+              id(timer_act_arr)[i] = -1;
+              id(timer_rem_arr)[i] = 0;
+              dirty = true;
+              if (act == 0) {
+                relays[i]->turn_off();
+              } else {
+                relays[i]->turn_on();
+              }
+            } else {
+              id(timer_rem_arr)[i] = rem;
+              any_active = true;
+            }
+          }
+          if (dirty) {
+            id(timer_pub_counter) = 0;
+            id(publish_timers).execute();
+          } else if (any_active) {
+            id(timer_pub_counter)++;
+            if (id(timer_pub_counter) >= 5) {
+              id(timer_pub_counter) = 0;
+              id(publish_timers).execute();
+            }
+          } else {
+            id(timer_pub_counter) = 0;
+          }

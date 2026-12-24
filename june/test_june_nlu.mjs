@@ -1,0 +1,774 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import zlib from "node:zlib";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const nluPath = path.resolve(__dirname, "../firmware/web/src/june_nlu.js");
+const src = fs.readFileSync(nluPath, "utf8");
+const gz = zlib.gzipSync(Buffer.from(src, "utf8"));
+
+// Load into Node globalThis
+vm.runInThisContext(src, { filename: nluPath });
+const NLU = globalThis.RyvoNLU;
+assert.ok(NLU && typeof NLU.process === "function", "globalThis.RyvoNLU.process missing");
+assert.equal(typeof NLU.createMemory, "function");
+assert.equal(typeof NLU.parseDuration, "function");
+assert.equal(typeof NLU.formatDuration, "function");
+
+// Also verify pure browser-like environment (window only, no Node globals)
+const browserCtx = { window: {} };
+browserCtx.globalThis = browserCtx;
+vm.runInNewContext(src, browserCtx, { filename: "june_nlu.js" });
+assert.ok(browserCtx.RyvoNLU && typeof browserCtx.RyvoNLU.process === "function", "Browser global attach failed");
+
+const DEFAULT_NAMES = ["Light", "Fan", "Spare 3", "Spare 4", "Spare 5", "Spare 6", "Spare 7", "Spare 8"];
+const BASE_NOW = new Date(2026, 11, 24, 14, 15, 0); // Thursday, Dec 24, 2026 2:15 PM
+
+function baseCtx(overrides = {}) {
+  return {
+    names: [...DEFAULT_NAMES],
+    relays: [false, false, false, false, false, false, false, false],
+    autoMode: false,
+    bmeConnected: true,
+    mcpConnected: true,
+    temp: 25.4,
+    hum: 58,
+    press: 1012.3,
+    mq2: 0.42,
+    motion: false,
+    rssi: -62,
+    timers: [],
+    memory: NLU.createMemory(),
+    now: new Date(BASE_NOW.getTime()),
+    ...overrides,
+  };
+}
+
+const EMOJI_RX = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/u;
+const BAD_SYM_RX = /[*_`#°%]|->|\bV\b|\bdBm\b|\bhPa\b|\b\d{1,2}\/\d{1,2}\/\d{2,4}\b/;
+
+function assertCleanReply(reply, label) {
+  assert.equal(typeof reply, "string", `${label}: reply must be string`);
+  assert.ok(reply.trim().length > 0, `${label}: reply must not be empty`);
+  assert.ok(!EMOJI_RX.test(reply), `${label}: emoji found in "${reply}"`);
+  assert.ok(!BAD_SYM_RX.test(reply), `${label}: forbidden symbol found in "${reply}"`);
+}
+
+let passed = 0;
+function test(name, fn) {
+  fn();
+  passed++;
+}
+
+function run(text, overrides = {}) {
+  const ctx = baseCtx(overrides);
+  const memBefore = JSON.stringify(ctx.memory);
+  const out = NLU.process(text, ctx);
+  // Ensure ctx.memory was not mutated
+  assert.equal(JSON.stringify(ctx.memory), memBefore, `memory mutated on "${text}"`);
+  assertCleanReply(out.reply, text);
+  assert.ok(Array.isArray(out.actions), `actions must be array on "${text}"`);
+  assert.equal(typeof out.needsConfirmation, "boolean", `needsConfirmation must be boolean on "${text}"`);
+  assert.equal(typeof out.confirmLabel, "string", `confirmLabel must be string on "${text}"`);
+  assert.ok(out.memory && typeof out.memory === "object", `memory missing on "${text}"`);
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// 1. parseDuration & formatDuration
+// ---------------------------------------------------------------------------
+test("parseDuration: units and aliases", () => {
+  assert.equal(NLU.parseDuration("30 seconds"), 30);
+  assert.equal(NLU.parseDuration("30 sec"), 30);
+  assert.equal(NLU.parseDuration("30 secs"), 30);
+  assert.equal(NLU.parseDuration("30s"), 30);
+  assert.equal(NLU.parseDuration("10 minutes"), 600);
+  assert.equal(NLU.parseDuration("10 min"), 600);
+  assert.equal(NLU.parseDuration("10 mins"), 600);
+  assert.equal(NLU.parseDuration("10m"), 600);
+  assert.equal(NLU.parseDuration("2 hours"), 7200);
+  assert.equal(NLU.parseDuration("2 hr"), 7200);
+  assert.equal(NLU.parseDuration("2 hrs"), 7200);
+  assert.equal(NLU.parseDuration("2h"), 7200);
+});
+
+test("parseDuration: natural phrases and compounds", () => {
+  assert.equal(NLU.parseDuration("half an hour"), 1800);
+  assert.equal(NLU.parseDuration("half hour"), 1800);
+  assert.equal(NLU.parseDuration("quarter of an hour"), 900);
+  assert.equal(NLU.parseDuration("an hour"), 3600);
+  assert.equal(NLU.parseDuration("a minute"), 60);
+  assert.equal(NLU.parseDuration("an hour and a half"), 5400);
+  assert.equal(NLU.parseDuration("1 minute and 30 seconds"), 90);
+  assert.equal(NLU.parseDuration("1h 15m"), 4500);
+  assert.equal(NLU.parseDuration("1h15m"), 4500);
+  assert.equal(NLU.parseDuration("1.5 hours"), 5400);
+  assert.equal(NLU.parseDuration("five minutes"), 300);
+});
+
+test("parseDuration: clamping and non-durations", () => {
+  assert.equal(NLU.parseDuration("0 seconds"), 1);
+  assert.equal(NLU.parseDuration("48 hours"), 86400);
+  assert.equal(NLU.parseDuration("turn on relay 2"), null);
+  assert.equal(NLU.parseDuration("hello june"), null);
+  assert.equal(NLU.parseDuration(""), null);
+});
+
+test("formatDuration: natural spoken strings", () => {
+  assert.equal(NLU.formatDuration(0), "0 seconds");
+  assert.equal(NLU.formatDuration(1), "1 second");
+  assert.equal(NLU.formatDuration(45), "45 seconds");
+  assert.equal(NLU.formatDuration(60), "1 minute");
+  assert.equal(NLU.formatDuration(90), "1 minute and 30 seconds");
+  assert.equal(NLU.formatDuration(3600), "1 hour");
+  assert.equal(NLU.formatDuration(4500), "1 hour and 15 minutes");
+  assert.equal(NLU.formatDuration(3661), "1 hour, 1 minute and 1 second");
+});
+
+// ---------------------------------------------------------------------------
+// 2. Natural phrasing
+// ---------------------------------------------------------------------------
+test("natural: can you switch the fan off", () => {
+  const r = run("can you switch the fan off");
+  assert.deepEqual(r.actions, [{ type: "switch", idx: 1, action: "turn_off" }]);
+});
+test("natural: could you kill the light", () => {
+  const r = run("could you kill the light");
+  assert.deepEqual(r.actions, [{ type: "switch", idx: 0, action: "turn_off" }]);
+});
+test("natural: please flip the fan", () => {
+  const r = run("please flip the fan", { relays: [false, true, false, false, false, false, false, false] });
+  assert.deepEqual(r.actions, [{ type: "switch", idx: 1, action: "toggle" }]);
+  assert.match(r.reply, /off/i);
+});
+test("natural: I want relay 3 on", () => {
+  const r = run("I want relay 3 on");
+  assert.deepEqual(r.actions, [{ type: "switch", idx: 2, action: "turn_on" }]);
+});
+test("natural: let's turn the light on", () => {
+  const r = run("let's turn the light on");
+  assert.deepEqual(r.actions, [{ type: "switch", idx: 0, action: "turn_on" }]);
+});
+test("natural: switch off my light", () => {
+  const r = run("switch off my light");
+  assert.deepEqual(r.actions, [{ type: "switch", idx: 0, action: "turn_off" }]);
+});
+test("natural: put the fan on", () => {
+  const r = run("put the fan on");
+  assert.deepEqual(r.actions, [{ type: "switch", idx: 1, action: "turn_on" }]);
+});
+test("natural: hey june, turn on the light", () => {
+  const r = run("hey june, turn on the light");
+  assert.deepEqual(r.actions, [{ type: "switch", idx: 0, action: "turn_on" }]);
+});
+test("natural: turn on first relay", () => {
+  const r = run("turn on the first relay");
+  assert.deepEqual(r.actions, [{ type: "switch", idx: 0, action: "turn_on" }]);
+});
+test("natural: toggle r5", () => {
+  const r = run("toggle r5");
+  assert.deepEqual(r.actions, [{ type: "switch", idx: 4, action: "toggle" }]);
+});
+test("natural: switch socket six on", () => {
+  const r = run("switch socket six on");
+  assert.deepEqual(r.actions, [{ type: "switch", idx: 5, action: "turn_on" }]);
+});
+test("natural: channel 7 off", () => {
+  const r = run("channel 7 off");
+  assert.deepEqual(r.actions, [{ type: "switch", idx: 6, action: "turn_off" }]);
+});
+test("natural: turn on switch 3", () => {
+  const r = run("turn on switch 3");
+  assert.deepEqual(r.actions, [{ type: "switch", idx: 2, action: "turn_on" }]);
+});
+test("natural: voice typo relay to -> 2", () => {
+  const r = run("turn on relay to");
+  assert.deepEqual(r.actions, [{ type: "switch", idx: 1, action: "turn_on" }]);
+});
+test("natural: voice typo relay for -> 4", () => {
+  const r = run("turn off relay for");
+  assert.deepEqual(r.actions, [{ type: "switch", idx: 3, action: "turn_off" }]);
+});
+test("natural: voice typo relay won -> 1", () => {
+  const r = run("turn on relay won");
+  assert.deepEqual(r.actions, [{ type: "switch", idx: 0, action: "turn_on" }]);
+});
+test("natural: voice typo relay ate -> 8", () => {
+  const r = run("turn on relay ate");
+  assert.deepEqual(r.actions, [{ type: "switch", idx: 7, action: "turn_on" }]);
+});
+test("natural: relay 9 out of range", () => {
+  const r = run("turn on relay 9");
+  assert.deepEqual(r.actions, []);
+  assert.match(r.reply, /1 through 8/i);
+});
+
+// ---------------------------------------------------------------------------
+// 3. Situational phrases
+// ---------------------------------------------------------------------------
+test("situational: it's dark in here -> light on", () => {
+  assert.deepEqual(run("it's dark in here").actions, [{ type: "switch", idx: 0, action: "turn_on" }]);
+});
+test("situational: too dark -> light on", () => {
+  assert.deepEqual(run("too dark").actions, [{ type: "switch", idx: 0, action: "turn_on" }]);
+});
+test("situational: I can't see -> light on", () => {
+  assert.deepEqual(run("I can't see").actions, [{ type: "switch", idx: 0, action: "turn_on" }]);
+});
+test("situational: it's too bright -> light off", () => {
+  assert.deepEqual(run("it's too bright").actions, [{ type: "switch", idx: 0, action: "turn_off" }]);
+});
+test("situational: it's hot in here -> fan on", () => {
+  assert.deepEqual(run("it's hot in here").actions, [{ type: "switch", idx: 1, action: "turn_on" }]);
+});
+test("situational: it's warm -> fan on", () => {
+  assert.deepEqual(run("it's warm").actions, [{ type: "switch", idx: 1, action: "turn_on" }]);
+});
+test("situational: feeling stuffy -> fan on", () => {
+  assert.deepEqual(run("feeling stuffy").actions, [{ type: "switch", idx: 1, action: "turn_on" }]);
+});
+test("situational: it's cold in here -> fan off", () => {
+  assert.deepEqual(run("it's cold in here").actions, [{ type: "switch", idx: 1, action: "turn_off" }]);
+});
+test("situational: feeling chilly -> fan off", () => {
+  assert.deepEqual(run("feeling chilly").actions, [{ type: "switch", idx: 1, action: "turn_off" }]);
+});
+test("situational: too cold -> fan off", () => {
+  assert.deepEqual(run("too cold").actions, [{ type: "switch", idx: 1, action: "turn_off" }]);
+});
+test("situational: good night -> all off", () => {
+  const r = run("good night");
+  assert.deepEqual(r.actions, [{ type: "all_switches", action: "turn_off" }]);
+  assert.match(r.reply, /good night|sleep/i);
+});
+test("situational: going to sleep -> all off", () => {
+  assert.deepEqual(run("going to sleep").actions, [{ type: "all_switches", action: "turn_off" }]);
+});
+test("situational: bedtime -> all off", () => {
+  assert.deepEqual(run("bedtime").actions, [{ type: "all_switches", action: "turn_off" }]);
+});
+test("situational: leaving the room -> all off", () => {
+  assert.deepEqual(run("leaving the room").actions, [{ type: "all_switches", action: "turn_off" }]);
+});
+
+// ---------------------------------------------------------------------------
+// 4. Custom names & masking collision safety
+// ---------------------------------------------------------------------------
+test("custom name: Desk Lamp does NOT also trigger Light", () => {
+  const names = ["Light", "Fan", "Desk Lamp", "Spare 4", "Spare 5", "Spare 6", "Spare 7", "Spare 8"];
+  const r = run("turn on desk lamp", { names });
+  assert.deepEqual(r.actions, [{ type: "switch", idx: 2, action: "turn_on" }]);
+  assert.match(r.reply, /Desk Lamp/);
+});
+test("custom name: Reading Light does NOT trigger Light", () => {
+  const names = ["Light", "Fan", "Reading Light", "Spare 4", "Spare 5", "Spare 6", "Spare 7", "Spare 8"];
+  const r = run("turn on reading light", { names });
+  assert.deepEqual(r.actions, [{ type: "switch", idx: 2, action: "turn_on" }]);
+  assert.match(r.reply, /Reading Light/);
+});
+test("custom name: light AND reading light hits both", () => {
+  const names = ["Light", "Fan", "Reading Light", "Spare 4", "Spare 5", "Spare 6", "Spare 7", "Spare 8"];
+  const r = run("turn on the light and reading light", { names });
+  const idxs = r.actions.map((a) => a.idx).sort();
+  assert.deepEqual(idxs, [0, 2]);
+});
+test("custom name: duplicate custom name asks which relay", () => {
+  const names = ["Light", "Fan", "Lamp", "Lamp", "Spare 5", "Spare 6", "Spare 7", "Spare 8"];
+  const r = run("turn on lamp", { names });
+  assert.deepEqual(r.actions, []);
+  assert.match(r.reply, /which relay/i);
+});
+
+// ---------------------------------------------------------------------------
+// 5. Multiple actions & except
+// ---------------------------------------------------------------------------
+test("multi: turn off the light and fan (shared list)", () => {
+  const r = run("turn off the light and fan");
+  assert.deepEqual(r.actions, [
+    { type: "switch", idx: 0, action: "turn_off" },
+    { type: "switch", idx: 1, action: "turn_off" },
+  ]);
+});
+test("multi: turn off relays 1, 2 and 3 (shared list)", () => {
+  const r = run("turn off relays 1, 2 and 3");
+  assert.deepEqual(r.actions, [
+    { type: "switch", idx: 0, action: "turn_off" },
+    { type: "switch", idx: 1, action: "turn_off" },
+    { type: "switch", idx: 2, action: "turn_off" },
+  ]);
+});
+test("multi: turn on relays 1 to 4", () => {
+  const r = run("turn on relays 1 to 4");
+  assert.deepEqual(r.actions.map((a) => a.idx), [0, 1, 2, 3]);
+});
+test("multi: turn on the light and turn off the fan", () => {
+  const r = run("turn on the light and turn off the fan");
+  assert.deepEqual(r.actions, [
+    { type: "switch", idx: 0, action: "turn_on" },
+    { type: "switch", idx: 1, action: "turn_off" },
+  ]);
+});
+test("multi: light on, fan off", () => {
+  const r = run("light on, fan off");
+  assert.deepEqual(r.actions, [
+    { type: "switch", idx: 0, action: "turn_on" },
+    { type: "switch", idx: 1, action: "turn_off" },
+  ]);
+});
+test("multi: light on; fan off", () => {
+  const r = run("light on; fan off");
+  assert.deepEqual(r.actions, [
+    { type: "switch", idx: 0, action: "turn_on" },
+    { type: "switch", idx: 1, action: "turn_off" },
+  ]);
+});
+test("multi: switch the fan off and check temperature", () => {
+  const r = run("switch the fan off and check temperature");
+  assert.deepEqual(r.actions, [{ type: "switch", idx: 1, action: "turn_off" }]);
+  assert.match(r.reply, /Fan/i);
+  assert.match(r.reply, /25\.4 degrees/i);
+});
+test("multi: turn on relay 3 and set fan off in 10 minutes", () => {
+  const r = run("turn on relay 3 and set fan off in 10 minutes");
+  assert.deepEqual(r.actions, [
+    { type: "switch", idx: 2, action: "turn_on" },
+    { type: "timer_set", target: 2, action: 0, seconds: 600 },
+  ]);
+});
+test("multi: turn on light then check motion", () => {
+  const r = run("turn on light then check motion", { motion: true });
+  assert.deepEqual(r.actions, [{ type: "switch", idx: 0, action: "turn_on" }]);
+  assert.match(r.reply, /motion/i);
+});
+test("multi: turn on light plus fan merges cleanly", () => {
+  const r = run("turn on light plus fan");
+  assert.deepEqual(r.actions, [
+    { type: "switch", idx: 0, action: "turn_on" },
+    { type: "switch", idx: 1, action: "turn_on" },
+  ]);
+});
+test("except: turn off everything except the fan", () => {
+  const r = run("turn off everything except the fan");
+  assert.deepEqual(
+    r.actions,
+    [0, 2, 3, 4, 5, 6, 7].map((idx) => ({ type: "switch", idx, action: "turn_off" }))
+  );
+  assert.match(r.reply, /except Fan/i);
+});
+test("except: turn on everything except the fan (7 relays, no confirm)", () => {
+  const r = run("turn on everything except the fan");
+  assert.equal(r.needsConfirmation, false);
+  assert.equal(r.actions.length, 7);
+  assert.ok(!r.actions.some((a) => a.idx === 1));
+  assert.match(r.reply, /except Fan/i);
+});
+test("except: unrecognized excluded target fails safely", () => {
+  const r = run("turn on everything except unicorn");
+  assert.deepEqual(r.actions, []);
+  assert.equal(r.needsConfirmation, false);
+});
+
+// ---------------------------------------------------------------------------
+// 6. Context memory (multi-turn)
+// ---------------------------------------------------------------------------
+test("memory: turn on light -> turn it off -> turn it back on -> toggle it", () => {
+  let r = run("turn on the light");
+  assert.deepEqual(r.memory.lastRelays, [0]);
+  r = run("turn it off", { memory: r.memory });
+  assert.deepEqual(r.actions, [{ type: "switch", idx: 0, action: "turn_off" }]);
+  r = run("turn it back on", { memory: r.memory });
+  assert.deepEqual(r.actions, [{ type: "switch", idx: 0, action: "turn_on" }]);
+  r = run("toggle it", { memory: r.memory });
+  assert.deepEqual(r.actions, [{ type: "switch", idx: 0, action: "toggle" }]);
+});
+test("memory: switch it on & turn that off", () => {
+  const r1 = run("turn off relay 4");
+  const r2 = run("switch it on", { memory: r1.memory });
+  assert.deepEqual(r2.actions, [{ type: "switch", idx: 3, action: "turn_on" }]);
+  const r3 = run("turn that off", { memory: r2.memory });
+  assert.deepEqual(r3.actions, [{ type: "switch", idx: 3, action: "turn_off" }]);
+});
+test("memory: flip them off after multi-relay command", () => {
+  const r1 = run("turn on the light and fan");
+  const r2 = run("flip them off", { memory: r1.memory });
+  assert.deepEqual(r2.actions, [
+    { type: "switch", idx: 0, action: "turn_off" },
+    { type: "switch", idx: 1, action: "turn_off" },
+  ]);
+});
+test("memory: is the light on? -> turn it off", () => {
+  const r1 = run("is the light on?", { relays: [true, false, false, false, false, false, false, false] });
+  assert.match(r1.reply, /Light is on/i);
+  assert.deepEqual(r1.memory.lastRelays, [0]);
+  const r2 = run("turn it off", { memory: r1.memory });
+  assert.deepEqual(r2.actions, [{ type: "switch", idx: 0, action: "turn_off" }]);
+});
+test("memory: do that again (normal action)", () => {
+  const r1 = run("turn off the fan");
+  const r2 = run("do that again", { memory: r1.memory });
+  assert.deepEqual(r2.actions, [{ type: "switch", idx: 1, action: "turn_off" }]);
+});
+test("memory: do that again after all_on MUST ask confirmation", () => {
+  const r1 = run("turn on everything");
+  const r2 = run("yes", { memory: r1.memory });
+  assert.equal(r2.memory.lastAction, "all_on");
+  const r3 = run("do that again", { memory: r2.memory });
+  assert.deepEqual(r3.actions, []);
+  assert.equal(r3.needsConfirmation, true);
+});
+test("memory: fan timer -> cancel it & stop that timer", () => {
+  const r1 = run("fan off in 10 minutes");
+  assert.deepEqual(r1.memory.lastTimerRelays, [2]);
+  const r2 = run("cancel it", { memory: r1.memory });
+  assert.deepEqual(r2.actions, [{ type: "timer_cancel", target: 2 }]);
+  const r3 = run("stop that timer", { memory: r1.memory });
+  assert.deepEqual(r3.actions, [{ type: "timer_cancel", target: 2 }]);
+});
+
+// ---------------------------------------------------------------------------
+// 7. Ask when unsure instead of guessing
+// ---------------------------------------------------------------------------
+test("unsure: turn it off with empty lastRelays", () => {
+  const r = run("turn it off");
+  assert.deepEqual(r.actions, []);
+  assert.match(r.reply, /which switch/i);
+});
+test("unsure: bare 'light' asks on or off", () => {
+  const r = run("light");
+  assert.deepEqual(r.actions, []);
+  assert.match(r.reply, /on or off/i);
+});
+test("unsure: bare 'fan' asks on or off", () => {
+  const r = run("fan");
+  assert.deepEqual(r.actions, []);
+  assert.match(r.reply, /on or off/i);
+});
+test("unsure: bare 'relay 3' asks on or off", () => {
+  const r = run("relay 3");
+  assert.deepEqual(r.actions, []);
+  assert.match(r.reply, /on or off/i);
+});
+test("unsure: ambiguous 'spare' asks which spare channel", () => {
+  const r = run("turn on spare");
+  assert.deepEqual(r.actions, []);
+  assert.match(r.reply, /which spare/i);
+});
+test("unsure: vague 'do something' and 'fix it'", () => {
+  assert.deepEqual(run("do something").actions, []);
+  assert.deepEqual(run("fix it").actions, []);
+});
+test("unsure: empty input", () => {
+  assert.deepEqual(run("   ").actions, []);
+});
+
+// ---------------------------------------------------------------------------
+// 8. Negations (safety critical)
+// ---------------------------------------------------------------------------
+const negCases = [
+  "don't turn on the light",
+  "do not switch off the fan",
+  "never turn on everything",
+  "don't touch relay 3",
+  "leave the light off",
+  "keep the fan on",
+  "please don't turn the fan on",
+  "no wait don't turn on the light",
+  "no, wait, don't turn on the light",
+  "don't turn on the light and the fan",
+  "don't turn on the light and turn on the fan",
+  "don't turn on the fan in 10 minutes",
+  "don't turn on auto mode",
+  "it's hot in here, don't turn on the fan",
+];
+for (const phrase of negCases) {
+  test(`negation safety: "${phrase}" emits ZERO actions`, () => {
+    const r = run(phrase, { relays: [true, false, false, false, false, false, false, false] });
+    assert.deepEqual(r.actions, [], `Expected zero actions for "${phrase}"`);
+    assert.equal(r.needsConfirmation, false, `Expected no confirm for "${phrase}"`);
+  });
+}
+test("negation mixed: don't turn on the light, just turn on the fan", () => {
+  const r = run("don't turn on the light, just turn on the fan");
+  assert.deepEqual(r.actions, [{ type: "switch", idx: 1, action: "turn_on" }]);
+});
+test("negation mixed: turn on the fan and don't touch the light", () => {
+  const r = run("turn on the fan and don't touch the light");
+  assert.deepEqual(r.actions, [{ type: "switch", idx: 1, action: "turn_on" }]);
+});
+
+// ---------------------------------------------------------------------------
+// 9. Greetings, help, time/date, status, sensors, auto mode
+// ---------------------------------------------------------------------------
+for (const g of ["hi", "hello", "hey june", "good morning", "good afternoon", "good evening", "how are you"]) {
+  test(`greeting: "${g}"`, () => {
+    const r = run(g);
+    assert.deepEqual(r.actions, []);
+  });
+}
+test("help explains key capabilities", () => {
+  const r = run("what can you do");
+  assert.deepEqual(r.actions, []);
+  assert.match(r.reply, /timer/i);
+  assert.match(r.reply, /negation|do not/i);
+  assert.match(r.reply, /ask|eight/i);
+});
+test("time uses natural 12-hour phrasing", () => {
+  const r = run("what time is it");
+  assert.match(r.reply, /2:15 PM/);
+});
+test("date uses natural spoken phrasing with no slashes", () => {
+  const r = run("today's date");
+  assert.match(r.reply, /Thursday, December 24/);
+});
+test("status: reports ON switches, temp, auto mode, timers", () => {
+  const r = run("status", {
+    relays: [true, false, true, false, false, false, false, false],
+    autoMode: true,
+    timers: [{ ch: 2, act: 0, rem: 595 }],
+  });
+  assert.match(r.reply, /Light and Spare 3/);
+  assert.match(r.reply, /auto mode is on/i);
+  assert.match(r.reply, /25\.4 degrees/i);
+  assert.match(r.reply, /1 timer/i);
+});
+test("status: all relays null does not claim all off", () => {
+  const r = run("status", { relays: Array(8).fill(null) });
+  assert.match(r.reply, /unavailable/i);
+});
+test("status: which switches are on / off", () => {
+  const relays = [true, false, false, false, false, false, false, false];
+  assert.match(run("which switches are on", { relays }).reply, /Light/);
+  assert.match(run("which switches are off", { relays }).reply, /Fan/);
+});
+test("sensors: temperature, humidity, pressure, motion", () => {
+  assert.match(run("temperature").reply, /25\.4 degrees/i);
+  assert.match(run("humidity").reply, /58 percent/i);
+  assert.match(run("pressure").reply, /1012 hectopascals/i);
+  assert.match(run("motion", { motion: true }).reply, /detected/i);
+});
+test("sensors: MQ-2 always states indicator only, not safety alarm, controls nothing", () => {
+  const r = run("mq2");
+  assert.match(r.reply, /0\.42 volts/i);
+  assert.match(r.reply, /indicator only/i);
+  assert.match(r.reply, /not a safety alarm/i);
+  assert.match(r.reply, /controls nothing/i);
+  const r2 = run("gas", { mq2: null });
+  assert.match(r2.reply, /indicator only/i);
+  assert.match(r2.reply, /not a safety alarm/i);
+  assert.match(r2.reply, /controls nothing/i);
+});
+test("sensors: disconnected BME280/MCP23017 say not connected and never fake numbers", () => {
+  const r1 = run("temperature", { bmeConnected: false, temp: 99.9 });
+  assert.match(r1.reply, /not connected/i);
+  assert.ok(!r1.reply.includes("99.9"));
+  const r2 = run("humidity", { bmeConnected: false, hum: 77 });
+  assert.match(r2.reply, /not connected/i);
+  assert.ok(!r2.reply.includes("77"));
+  const r3 = run("diagnostics", { bmeConnected: false, mcpConnected: false, rssi: -71 });
+  assert.match(r3.reply, /BME280 is not connected/i);
+  assert.match(r3.reply, /MCP23017 is not connected/i);
+  assert.match(r3.reply, /minus 71 decibels/i);
+});
+test("auto mode: on, off, manual, toggle, status, bare", () => {
+  assert.deepEqual(run("auto mode on").actions, [{ type: "auto_mode", action: "turn_on" }]);
+  assert.deepEqual(run("auto mode off").actions, [{ type: "auto_mode", action: "turn_off" }]);
+  assert.deepEqual(run("manual mode").actions, [{ type: "auto_mode", action: "turn_off" }]);
+  assert.deepEqual(run("toggle auto mode").actions, [{ type: "auto_mode", action: "toggle" }]);
+  assert.match(run("is auto mode on?", { autoMode: true }).reply, /on/i);
+  assert.deepEqual(run("auto mode").actions, []);
+});
+
+// ---------------------------------------------------------------------------
+// 10. Timers (set, cancel, query, timed all-on confirmation)
+// ---------------------------------------------------------------------------
+test("timer set: fan off in 10 minutes", () => {
+  const r = run("fan off in 10 minutes");
+  assert.deepEqual(r.actions, [{ type: "timer_set", target: 2, action: 0, seconds: 600 }]);
+});
+test("timer set: turn on light in 30 seconds", () => {
+  const r = run("turn on light in 30 seconds");
+  assert.deepEqual(r.actions, [{ type: "timer_set", target: 1, action: 1, seconds: 30 }]);
+});
+test("timer set: light off after 2 hours", () => {
+  const r = run("light off after 2 hours");
+  assert.deepEqual(r.actions, [{ type: "timer_set", target: 1, action: 0, seconds: 7200 }]);
+});
+test("timer set: turn on relay 3 in 1 min 30 sec", () => {
+  const r = run("turn on relay 3 in 1 min 30 sec");
+  assert.deepEqual(r.actions, [{ type: "timer_set", target: 3, action: 1, seconds: 90 }]);
+});
+test("timer set: turn on relay 3 in an hour and a half", () => {
+  const r = run("turn on relay 3 in an hour and a half");
+  assert.deepEqual(r.actions, [{ type: "timer_set", target: 3, action: 1, seconds: 5400 }]);
+});
+test("timer set: all off in 15 minutes", () => {
+  const r = run("all off in 15 minutes");
+  assert.deepEqual(r.actions, [{ type: "timer_set", target: 9, action: 0, seconds: 900 }]);
+});
+test("timer set: turn off everything in 5 minutes", () => {
+  const r = run("turn off everything in 5 minutes");
+  assert.deepEqual(r.actions, [{ type: "timer_set", target: 9, action: 0, seconds: 300 }]);
+});
+test("timer set: set a 5 minute timer to turn off the light", () => {
+  const r = run("set a 5 minute timer to turn off the light");
+  assert.deepEqual(r.actions, [{ type: "timer_set", target: 1, action: 0, seconds: 300 }]);
+});
+test("timer set: turn on light in 1 minute and 30 seconds (no split)", () => {
+  const r = run("turn on light in 1 minute and 30 seconds");
+  assert.deepEqual(r.actions, [{ type: "timer_set", target: 1, action: 1, seconds: 90 }]);
+});
+test("timer set: relay for 10 minutes does not misread 'for' as relay 4", () => {
+  const r = run("turn on relay 2 for 10 minutes");
+  assert.ok(!r.actions.some((a) => a.idx === 3 || a.target === 4));
+  const r2 = run("set a timer for relay 2 off in 10 minutes");
+  assert.deepEqual(r2.actions, [{ type: "timer_set", target: 2, action: 0, seconds: 600 }]);
+  const r3 = run("turn on relay for 10 minutes");
+  assert.ok(!r3.actions.some((a) => a.idx === 3 || a.target === 4));
+});
+test("timer set: timed all-on with compound duration confirmed by 'go ahead'", () => {
+  const r1 = run("turn on everything in 1 minute and 30 seconds");
+  assert.equal(r1.needsConfirmation, true);
+  assert.deepEqual(r1.actions, []);
+  const r2 = run("go ahead", { memory: r1.memory, now: new Date(BASE_NOW.getTime() + 1000) });
+  assert.deepEqual(r2.actions, [{ type: "timer_set", target: 9, action: 1, seconds: 90 }]);
+});
+test("timer set: timed all-on requires confirmation then emits timer_set target 9", () => {
+  const r1 = run("turn everything on in 5 minutes");
+  assert.equal(r1.needsConfirmation, true);
+  assert.deepEqual(r1.actions, []);
+  assert.equal(r1.memory.pendingConfirm.type, "timer_all_on");
+  assert.equal(r1.memory.pendingConfirm.seconds, 300);
+
+  const r2 = run("confirm", { memory: r1.memory, now: new Date(BASE_NOW.getTime() + 10000) });
+  assert.equal(r2.needsConfirmation, false);
+  assert.deepEqual(r2.actions, [{ type: "timer_set", target: 9, action: 1, seconds: 300 }]);
+  assert.equal(r2.memory.pendingConfirm, null);
+});
+test("timer set: all on in 10 minutes cancelled by no", () => {
+  const r1 = run("all on in 10 minutes");
+  assert.equal(r1.needsConfirmation, true);
+  const r2 = run("no", { memory: r1.memory });
+  assert.deepEqual(r2.actions, []);
+  assert.equal(r2.memory.pendingConfirm, null);
+});
+test("timer cancel: named and generic rules", () => {
+  assert.deepEqual(run("cancel fan timer").actions, [{ type: "timer_cancel", target: 2 }]);
+  assert.deepEqual(run("stop the light timer").actions, [{ type: "timer_cancel", target: 1 }]);
+  assert.deepEqual(run("cancel timer for relay 2").actions, [{ type: "timer_cancel", target: 2 }]);
+  assert.deepEqual(run("cancel all timers").actions, [{ type: "timer_cancel_all" }]);
+  assert.deepEqual(run("clear timers").actions, [{ type: "timer_cancel_all" }]);
+
+  // Generic "cancel timer" with 0 active returns no actions
+  assert.deepEqual(run("cancel timer", { timers: [] }).actions, []);
+  // Generic "cancel timer" with 1 active cancels it
+  assert.deepEqual(
+    run("cancel timer", { timers: [{ ch: 3, act: 0, rem: 120 }] }).actions,
+    [{ type: "timer_cancel", target: 3 }]
+  );
+  // Generic "cancel timer" with multiple active asks which
+  const multi = run("cancel timer", {
+    timers: [
+      { ch: 1, act: 0, rem: 120 },
+      { ch: 2, act: 0, rem: 600 },
+    ],
+  });
+  assert.deepEqual(multi.actions, []);
+  assert.match(multi.reply, /which one/i);
+});
+test("timer query: list and target remaining", () => {
+  assert.match(run("any timers running?").reply, /no timers|nothing is scheduled|no active timers/i);
+  const timers = [{ ch: 2, act: 0, rem: 595 }];
+  const r = run("how long left on the fan?", { timers });
+  assert.match(r.reply, /Fan turns off in 9 minutes and 55 seconds/i);
+  const r2 = run("timers", { timers });
+  assert.match(r2.reply, /Fan turns off in 9 minutes and 55 seconds/i);
+});
+test("timer unsure: missing action asks on or off", () => {
+  const r = run("set a timer for the fan in 10 minutes");
+  assert.deepEqual(r.actions, []);
+  assert.match(r.reply, /on or off/i);
+});
+
+// ---------------------------------------------------------------------------
+// 11. Confirmation safety (immediate all-on, expiry, stale clear, all 8 listed)
+// ---------------------------------------------------------------------------
+test("confirm: turn on everything -> yes", () => {
+  const r1 = run("turn on everything");
+  assert.equal(r1.needsConfirmation, true);
+  assert.deepEqual(r1.actions, []);
+  assert.equal(r1.memory.pendingConfirm.type, "all_on");
+
+  const r2 = run("yeah", { memory: r1.memory, now: new Date(BASE_NOW.getTime() + 5000) });
+  assert.equal(r2.needsConfirmation, false);
+  assert.deepEqual(r2.actions, [{ type: "all_switches", action: "turn_on" }]);
+  assert.equal(r2.memory.pendingConfirm, null);
+});
+test("confirm: listing all 8 relays ON requires confirmation", () => {
+  const r = run("turn on relays 1, 2, 3, 4, 5, 6, 7 and 8");
+  assert.equal(r.needsConfirmation, true);
+  assert.deepEqual(r.actions, []);
+});
+test("confirm: separate clauses totaling all 8 ON require confirmation", () => {
+  const r = run("r1 on, r2 on, r3 on, r4 on, r5 on, r6 on, r7 on, r8 on");
+  assert.equal(r.needsConfirmation, true);
+  assert.deepEqual(r.actions, []);
+});
+test("confirm: expired confirmation (>60s) does NOT execute", () => {
+  const r1 = run("all on");
+  const r2 = run("yes", { memory: r1.memory, now: new Date(BASE_NOW.getTime() + 61000) });
+  assert.deepEqual(r2.actions, []);
+  assert.equal(r2.memory.pendingConfirm, null);
+  assert.match(r2.reply, /timed out|expired/i);
+});
+test("confirm: unrelated command clears stale pendingConfirm", () => {
+  const r1 = run("turn on everything");
+  const r2 = run("turn on the light", { memory: r1.memory });
+  assert.deepEqual(r2.actions, [{ type: "switch", idx: 0, action: "turn_on" }]);
+  assert.equal(r2.memory.pendingConfirm, null);
+});
+test("confirm: sure also confirms all_on", () => {
+  const r1 = run("all on");
+  const r2 = run("sure", { memory: r1.memory, now: new Date(BASE_NOW.getTime() + 1000) });
+  assert.deepEqual(r2.actions, [{ type: "all_switches", action: "turn_on" }]);
+});
+test("confirm: cancel replies abort safely", () => {
+  for (const c of ["no", "nope", "cancel", "stop", "never mind", "don't"]) {
+    const r1 = run("turn on all 8 switches");
+    const r2 = run(c, { memory: r1.memory });
+    assert.deepEqual(r2.actions, [], `Expected cancel on "${c}"`);
+    assert.equal(r2.memory.pendingConfirm, null);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 12. Reply variety rotation
+// ---------------------------------------------------------------------------
+test("variety: no consecutive identical replies on repeated commands", () => {
+  let mem = NLU.createMemory();
+  const seen = [];
+  for (let i = 0; i < 3; i++) {
+    const r = run("hello", { memory: mem });
+    if (seen.length) assert.notEqual(r.reply, seen[seen.length - 1]);
+    seen.push(r.reply);
+    mem = r.memory;
+  }
+  const onSeen = [];
+  for (let i = 0; i < 3; i++) {
+    const r = run("turn on the light", { memory: mem });
+    if (onSeen.length) assert.notEqual(r.reply, onSeen[onSeen.length - 1]);
+    onSeen.push(r.reply);
+    mem = r.memory;
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Size report
+// ---------------------------------------------------------------------------
+const rawBytes = Buffer.byteLength(src, "utf8");
+const gzBytes = gz.length;
+const gz9Bytes = zlib.gzipSync(Buffer.from(src, "utf8"), { level: 9 }).length;
+assert.ok(rawBytes <= 23000, `File too large: ${rawBytes} bytes`);
+console.log(`PASS: ${passed} tests passed (0 failed). june_nlu.js = ${rawBytes} bytes raw, ${gzBytes} bytes gzip (default), ${gz9Bytes} bytes gzip (-9).`);
