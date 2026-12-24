@@ -1023,6 +1023,14 @@ test("chained commands: bare targets merge with a trailing action clause (R2)", 
   assert.ok(/on or off\?/i.test(r3.reply) && /Fan/.test(r3.reply) && /Light/.test(r3.reply), r3.reply);
 });
 
+test("encodeRoutine rejects a schedule with zero days (R3)", () => {
+  const base = { name: "wake", steps: [{ ch: 1, act: 1 }] };
+  assert.equal(NLU.encodeRoutine({ ...base, time: "06:30", days: 0 }), null, "zero day bits would never fire");
+  assert.equal(NLU.encodeRoutine({ ...base, time: "06:30", days: 127 }).includes("1111111"), true);
+  const chat = run("create a routine called wake: light on, weekdays at 6:30 am");
+  assert.equal(chat.actions[0].days, 31, "chat path keeps a non-empty day mask");
+});
+
 // Size report
 // ---------------------------------------------------------------------------
 const rawBytes = Buffer.byteLength(src, "utf8");

@@ -91,6 +91,7 @@ return null;
 let sched="-";
 if(typeof o.time==="string"&&/^\d{2}:\d{2}$/.test(o.time)){
 const dm=Number.isInteger(o.days)?(o.days|0)&127:127;
+if(!dm)return null;
 sched=o.time.replace(":","")+";"+DN_FULL.map((_,i)=>(dm&(1<<i))?"1":"0").join("");
 }
 const out=`${name}|${sched}|${toks.join(",")}`;
@@ -3101,6 +3102,11 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
           : { ch: Math.min(8, Math.max(1, s.ch | 0)), act: s.act ? 1 : 0 });
     if (steps.length > 16) { showToast("Keep it to 16 steps or fewer", "err"); return; }
     const schedOn = d.sched.on && /^\d{2}:\d{2}$/.test(d.sched.time);
+    if (schedOn && !(d.sched.days & 127)) {
+      // A schedule with no days selected would save but never fire (R3).
+      showToast("Pick at least one day for the schedule", "err");
+      return;
+    }
     const enc = NLU.encodeRoutine({
       name,
       steps,

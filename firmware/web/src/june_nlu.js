@@ -90,6 +90,7 @@ return null;
 let sched="-";
 if(typeof o.time==="string"&&/^\d{2}:\d{2}$/.test(o.time)){
 const dm=Number.isInteger(o.days)?(o.days|0)&127:127;
+if(!dm)return null;
 sched=o.time.replace(":","")+";"+DN_FULL.map((_,i)=>(dm&(1<<i))?"1":"0").join("");
 }
 const out=`${name}|${sched}|${toks.join(",")}`;
