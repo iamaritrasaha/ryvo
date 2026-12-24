@@ -149,7 +149,9 @@ install page displays. Spike/hardware test decides.
 | Baseline (main `42b86cf`) | 1,028,163 B (56.0%) | 53,452 B (16.3%) |
 | + owner login (`ryvo-login-spike`) | 1,029,411 B (56.1%) — **+1,248 B** | 53,900 B (16.4%) — +448 B |
 | + signed verification (`ryvo-signed-spike`) | 1,029,827 B (56.1%) — **+416 B** | 53,884 B (16.4%) — −16 B (noise) |
-| Signed OTA artifact (app + signature sector) | 1,036,288 B — **+6,064 B per download** | — |
+| + update features, unsigned (`ryvo-update-spike`) | 1,148,083 B (62.6%) — **+118,672 B** | 54,716 B (16.7%) — +1,816 B |
+| Full public shape: update + signed (`ryvo-signed-upd-spike`) | 1,146,795 B (62.5%) — **+118,632 B total** | 54,684 B (16.7%) — +1,232 B total |
+| Signed OTA artifact (app + signature sector) | +4,096 B sector + ~2 KB padding per download | — |
 
 - **Login spike: proven.** Config validates, compiles, 5-check contract test
   (`june/test_owner_login.mjs`), full suite green. Pure YAML — the module
@@ -168,6 +170,23 @@ install page displays. Spike/hardware test decides.
   ("image digest does not match"). Cost: +416 B flash in the app
   (verification code + embedded PEM key), ~0 RAM, +4,096 B sector +
   ~2 KB padding on each OTA artifact, bootloader +48 B (no key in it).
+- **Update-feature spike: measured.** The whole Update story
+  (`http_request` with `buffer_size_rx: 2048`, `ota: platform:
+  http_request`, `update: platform: http_request`, `ota: platform:
+  web_server` for manual upload, `esphome: project`) costs **~116 KB
+  flash / ~1.8 KB RAM** — the TLS client stack (`esp-tls`, mbedtls TLS
+  client, HTTP parser; confirmed in the link map) is nearly all of it.
+  The full public-build shape lands at 62.5% of the 4 MB app partition
+  — comfortable headroom, and every feature still fits. Two schema
+  facts found: web upload is enabled by `ota: platform: web_server`
+  (not `web_server: ota: true`), and `update:` **defaults to 6-hour
+  polling** — pinned to `update_interval: never` so the device talks
+  to the internet only on a button press.
+- **Spike-key regeneration** (nodes reference a key outside the repo by
+  path; keys are never committed):
+  `python -m espsecure generate-signing-key --version 2 --scheme rsa3072 key.pem`
+  then `python -m espsecure extract-public-key --version 2 --keyfile key.pem pub.bin`
+  in the path the spike nodes name.
 - **Still hardware-only:** boot behaviour of a verification build, the
   live `esp_ota_end` refusal on device, and the rollback test — none of
   these are claimed until the board is on USB with your approval.

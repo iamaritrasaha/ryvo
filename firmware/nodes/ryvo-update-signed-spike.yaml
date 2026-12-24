@@ -1,0 +1,77 @@
+# =====================================================================
+# SPIKE (ota-updates branch): SIGNED update-feature size cost - the full
+# public-build shape - compile-only, never flash without explicit approval.
+# =====================================================================
+# Same as ryvo-update-spike.yaml (see that file for the feature list),
+# plus signed_ota_verification: the complete "public build" whose size
+# answers "what does the whole update story cost on flash".
+# =====================================================================
+
+# Signed-update variant: the full public-build shape (update features +
+# signature verification). Same throwaway spike key as the signed spike.
+esp32:
+  framework:
+    advanced:
+      # SPIKE-ONLY claim, see ryvo-signed-spike.yaml: rsa3072 needs chip
+      # revision 3.0+; the real board revision decides the final scheme.
+      minimum_chip_revision: "3.0"
+      signed_ota_verification:
+        verification_key: C:\Users\Aritra Saha\AppData\Local\Temp\ryvo-spike-keys\pub.bin
+        signing_scheme: rsa3072
+substitutions:
+  node_name: ryvo-signed-upd-spike
+  friendly_name: Ryvo Update Signed Spike
+  relay_active_low: "true"
+  bme280_address: "0x76"
+  mcp23017_address: "0x20"
+  fan_temp_on_default: "28.0"
+  motion_hold_default: "60"
+  timezone: "Asia/Kolkata"
+  default_switch_names: "Light|Fan|Spare 3|Spare 4|Spare 5|Spare 6|Spare 7|Spare 8"
+  switch_count: "8"
+  routine_slots: "6"
+  routine_max_steps: "16"
+  routine_queue_depth: "8"
+
+# Required by the update platform (shown in the manifest/UI).
+esphome:
+  project:
+    name: "ryvo.room1"
+    version: "1.0.0-spike"
+
+http_request:
+  # GitHub release URLs redirect (302) - small default RX buffers cannot
+  # hold a Location header with a long signed redirect URL, so raise it.
+  buffer_size_rx: 2048
+  verify_ssl: true
+
+# The Settings "Update" button: manual check only, never background
+# polling (the device fetches from the internet only on a button press).
+update:
+  - platform: http_request
+    name: "Firmware Update"
+    source: "https://owner.github.io/ryvo/firmware/manifest.json"
+    # Manual check only: no background polling, so the device talks to
+    # the internet exclusively when the owner presses the button.
+    update_interval: never
+
+# Download side of the update: TLS through http_request; manual upload
+# from the phone through the web server. Appended to base.yaml's native
+# esphome OTA (packages concatenate list components). web_ui.yaml's
+# `ota: false` stays as the default; this spike turns upload on here.
+ota:
+  - platform: http_request
+  - platform: web_server
+
+packages:
+  board: !include ../boards/esp32-room1.yaml
+  common: !include ../common/base.yaml
+  relays: !include ../modules/relays.yaml
+  wall_switches: !include ../modules/wall_switches.yaml
+  sensors: !include ../modules/sensors.yaml
+  auto_mode: !include ../modules/auto_mode.yaml
+  timers: !include ../modules/timers.yaml
+  routines: !include ../modules/routines.yaml
+  room_config: !include ../modules/room_config.yaml
+  web_ui: !include ../modules/web_ui.yaml
+  owner_login: !include ../modules/owner_login.yaml
