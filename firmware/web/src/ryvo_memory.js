@@ -7,11 +7,17 @@
 
   // Credential-like content June must never store (passwords, keys, tokens...).
   // Plain household words like "my keys are in the drawer" stay allowed.
+  // B13: a bare "pass" is only refused when digits follow soon after
+  // ("my pass is 1234"), so "pass the salt" and "boarding pass" stay allowed.
   const SECRET_RX = new RegExp(
     [
-      "\\bp(?:ass|wd|w)[\\s\\W]*?(?:word|code|phrase)?",
-      "pass\\s*word",
+      "\\bpass\\s*words?\\b",
+      "\\bpass\\s*codes?\\b",
+      "\\bpass\\s*phrases?\\b",
       "\\bpasswd\\b",
+      "\\bpwd\\b",
+      "\\bpw\\b",
+      "\\bpass\\b[^.!?]{0,30}\\d{3,}",
       "\\bpasscode\\b",
       "\\bpassphrase\\b",
       "\\bcredential\\w*\\b",

@@ -115,6 +115,28 @@ test("secret filter: household wording stays allowed", () => {
   assert.equal(m.load().length, cases.length);
 });
 
+test("secret filter: bare 'pass' wording (B13)", () => {
+  const m = M.create({ storage: memStorage() });
+  const allowed = [
+    "remember to pass the salt",
+    "my boarding pass is on the table",
+    "the mountain pass is scenic",
+  ];
+  for (const c of allowed) {
+    const r = m.add(c);
+    assert.ok(r.ok, `must allow: ${c} -> ${JSON.stringify(r)}`);
+  }
+  const refused = [
+    "my pass is 1234",
+    "pass code for the safe is 9876",
+    "the pass was leaked: 4321",
+  ];
+  for (const c of refused) {
+    assert.equal(m.add(c).reason, "secret", `must refuse: ${c}`);
+  }
+  assert.equal(m.load().length, allowed.length);
+});
+
 test("secret filter: Hindi and Bengali credential words", () => {
   const m = M.create({ storage: memStorage() });
   // Hindi: "mera password hai hunter2"
