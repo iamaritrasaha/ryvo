@@ -21,32 +21,46 @@ file references.
 So: HTTPS protects the channel, MD5 catches corruption, **RSA-3072 signing is
 the tamper protection**. SHA-256 stays CI/human-side only.
 
-**Where signature checks run (without hardware secure boot).** ESPHome sets
+**Where signature checks run (without hardware secure boot) — corrected by
+the spike's built binaries, not just source reading.** ESPHome sets
 `CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT` + `CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT`
-plus the scheme flag (`CONFIG_SECURE_SIGNED_APPS_RSA_SCHEME`). In ESP-IDF
-(`bootloader_support/src/esp_image_format.c:31-47`):
-the **bootloader** verifies app signatures at boot when built with these flags;
-the **running app** verifies incoming OTA images at `esp_ota_end` against
-"the keys used to sign this app" (`secure_boot.c:151-171`). The public
-verification key is embedded into **both binaries at build** via
-`signature_verification_key.bin` (`bootloader_support/CMakeLists.txt`).
-Two hard consequences:
-1. A verification build must itself be **signed** — an unsigned app with
-   check-on-update enabled calls `abort()` at boot
-   (`secure_boot.c:153-164`). First flash and every OTA image must be signed.
+plus `CONFIG_SECURE_SIGNED_APPS_RSA_SCHEME` (all three confirmed in the
+built `sdkconfig.h`). The gates in `bootloader_support/src/esp_image_format.c:31-44`
+are: the **bootloader** checks signatures only under
+`CONFIG_SECURE_SIGNED_ON_BOOT` — which ESPHome does *not* set here — while
+the **app** checks under `CONFIG_SECURE_SIGNED_ON_UPDATE`, which is set.
+Binary inspection of the spike build confirms it: the PEM public key
+(`BEGIN PUBLIC KEY`) is embedded in **`firmware.bin` only**;
+`bootloader.bin` carries no key (+48 B vs the unsigned build = noise).
+So the trust chain is: **the running app verifies every incoming OTA image
+at `esp_ota_end` against the key embedded in itself**
+(`esp_secure_boot_verify_sbv2_signature_block` is linked into the app).
+Consequences:
+1. **No boot-time signature check in this mode.** The stock bootloader
+   never verifies — which also means the Room 1 board can adopt the whole
+   scheme with a plain OTA (no serial bootloader reflash needed for the
+   update-time check; boot-time enforcement never exists without full
+   hardware secure boot anyway).
 2. Without eFuses this protects against **remote/network** attackers, not
-   physical ones (IDF Kconfig help text) — an attacker with USB can always
-   reflash; that is the accepted threat model.
+   physical ones — an attacker with USB can always reflash; that is the
+   accepted threat model. It also assumes the *currently running* app is
+   trusted: anyone who can already write the app partition could embed
+   their own key. The check's value: a tampered GitHub artifact can never
+   be installed by a legitimate running app.
+3. **Chip revision decides the scheme.** On the original ESP32,
+   `rsa3072` requires chip revision 3.0+ (enforced by esphome's validator,
+   `esp32/__init__.py:1180-1192`); older revisions must use `ecdsa_v1`
+   (ECDSA-256, V1 — original-ESP32 only). The Room 1 board's actual
+   revision gets read over USB (`espefuse summary` / `esptool chip_id`),
+   under the same approval as all hardware steps, before any scheme is
+   committed.
 
-**Can the current Room 1 board adopt signing over OTA?** Partially, and only
-app-side: its bootloader was built before any of this, contains no key and
-never checks signatures; an OTA only replaces the app partition. OTA-flashing
-a signed verification build onto it works — the new app then refuses
-*unsigned future updates* (app-side check). Boot-time refusal of unsigned
-apps requires the key in the bootloader, i.e. a **serial bootloader reflash**
-— that happens once, at the public build's first flash. Room 1 can stay
-unsigned (private, native-OTA scheme) unless you later accept one serial
-reflash.
+**Can the current Room 1 board adopt signing over OTA?** Yes, and simpler
+than the earlier draft said: since the bootloader plays no role in this
+mode (spike-verified above), **a plain OTA to the signed verification build
+is the whole adoption** — from then on the app refuses unsigned future
+updates. Boot-time refusal of unsigned apps would need full hardware
+secure boot (eFuses) — not planned, not needed for the LAN threat model.
 
 **Safe mode — verified from our own generated `main.cpp`.** Components set
 up in priority order: logger(1), captive portal(2), Wi-Fi(3), mDNS(4),
@@ -124,9 +138,39 @@ install page displays. Spike/hardware test decides.
 2. **Signed update** — verification-key build, external signing with a
    throwaway spike key (kept outside the repo), local signature verification,
    sdkconfig flag proof. Hardware proof: signed image boots; unsigned/tampered
-   image refused; deliberate bad-build rollback test.
+   image refused by the update check; deliberate bad-build rollback test.
 3. **Size cost** — measured flash/RAM of the full feature set vs today's
    1,028,163 B / 53,452 B, signed and unsigned.
+
+### Spike results so far (compile/tool-level; no hardware touched)
+
+| Build (full Room 1 config) | Flash | RAM |
+| --- | --- | --- |
+| Baseline (main `42b86cf`) | 1,028,163 B (56.0%) | 53,452 B (16.3%) |
+| + owner login (`ryvo-login-spike`) | 1,029,411 B (56.1%) — **+1,248 B** | 53,900 B (16.4%) — +448 B |
+| + signed verification (`ryvo-signed-spike`) | 1,029,827 B (56.1%) — **+416 B** | 53,884 B (16.4%) — −16 B (noise) |
+| Signed OTA artifact (app + signature sector) | 1,036,288 B — **+6,064 B per download** | — |
+
+- **Login spike: proven.** Config validates, compiles, 5-check contract test
+  (`june/test_owner_login.mjs`), full suite green. Pure YAML — the module
+  only needs `web_server_base` to declare an id (one additive change in
+  `web_ui.yaml`). Committed.
+- **Signed spike: proven at compile/tool level.** `verification_key`-only
+  build (public key in the repo's future, private key never in the build)
+  validates with `minimum_chip_revision: "3.0"` (compile-only claim —
+  see the chip-revision constraint above). `sdkconfig.h` carries the three
+  flags; the build prints "build-time signing disabled… sign the firmware
+  externally". External signing (the exact CI pattern):
+  `espsecure sign-data --version 2 --keyfile key.pem` pads the image to a
+  sector boundary and appends a 4,096-B signature sector.
+  `espsecure verify-signature` then: **signed image ✓ passes; unsigned
+  image ✗ rejected; one flipped byte in the app data ✗ rejected**
+  ("image digest does not match"). Cost: +416 B flash in the app
+  (verification code + embedded PEM key), ~0 RAM, +4,096 B sector +
+  ~2 KB padding on each OTA artifact, bootloader +48 B (no key in it).
+- **Still hardware-only:** boot behaviour of a verification build, the
+  live `esp_ota_end` refusal on device, and the rollback test — none of
+  these are claimed until the board is on USB with your approval.
 
 ## Security risks (updated)
 

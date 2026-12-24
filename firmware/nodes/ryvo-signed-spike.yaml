@@ -1,0 +1,63 @@
+# =====================================================================
+# SPIKE (ota-updates branch): signed-OTA verification - compile-only,
+# never flash without explicit approval.
+# =====================================================================
+# Same full Room 1 configuration as the login spike, plus ESPHome's
+# signed_ota_verification in the CI pattern: the build embeds only the
+# PUBLIC verification key (verification_key), the app is signed later
+# outside the build (espsecure sign_data) - exactly how a release would
+# work with the private key held in a protected CI secret.
+#
+# Sets (verified in the 2026.6.5 source, esp32/__init__.py):
+#   CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT=y      (verify, no eFuses)
+#   CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT=y (check each OTA)
+#   CONFIG_SECURE_SIGNED_APPS_RSA_SCHEME=y           (RSA-3072, V2)
+#
+# The key path below is a THROWAWAY spike key outside the repo
+# (%TEMP%\ryvo-spike-keys\pub.bin). Real keys are never committed: the
+# public key will live in the repo, the private key only in a protected
+# CI secret or offline. If the file is missing, regenerate per
+# docs/setup-update-plan.md (spike section) or expect a config error.
+# =====================================================================
+
+substitutions:
+  node_name: ryvo-signed-spike
+  friendly_name: Ryvo Signed OTA Spike
+  relay_active_low: "true"
+  bme280_address: "0x76"
+  mcp23017_address: "0x20"
+  fan_temp_on_default: "28.0"
+  motion_hold_default: "60"
+  timezone: "Asia/Kolkata"
+  default_switch_names: "Light|Fan|Spare 3|Spare 4|Spare 5|Spare 6|Spare 7|Spare 8"
+  switch_count: "8"
+  routine_slots: "6"
+  routine_max_steps: "16"
+  routine_queue_depth: "8"
+
+esp32:
+  framework:
+    # Merges with the board profile's framework.type: esp-idf.
+    advanced:
+      # SPIKE-ONLY claim: rsa3072 (Secure Boot V2 RSA) needs chip
+      # revision 3.0+ on the original ESP32 (checked in esphome's
+      # esp32/__init__.py). Compile proof only - whether the REAL board
+      # can use rsa3072 depends on its actual chip revision (read via
+      # esptool, needs USB); older revisions must use ecdsa_v1 instead.
+      minimum_chip_revision: "3.0"
+      signed_ota_verification:
+        verification_key: C:\Users\Aritra Saha\AppData\Local\Temp\ryvo-spike-keys\pub.bin
+        signing_scheme: rsa3072
+
+packages:
+  board: !include ../boards/esp32-room1.yaml
+  common: !include ../common/base.yaml
+  relays: !include ../modules/relays.yaml
+  wall_switches: !include ../modules/wall_switches.yaml
+  sensors: !include ../modules/sensors.yaml
+  auto_mode: !include ../modules/auto_mode.yaml
+  timers: !include ../modules/timers.yaml
+  routines: !include ../modules/routines.yaml
+  room_config: !include ../modules/room_config.yaml
+  web_ui: !include ../modules/web_ui.yaml
+  owner_login: !include ../modules/owner_login.yaml
