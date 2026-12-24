@@ -712,7 +712,7 @@
     rtNameInput.maxLength = 24;
     const rtStepList = el("div", "");
     rtStepList.id = "rtStepList";
-    const rtAddStepBtn = el("button", "s-btn-secondary", "Add step");
+    const rtAddStepBtn = el("button", "s-btn s-btn-secondary", "Add step");
     rtAddStepBtn.id = "rtAddStepBtn";
     rtAddStepBtn.type = "button";
     const rtSchedRow = el("div", "s-rt-schedrow");
@@ -769,7 +769,7 @@
     memInput.className = "s-field";
     memInput.placeholder = "Ask June to remember something";
     memInput.setAttribute("autocomplete", "off");
-    const memAddBtn = el("button", "s-btn-primary", "Remember");
+    const memAddBtn = el("button", "s-btn s-btn-primary", "Remember");
     memAddBtn.id = "memAddBtn";
     memAddBtn.type = "button";
     memAddRow.append(memInput, memAddBtn);
@@ -1097,10 +1097,10 @@
       meta.appendChild(el("span", "s-rt-sched", routineScheduleText(r)));
       meta.appendChild(el("span", "s-rt-steps", NLU.describeSteps(r.steps, state.names)));
       const acts = el("div", "s-rt-actions");
-      const runBtn = el("button", "s-btn-secondary", "Run");
+      const runBtn = el("button", "s-btn s-btn-secondary", "Run");
       runBtn.type = "button";
       runBtn.addEventListener("click", async () => { await runRoutineCmd(i); });
-      const editBtn = el("button", "s-btn-secondary", "Edit");
+      const editBtn = el("button", "s-btn s-btn-secondary", "Edit");
       editBtn.type = "button";
       editBtn.addEventListener("click", () => { openRtEditor(i); });
       const delBtn = el("button", "s-btn-danger", "Delete");
@@ -1304,7 +1304,7 @@
       const row = el("div", "s-rt-row");
       const txt = el("span", "s-mem-text", m.text);
       const acts = el("div", "s-rt-actions");
-      const editBtn = el("button", "s-btn-secondary", "Edit");
+      const editBtn = el("button", "s-btn s-btn-secondary", "Edit");
       editBtn.type = "button";
       editBtn.addEventListener("click", () => {
         const inp = document.createElement("input");
@@ -1312,9 +1312,9 @@
         inp.className = "s-field";
         inp.value = m.text;
         inp.maxLength = 300;
-        const save = el("button", "s-btn-secondary", "Save");
+        const save = el("button", "s-btn s-btn-secondary", "Save");
         save.type = "button";
-        const cancel = el("button", "s-btn-secondary", "Cancel");
+        const cancel = el("button", "s-btn s-btn-secondary", "Cancel");
         cancel.type = "button";
         const editRow = el("div", "s-step-row");
         editRow.append(inp, save, cancel);

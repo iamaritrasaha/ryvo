@@ -1297,6 +1297,52 @@ html, body {
   color: var(--ink);
 }
 
+/* Standalone base for the s-btn-primary/-secondary colours when they
+   sit OUTSIDE .s-btn-row (e.g. "Remember" beside the memory input).
+   Height matches .s-field so a button and an input line up in a row. */
+.s-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  height: 38px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 10px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+/* Pressed / keyboard-focus / disabled states for every settings-area
+   button that wears an s-btn-* colour (row buttons, standalone .s-btn,
+   .s-btn-danger) plus the chat confirm buttons, which get disabled
+   programmatically while a confirmation is pending. */
+.s-btn:active,
+.s-btn-row button:active,
+.s-btn-danger:active,
+.msg-confirm-row button:active {
+  transform: scale(0.97);
+}
+
+.s-btn:focus-visible,
+.s-btn-row button:focus-visible,
+.s-btn-danger:focus-visible,
+.msg-confirm-row button:focus-visible {
+  outline: 2px solid var(--accent-soft);
+  outline-offset: 1px;
+}
+
+.s-btn:disabled,
+.s-btn-row button:disabled,
+.s-btn-danger:disabled,
+.msg-confirm-row button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  transform: none;
+}
+
 .s-range-row {
   display: grid;
   grid-template-columns: 1fr 1fr;
