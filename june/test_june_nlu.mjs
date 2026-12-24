@@ -1010,6 +1010,19 @@ test("unicode names: ascii names still match with punctuation around them", () =
   assert.deepEqual(r.actions, [{ type: "switch", idx: 2, action: "turn_on" }], r.reply);
 });
 
+test("chained commands: bare targets merge with a trailing action clause (R2)", () => {
+  const r = run("light and fan on");
+  assert.deepEqual(r.actions.map((a) => [a.idx, a.action]), [[0, "turn_on"], [1, "turn_on"]], r.reply);
+
+  const r2 = run("light");
+  assert.equal(r2.actions.length, 0, "a lone bare target still asks, never switches");
+  assert.ok(/on or off\?/i.test(r2.reply), r2.reply);
+
+  const r3 = run("fan and light");
+  assert.equal(r3.actions.length, 0, "bare targets with no action still ask");
+  assert.ok(/on or off\?/i.test(r3.reply) && /Fan/.test(r3.reply) && /Light/.test(r3.reply), r3.reply);
+});
+
 // Size report
 // ---------------------------------------------------------------------------
 const rawBytes = Buffer.byteLength(src, "utf8");

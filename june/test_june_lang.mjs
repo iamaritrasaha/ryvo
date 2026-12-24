@@ -397,6 +397,26 @@ test("na-as-or: on/off disjunction questions answer, never negate (B4)", () => {
   assert.equal(p.out.actions.length, 0);
 });
 
+test("hindi/bengali 'and' splits chained commands (R2)", () => {
+  let p = pipeline("लाइट ऑन और पंखा ऑफ");
+  assert.deepEqual(p.out.actions.map((a) => [a.idx, a.action]), [[0, "turn_on"], [1, "turn_off"]], JSON.stringify(p.out.actions));
+
+  p = pipeline("লাইট আর পাখা চালু করো");
+  assert.deepEqual(p.out.actions.map((a) => [a.idx, a.action]), [[0, "turn_on"], [1, "turn_on"]], JSON.stringify(p.out.actions));
+
+  p = pipeline("light ar fan chalu koro");
+  assert.deepEqual(p.out.actions.map((a) => [a.idx, a.action]), [[0, "turn_on"], [1, "turn_on"]], JSON.stringify(p.out.actions));
+});
+
+test("चलाओ is recognised as 'on' (R2)", () => {
+  const p = pipeline("पंखा चलाओ");
+  assert.deepEqual(p.out.actions, [{ type: "switch", idx: 1, action: "turn_on" }], JSON.stringify(p.out.actions));
+  assert.ok(isHi(p.reply.text), p.reply.text);
+  // "routine chalao" must still mean "run routine", not "on".
+  const p2 = pipeline("रूटीन चलाओ");
+  assert.equal(p2.out ? p2.out.actions.length : 0, 0, JSON.stringify(p2.out && p2.out.actions));
+});
+
 // Size report
 const rawBytes = Buffer.byteLength(langSrc, "utf8");
 assert.ok(rawBytes <= 42000, `File too large: ${rawBytes} bytes`);
