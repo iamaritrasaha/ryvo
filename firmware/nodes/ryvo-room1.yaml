@@ -15,4 +15,6 @@ substitutions:
   friendly_name: Ryvo Room 1
 
 packages:
+  # Board profile (ESP32 platform/pins) + shared base (Wi-Fi, OTA, recovery).
+  board: !include ../boards/esp32-room1.yaml
   common: !include ../common/base.yaml

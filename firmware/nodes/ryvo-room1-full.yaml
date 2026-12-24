@@ -1,10 +1,11 @@
 # =====================================================================
 # Ryvo Room 1 - ESP32 DevKit (WROOM-32) - Full Node Configuration
 # =====================================================================
-# Includes common/base.yaml (board, Wi-Fi, OTA, fallback AP, captive
-# portal, safe mode, encrypted native API) and modules/all.yaml (local
-# web_server with auth, BME280, motion, MQ-2 indicator, 8 relays,
-# MCP23017 wall switches, and auto mode).
+# Includes the ESP32 board profile (boards/esp32-room1.yaml: platform,
+# framework, pins, I2C bus, MQ-2 ADC), common/base.yaml (Wi-Fi, OTA,
+# fallback AP, captive portal, safe mode, encrypted native API) and
+# modules/all.yaml (local web_server with auth, BME280, motion, MQ-2
+# indicator, 8 relays, MCP23017 wall switches, and auto mode).
 #
 # Validate:
 #   $env:PLATFORMIO_CORE_DIR="D:\pio"
@@ -30,15 +31,11 @@ substitutions:
   bme280_address: "0x76"
   mcp23017_address: "0x20"
 
-  # Voltage divider multiplier for MQ-2 AO -> GPIO34.
-  # 1.0 = reports raw voltage at GPIO34 after divider.
-  # 1.5 for 10k/20k (5V -> 3.33V), 2.0 for 10k/10k (5V -> 2.5V).
-  mq2_divider_ratio: "1.5"
-
   # Auto mode defaults (Auto Mode itself always starts OFF at boot).
   fan_temp_on_default: "28.0"
   motion_hold_default: "60"
 
 packages:
+  board: !include ../boards/esp32-room1.yaml
   common: !include ../common/base.yaml
   all: !include ../modules/all.yaml

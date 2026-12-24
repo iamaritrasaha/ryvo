@@ -1,0 +1,83 @@
+# =====================================================================
+# Ryvo board profile - ESP32 DevKit (WROOM-32), Room 1
+# =====================================================================
+# Everything the MCU itself contributes, kept OUT of the shared logic in
+# common/ and modules/ so a different board (e.g. an ESP8266 node) can be
+# added later by writing one new file here and including it from a node.
+#
+# This file owns:
+#   - the esp32: platform block (board + framework)
+#   - every physical MCU pin (relays, I2C, motion) as substitutions
+#   - the I2C bus definition (pins are board, devices are modules)
+#   - the ADC sensor for MQ-2 (the adc platform is board-specific:
+#     attenuation/full-scale differ per MCU, unlike template sensors)
+#   - the voltage divider ratio (depends on the ADC's input range)
+#
+# A node includes this via packages: board: !include ../boards/esp32-room1.yaml
+# and must still provide the room substitutions (node_name, friendly_name,
+# relay_active_low, i2c addresses, auto-mode defaults) - see
+# nodes/ryvo-room1-full.yaml.
+# =====================================================================
+
+substitutions:
+  # Kept identical to the historic esphome.comment string in base.yaml.
+  board_comment: ESP32 DevKit WROOM-32
+
+  # Relay output pins (Relay 1-8). All safe general-purpose outputs on a
+  # WROOM-32; none are the strapping/input-only pins.
+  relay_1_pin: GPIO16
+  relay_2_pin: GPIO17
+  relay_3_pin: GPIO18
+  relay_4_pin: GPIO19
+  relay_5_pin: GPIO23
+  relay_6_pin: GPIO25
+  relay_7_pin: GPIO26
+  relay_8_pin: GPIO33
+
+  # I2C bus for BME280 + MCP23017 (wired to the same two rails).
+  i2c_sda_pin: GPIO21
+  i2c_scl_pin: GPIO22
+
+  # HC-SR501 PIR motion input.
+  motion_pin: GPIO27
+
+  # Voltage divider multiplier for MQ-2 AO -> GPIO34 (ADC1_CH6,
+  # input-only, Wi-Fi safe). 1.0 = raw pin voltage; 1.5 for the
+  # 10k/20k divider (5V module -> 3.33V at the pin); 2.0 for 10k/10k.
+  mq2_divider_ratio: "1.5"
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+
+# ---------------------------------------------------------------------
+# I2C bus (shared by BME280 and MCP23017). Pins are board property;
+# the devices on the bus are configured in modules/.
+# ---------------------------------------------------------------------
+i2c:
+  id: bus_a
+  sda: ${i2c_sda_pin}
+  scl: ${i2c_scl_pin}
+  frequency: 100kHz
+  scan: true
+
+# ---------------------------------------------------------------------
+# MQ-2 analog gas indicator through a resistor divider (indicator only,
+# NOT a safety alarm, controls NOTHING). Defined here because the adc
+# platform is board-specific: attenuation/full-scale differ per MCU.
+# The entity name is API surface - do not rename.
+# ---------------------------------------------------------------------
+sensor:
+  - platform: adc
+    id: mq2_voltage
+    name: "MQ-2 Voltage"
+    icon: "mdi:molecule"
+    pin: GPIO34
+    attenuation: 12db
+    samples: 5
+    update_interval: 5s
+    unit_of_measurement: "V"
+    accuracy_decimals: 2
+    filters:
+      - multiply: ${mq2_divider_ratio}

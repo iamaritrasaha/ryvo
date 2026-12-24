@@ -11,9 +11,9 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const read = (p) => fs.readFileSync(path.resolve(__dirname, "..", p), "utf8");
 
-const nodeYaml = read("firmware/nodes/ryvo-room1-full.yaml");
 const moduleYaml = read("firmware/modules/all.yaml");
 const baseYaml = read("firmware/common/base.yaml");
+const boardYaml = read("firmware/boards/esp32-room1.yaml");
 
 let passed = 0;
 function test(name, fn) {
@@ -21,22 +21,49 @@ function test(name, fn) {
   passed++;
 }
 
+// --- Board vs shared separation (ESP8266-ready) ------------------------
+test("board file owns the ESP32 platform, framework and every MCU pin", () => {
+  assert.match(boardYaml, /esp32:\s*\n\s*board: esp32dev\s*\n\s*framework:\s*\n\s*type: esp-idf/, "platform block in board file");
+  const PINS = ["GPIO16", "GPIO17", "GPIO18", "GPIO19", "GPIO23", "GPIO25", "GPIO26", "GPIO33", "GPIO27", "GPIO21", "GPIO22", "GPIO34"];
+  for (const pin of PINS) {
+    assert.ok(boardYaml.includes(pin), `board file must define ${pin}`);
+  }
+  // The MQ-2 ADC sensor (board-specific platform) lives in the board file.
+  assert.match(boardYaml, /platform: adc[\s\S]*?id: mq2_voltage[\s\S]*?name: "MQ-2 Voltage"/);
+  assert.match(boardYaml, /attenuation: 12db/);
+  assert.match(boardYaml, /multiply: \$\{mq2_divider_ratio\}/);
+});
+
+test("shared base and modules are board-agnostic (no MCU pins, no esp32 block)", () => {
+  assert.ok(!baseYaml.includes("esp32:"), "base.yaml must not carry the esp32: block");
+  assert.match(baseYaml, /comment: "Ryvo node \(\$\{board_comment\}\)"/, "comment comes from the board file");
+  assert.equal((moduleYaml.match(/GPIO\d+/g) || []).length, 0, "modules must reference pins only via substitutions");
+  assert.ok(!moduleYaml.includes("platform: adc"), "adc platform is board-specific");
+  assert.ok(!moduleYaml.includes("attenuation:"), "attenuation is board-specific");
+});
+
+test("both nodes include the board profile", () => {
+  for (const f of ["firmware/nodes/ryvo-room1-full.yaml", "firmware/nodes/ryvo-room1.yaml"]) {
+    const y = read(f);
+    assert.match(y, /board: !include \.\.\/boards\/esp32-room1\.yaml/, `${f} must include the board file`);
+  }
+});
+
 // --- MQ-2 divider ------------------------------------------------------
 // Room 1 uses a 10k/20k divider (5V module output -> 3.33V at GPIO34),
 // so the displayed voltage must be scaled back up by 30/20 = 1.5.
 test("mq2_divider_ratio is 1.5 for the 10k/20k divider", () => {
-  const m = /mq2_divider_ratio:\s*"([0-9.]+)"/.exec(nodeYaml);
-  assert.ok(m, "mq2_divider_ratio substitution missing from ryvo-room1-full.yaml");
+  const m = /mq2_divider_ratio:\s*"([0-9.]+)"/.exec(boardYaml);
+  assert.ok(m, "mq2_divider_ratio substitution missing from the board file");
   assert.equal(m[1], "1.5", "10k/20k divider requires 1.5 (raw pin voltage * 1.5 = module AO voltage)");
 });
 
 // --- Relay pins and boot safety ---------------------------------------
-const PINS = ["GPIO16", "GPIO17", "GPIO18", "GPIO19", "GPIO23", "GPIO25", "GPIO26", "GPIO33"];
-test("relay pins match the documented Room 1 wiring", () => {
-  const ids = ["relay_1", "relay_2", "relay_3", "relay_4", "relay_5", "relay_6", "relay_7", "relay_8"];
-  for (let i = 0; i < 8; i++) {
-    const re = new RegExp(`id: ${ids[i]}[\\s\\S]*?number: ${PINS[i]}[\\s\\S]*?restore_mode: ALWAYS_OFF`);
-    assert.ok(re.test(moduleYaml), `${ids[i]} must be on ${PINS[i]} and ALWAYS_OFF`);
+test("relay switches use the board pin substitutions and start ALWAYS_OFF", () => {
+  const PINS = ["relay_1", "relay_2", "relay_3", "relay_4", "relay_5", "relay_6", "relay_7", "relay_8"];
+  for (const id of PINS) {
+    const re = new RegExp(`id: ${id}[\\s\\S]*?number: \\$\\{${id}_pin\\}[\\s\\S]*?restore_mode: ALWAYS_OFF`);
+    assert.ok(re.test(moduleYaml), `${id} must use \${${id}_pin} and ALWAYS_OFF`);
   }
 });
 

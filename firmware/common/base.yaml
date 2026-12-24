@@ -1,25 +1,23 @@
 # =====================================================================
-# Ryvo firmware - common base for every node
+# Ryvo firmware - shared base for every node (board-agnostic)
 # =====================================================================
-# Included by each node in ../nodes. Everything here is shared by all
-# rooms/modules: board, network, OTA, API, captive portal, safe mode.
+# Included by each node in ../nodes. Everything here runs on ANY board
+# ESPHome supports: network, OTA, API, recovery. The MCU itself (pins,
+# platform block, ADC) lives in the board file under ../boards/ that
+# the node includes alongside this one.
 #
 # DO NOT REMOVE the OTA password, the fallback hotspot, captive_portal
 # or safe_mode. They are the only way back into a node that has been
 # wall-mounted and lost its network.
 #
 # Node files must provide: ${node_name} and ${friendly_name}
+# Board files must provide: ${board_comment}
 # =====================================================================
 
 esphome:
   name: ${node_name}
   friendly_name: ${friendly_name}
-  comment: "Ryvo node (ESP32 DevKit WROOM-32)"
-
-esp32:
-  board: esp32dev
-  framework:
-    type: esp-idf
+  comment: "Ryvo node (${board_comment})"
 
 # ---------------------------------------------------------------------
 # Logs (USB only, first flash / recovery). Cheap to keep.
