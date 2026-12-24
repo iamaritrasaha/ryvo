@@ -451,6 +451,64 @@ text:
       - script.execute: sync_nvs_soon
 
   # ---------------------------------------------------------------------
+  # B6: atomic timer command. One POST of "t|a|s" applies atomically, so
+  # two phones (or the UI and June) can never interleave the legacy
+  # 3-number register + Apply flow. t: 1-8 (relay), 9 (all 8).
+  # a: 0 (off) / 1 (on). s: 1-86400 (set), 0 (cancel t). Malformed values
+  # are ignored. The legacy Timer Target/Action/Seconds numbers and the
+  # Timer Apply button remain for compatibility.
+  # ---------------------------------------------------------------------
+  - platform: template
+    id: timer_command_cfg
+    name: "Timer Command"
+    mode: text
+    min_length: 5
+    max_length: 16
+    initial_value: ""
+    optimistic: true
+    restore_value: false
+    set_action:
+      - lambda: |-
+          const std::string v = x;
+          size_t p1 = v.find('|');
+          if (p1 == std::string::npos) return;
+          size_t p2 = v.find('|', p1 + 1);
+          if (p2 == std::string::npos) return;
+          auto digits = [](const std::string &sub) -> bool {
+            if (sub.empty() || sub.size() > 7) return false;
+            for (char c : sub) if (c < '0' || c > '9') return false;
+            return true;
+          };
+          const std::string ts = v.substr(0, p1);
+          const std::string as_ = v.substr(p1 + 1, p2 - p1 - 1);
+          const std::string ss = v.substr(p2 + 1);
+          if (!digits(ts) || !digits(as_) || !digits(ss)) return;
+          int t = atoi(ts.c_str()), a = atoi(as_.c_str()), sec = atoi(ss.c_str());
+          if (t < 1 || t > 9 || a < 0 || a > 1 || sec < 0 || sec > 86400) return;
+          if (t == 9) {
+            for (int i = 0; i < 8; i++) {
+              if (sec == 0) {
+                id(timer_rem_arr)[i] = 0;
+                id(timer_act_arr)[i] = -1;
+              } else {
+                id(timer_rem_arr)[i] = sec;
+                id(timer_act_arr)[i] = a;
+              }
+            }
+          } else {
+            int idx = t - 1;
+            if (sec == 0) {
+              id(timer_rem_arr)[idx] = 0;
+              id(timer_act_arr)[idx] = -1;
+            } else {
+              id(timer_rem_arr)[idx] = sec;
+              id(timer_act_arr)[idx] = a;
+            }
+          }
+          id(timer_pub_counter) = 0;
+          id(publish_timers).execute();
+
+  # ---------------------------------------------------------------------
   # Routine definitions (6 slots, max 255 bytes each, NVS-persisted).
   # Wire format: "name|sched|steps"
   #   sched: "-" (manual) or "HHMM;DDDDDDD" (7 day bits, Mon..Sun)

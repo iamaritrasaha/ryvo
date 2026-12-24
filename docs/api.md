@@ -101,12 +101,15 @@ Timers run directly on the ESP32 (`interval: 1s`, non-restoring `globals:`) so t
 
 | Domain & Entity Name | Values | Purpose |
 | --- | --- | --- |
-| `number` `Timer Target` | `1–8` (relay 1–8), `9` (all 8) | Target channel for `Timer Apply` |
-| `number` `Timer Action` | `0` (`OFF`), `1` (`ON`) | Action to run when timer expires |
-| `number` `Timer Seconds` | `0–86400` (`0` cancels) | Countdown duration in seconds |
-| `button` `Timer Apply` | `POST .../press` | Atomically applies `(target, action, seconds)` and publishes `Active Timers` |
+| `text` `Timer Command` | `t\|a\|s` (`t` 1-8 or 9 = all, `a` 0/1, `s` 0-86400; `s` 0 cancels) | **Atomic apply** (B6): one POST sets or cancels a timer slot, so two writers can never interleave. Malformed values are ignored. The legacy entities below remain for compatibility |
+| `number` `Timer Target` | `1–8` (relay 1–8), `9` (all 8) | Target channel for `Timer Apply` (legacy register flow) |
+| `number` `Timer Action` | `0` (`OFF`), `1` (`ON`) | Action to run when timer expires (legacy register flow) |
+| `number` `Timer Seconds` | `0–86400` (`0` cancels) | Countdown duration in seconds (legacy register flow) |
+| `button` `Timer Apply` | `POST .../press` | Applies `(target, action, seconds)` from the legacy numbers and publishes `Active Timers` |
 | `button` `Timer Cancel All` | `POST .../press` | Clears all 8 timer slots immediately |
 | `text_sensor` `Active Timers` | JSON array | Compact `[{"ch":2,"act":0,"rem":595}]`, pushed on change and every `5 s` while active |
+
+Example: `curl -u "$RYVO_USER:$RYVO_PASS" -X POST -H "Content-Length: 0" "http://192.168.0.225/text/Timer%20Command/set?value=2%7C0%7C600"` sets `fan off in 10 minutes`; `9|0|0` cancels all timers.
 
 ### Routines (ESP32, Authenticated)
 

@@ -3354,11 +3354,9 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
       state.timersBusy = true;
       renderTimers(true);
       try {
-        await setNumberRaw("Timer Target", target);
-        await setNumberRaw("Timer Action", action);
-        await setNumberRaw("Timer Seconds", seconds);
-        await sleep(45);
-        await apiFetch("/button/Timer%20Apply/press", { method: "POST", body: "" });
+        // B6: one atomic POST. The legacy 3-number register + Timer Apply
+        // flow could interleave between two phones and arm the wrong slot.
+        await setTextRaw("Timer Command", `${target}|${action}|${seconds}`);
         clearError();
         return { ok: true };
       } catch (err) {
@@ -3377,10 +3375,8 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
       state.timersBusy = true;
       renderTimers(true);
       try {
-        await setNumberRaw("Timer Target", target);
-        await setNumberRaw("Timer Seconds", 0);
-        await sleep(45);
-        await apiFetch("/button/Timer%20Apply/press", { method: "POST", body: "" });
+        // B6: seconds 0 cancels the target (9 = all), applied atomically.
+        await setTextRaw("Timer Command", `${target}|0|0`);
         clearError();
         return { ok: true };
       } catch (err) {

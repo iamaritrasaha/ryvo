@@ -87,4 +87,13 @@ test("bme280 staleness guards exist (B7)", () => {
   assert.match(moduleYaml, /id: bme280_connected[\s\S]*?\(uint32_t\) \(millis\(\) - id\(temp_fresh_ms\)\) < 90000/);
 });
 
+test("atomic Timer Command entity exists and legacy entities stay (B6)", () => {
+  assert.match(moduleYaml, /id: timer_command_cfg[\s\S]*?name: "Timer Command"[\s\S]*?restore_value: false/);
+  assert.match(moduleYaml, /set_action:[\s\S]*?if \(t < 1 \|\| t > 9 \|\| a < 0 \|\| a > 1 \|\| sec < 0 \|\| sec > 86400\) return;/, "range validation");
+  // The legacy register entities and Apply button must remain untouched.
+  for (const legacy of ["Timer Target", "Timer Action", "Timer Seconds", "Timer Apply", "Timer Cancel All"]) {
+    assert.ok(moduleYaml.includes(`name: "${legacy}"`), `${legacy} must stay`);
+  }
+});
+
 console.log(`PASS: ${passed} firmware config tests passed (0 failed).`);
