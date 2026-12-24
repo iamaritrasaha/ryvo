@@ -1,3 +1,4 @@
+// Voice/AI settings sync + chat DOM. Keys stay in this browser; the Gemini key only ever goes to the Gemini endpoint.
   function verifyVoiceSaved() {
     try {
       const ok = Boolean(localStorage.getItem("ryvo_voice_prefs"));

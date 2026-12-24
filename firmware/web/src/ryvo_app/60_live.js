@@ -1,3 +1,4 @@
+// Live state: the SSE stream + zombie-connection recovery (R1). The only place network data mutates state.
   function applyEntityState(msg) {
     state.gotAnyState = true;
     state.lastSeen = Date.now();
@@ -8,7 +9,7 @@
 
     if (id.startsWith("switch/Relay ")) {
       const idx = parseInt(id.slice("switch/Relay ".length), 10) - 1;
-      if (idx >= 0 && idx < 8) {
+      if (idx >= 0 && idx < SWITCH_COUNT) {
         state.relays[idx] = Boolean(val);
         if (!state.editing) renderPlate();
         return;
@@ -110,7 +111,7 @@
     // network loss, the browser can keep a zombie EventSource: no error,
     // no events, UI stuck on "Connection lost" forever (R1). Closing and
     // recreating the stream is the only reliable revival.
-    if (Date.now() - lastKickAt < 15000) return;
+    if (Date.now() - lastKickAt < KICK_THROTTLE_MS) return;
     lastKickAt = Date.now();
     if (eventSrc) {
       try { eventSrc.close(); } catch {}
@@ -121,8 +122,8 @@
 
   function reviveIfStale() {
     const staleMs = state.lastSeen ? Date.now() - state.lastSeen : 0;
-    if (state.gotAnyState && staleMs > 30000) kickConnection();
-    if (!state.gotAnyState || staleMs > 15000) sequentialFallbackRefresh();
+    if (state.gotAnyState && staleMs > SSE_STALE_MS) kickConnection();
+    if (!state.gotAnyState || staleMs > REFRESH_STALE_MS) sequentialFallbackRefresh();
   }
 
   function startSSE() {
@@ -163,10 +164,10 @@
     if (refreshRunning) return; // one poll loop at a time
     refreshRunning = true;
     const items = [
-      ["text", "Switch Names"],
-      ["number", "Hidden Switches"],
+      ["text", ENTITY.switchNames],
+      ["number", ENTITY.hiddenSwitches],
       ...RELAY_NAMES.map((n) => ["switch", n]),
-      ["switch", "Auto Mode"],
+      ["switch", ENTITY.autoMode],
       ["text_sensor", "Active Timers"],
       ...Array.from({ length: 6 }, (_, i) => ["text", `Routine Slot ${i + 1}`]),
       ["text_sensor", "Routine State"],
@@ -178,8 +179,8 @@
       ["sensor", "Room Pressure"],
       ["sensor", "MQ-2 Voltage"],
       ["sensor", "WiFi Signal"],
-      ["number", "Fan Temp Threshold"],
-      ["number", "Motion Light Timeout"],
+      ["number", ENTITY.fanThreshold],
+      ["number", ENTITY.motionTimeout],
     ];
     try {
       for (const [dom, name] of items) {

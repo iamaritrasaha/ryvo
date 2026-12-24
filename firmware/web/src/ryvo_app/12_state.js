@@ -1,3 +1,4 @@
+// The single mutable app state + the serialized timer-op queue. Everything renders FROM state; only SSE and explicit user actions mutate it.
   function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }

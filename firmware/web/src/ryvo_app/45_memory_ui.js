@@ -1,3 +1,4 @@
+// June's memory list (browser-local; never sent to the device except through chat context).
   // ----- June's memory (this browser) -----
   function renderMemoryList() {
     const wrap = $("memList");

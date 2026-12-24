@@ -1,3 +1,4 @@
+// Boot: build, wire, then keep the connection honest (staleness poll + revival hooks).
   function start() {
     buildUI();
     setTheme(state.theme, false);
@@ -13,19 +14,19 @@
 
     setTimeout(() => {
       if (!state.gotAnyState) sequentialFallbackRefresh();
-    }, 4000);
+    }, FALLBACK_FIRST_WAIT_MS);
 
     setInterval(() => {
       if (state.timers.length > 0) renderTimers();
-    }, 1000);
+    }, TIMER_RENDER_MS);
 
     setInterval(() => {
-      if (state.lastSeen && Date.now() - state.lastSeen > 30000) {
+      if (state.lastSeen && Date.now() - state.lastSeen > SSE_STALE_MS) {
         setConn("offline", "Connection lost");
         // A zombie stream never fires onerror; recreate it while visible (R1).
         if (document.visibilityState === "visible") kickConnection();
       }
-    }, 5000);
+    }, STALE_POLL_MS);
 
     // Phone unlock / tab return: the stream is often dead without any error.
     document.addEventListener("visibilitychange", () => {

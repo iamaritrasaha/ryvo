@@ -18,9 +18,9 @@ function test(name, fn) {
 test("stale stream is kicked, not just relabelled", () => {
   // The old bug: the staleness check only set the pill to "Connection lost"
   // and never recreated the EventSource, so a zombie stream after phone
-  // lock never recovered.
-  const stale = src.match(/setInterval\(\(\) => \{\s*if \(state\.lastSeen && Date\.now\(\) - state\.lastSeen > 30000\) \{[\s\S]*?\}, 5000\);/);
-  assert.ok(stale, "30s staleness interval missing");
+  // lock never recovered. Timing values come from the app config (00_open).
+  const stale = src.match(/setInterval\(\(\) => \{\s*if \(state\.lastSeen && Date\.now\(\) - state\.lastSeen > SSE_STALE_MS\) \{[\s\S]*?\}, STALE_POLL_MS\);/);
+  assert.ok(stale, "staleness interval missing");
   assert.ok(stale[0].includes("kickConnection"), "staleness must recreate the stream");
 });
 
@@ -34,7 +34,7 @@ test("unlock, online and bfcache-restore all revive the connection", () => {
 test("EventSource is closed and recreated, with a kick throttle", () => {
   assert.match(src, /eventSrc\.close\(\)/, "old stream must be closed");
   assert.match(src, /eventSrc = es;/, "new stream must be tracked");
-  assert.match(src, /Date\.now\(\) - lastKickAt < 15000/, "kicks are throttled");
+  assert.match(src, /Date\.now\(\) - lastKickAt < KICK_THROTTLE_MS/, "kicks are throttled");
   assert.match(src, /if \(refreshRunning\) return;/, "poll loop must not run twice concurrently");
 });
 

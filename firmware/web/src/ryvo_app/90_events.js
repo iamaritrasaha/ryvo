@@ -1,3 +1,4 @@
+// Event wiring: every listener. Nothing renders here; actions are called and renderers re-run.
   function openSettings() {
     state.draftNames = [...state.names];
     state.draftHidden = [...state.hidden];
@@ -34,7 +35,7 @@
     });
     $("autoToggle").addEventListener("click", async () => {
       const action = state.autoMode === true ? "turn_off" : "turn_on";
-      const res = await switchCmd("Auto Mode", action, "Auto Mode");
+      const res = await switchCmd(ENTITY.autoMode, action, ENTITY.autoMode);
       if (res.ok) {
         state.autoMode = action === "turn_on";
         renderTelemetry();
@@ -180,7 +181,7 @@
     });
     $("rtStopBtn").addEventListener("click", async () => {
       try {
-        await apiFetch("/button/Routine%20Stop/press", { method: "POST", body: "" });
+        await apiFetch(BUTTON_URL.stop, { method: "POST", body: "" });
         clearError();
         showToast("Routine stopped", "ok");
       } catch (err) {

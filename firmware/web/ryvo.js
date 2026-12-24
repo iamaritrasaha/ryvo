@@ -1889,6 +1889,12 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
   const Lang = globalThis.RyvoLang;
   const Memory = globalThis.RyvoMemory;
 
+  // ---- The app's single config place ----------------------------------
+  // Everything contractual or tunable lives here. ENTITY names and the
+  // BUTTON_URL paths are API surface: they must match the ESPHome
+  // entity names exactly (pinned by june/test_entity_contract.mjs).
+  // Language packs live in june_lang.js; firmware-side tunables live in
+  // the node YAML substitutions (counts, timezone, defaults).
   const DEFAULT_NAMES = [
     "Light",
     "Fan",
@@ -1909,10 +1915,38 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     "Relay 7",
     "Relay 8",
   ];
+  const SWITCH_COUNT = RELAY_NAMES.length;
+  const ENTITY = {
+    autoMode: "Auto Mode",
+    switchNames: "Switch Names",
+    hiddenSwitches: "Hidden Switches",
+    timerCommand: "Timer Command",
+    fanThreshold: "Fan Temp Threshold",
+    motionTimeout: "Motion Light Timeout",
+  };
+  const BUTTON_URL = {
+    run: (i) => `/button/Routine%20Run%20${i + 1}/press`,
+    stop: "/button/Routine%20Stop/press",
+    queueCancel: "/button/Routine%20Queue%20Cancel/press",
+    timerCancelAll: "/button/Timer%20Cancel%20All/press",
+  };
+  // REST command timeout.
   const CMD_TIMEOUT_MS = 5000;
+  // No state for this long = treat the connection as lost (R1).
+  const SSE_STALE_MS = 30000;
+  // Minimum spacing between EventSource recreations (kickConnection).
+  const KICK_THROTTLE_MS = 15000;
+  // Stale beyond this (or no state at all) = run a sequential refresh.
+  const REFRESH_STALE_MS = 15000;
+  // First fallback refresh after boot if no state ever arrived.
+  const FALLBACK_FIRST_WAIT_MS = 4000;
+  // How often staleness is checked from the boot interval.
+  const STALE_POLL_MS = 5000;
+  // Active-timer countdown repaint rate.
+  const TIMER_RENDER_MS = 1000;
   const CHAT_KEY = "ryvo_chat_history";
   const MAX_CHAT_HISTORY = 50;
-
+// Verified localStorage + the name/hidden-mask codec. Writes are read back because a silent storage failure would look like a saved setting that isn't there.
   // Verified localStorage helpers: never swallow write errors silently
   function probeStorage() {
     try {
@@ -1973,7 +2007,7 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
 
   function hiddenToMask(arr) {
     let m = 0;
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < SWITCH_COUNT; i++) {
       if (arr[i]) m |= (1 << i);
     }
     return m;
@@ -2010,6 +2044,7 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     }
   }
 
+// The single mutable app state + the serialized timer-op queue. Everything renders FROM state; only SSE and explicit user actions mutate it.
   function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
@@ -2091,6 +2126,7 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     });
   }
 
+// Tiny DOM helpers shared by every builder and renderer.
   function el(tag, cls, text) {
     const node = document.createElement(tag);
     if (cls) node.className = cls;
@@ -2121,6 +2157,7 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     }, kind === "err" ? 3200 : 2000);
   }
 
+// buildUI: constructs the whole DOM once at boot. The ids created here are what renderers and wireEvents talk to.
   function buildUI() {
     ensureHeadTags();
     const mount = document.querySelector("esp-app") || document.body;
@@ -2287,8 +2324,8 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
       mkDetail("Wi-Fi Signal", "dWifi"),
       mkDetail("BME280 Sensor", "dBme"),
       mkDetail("MCP23017 Wall Switches", "dMcp"),
-      mkStepper("Fan Temp Threshold", "dFanThresh", (d) => adjustNumber("Fan Temp Threshold", state.fanThresh, d * 0.5, 18, 40)),
-      mkStepper("Motion Light Timeout", "dMotTimeout", (d) => adjustNumber("Motion Light Timeout", state.motionTimeout, d * 10, 10, 600))
+      mkStepper(ENTITY.fanThreshold, "dFanThresh", (d) => adjustNumber(ENTITY.fanThreshold, state.fanThresh, d * 0.5, 18, 40)),
+      mkStepper(ENTITY.motionTimeout, "dMotTimeout", (d) => adjustNumber(ENTITY.motionTimeout, state.motionTimeout, d * 10, 10, 600))
     );
     detailsBar.append(detailsToggle, detailsBody);
 
@@ -2665,6 +2702,7 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     document.body.appendChild(backdrop);
   }
 
+// Renderers: pure state-in, DOM-out after every SSE update or user action. No renderer talks to the network.
   function showError(msg) {
     $("errText").textContent = msg;
     $("errBanner").classList.add("show");
@@ -2854,7 +2892,7 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     plate.textContent = "";
     let visibleCount = 0;
     let onCount = 0;
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < SWITCH_COUNT; i++) {
       if (!state.editing && state.hidden[i]) continue;
       visibleCount++;
       if (state.relays[i] === true) onCount++;
@@ -2864,7 +2902,7 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     $("editNamesBtn").classList.toggle("active", state.editing);
     $("editNamesBtn").textContent = state.editing ? "Done" : "Rename";
 
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < SWITCH_COUNT; i++) {
       if (!state.editing && state.hidden[i]) continue;
       const isOn = state.relays[i] === true;
       const isUnknown = state.relays[i] === null;
@@ -2902,7 +2940,7 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
   function renderSwitchEditor() {
     const wrap = $("swEditor");
     wrap.textContent = "";
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < SWITCH_COUNT; i++) {
       const row = el("div", "s-sw-row");
       row.appendChild(el("span", "s-sw-num", String(i + 1)));
       const inp = document.createElement("input");
@@ -2925,6 +2963,7 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     }
   }
 
+// Routine list + editor. Validation mirrors the firmware wire format; the ESP32 re-validates everything anyway.
   // ----- Routines (ESP32) -----
   function routineScheduleText(r) {
     if (!r.time) return "Manual";
@@ -3006,7 +3045,7 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     if (state.routineBusy) return;
     state.routineBusy = true;
     try {
-      await apiFetch(`/button/Routine%20Run%20${i + 1}/press`, { method: "POST", body: "" });
+      await apiFetch(BUTTON_URL.run(i), { method: "POST", body: "" });
       clearError();
       showToast("Routine started", "ok");
     } catch (err) {
@@ -3173,6 +3212,7 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     }
   }
 
+// June's memory list (browser-local; never sent to the device except through chat context).
   // ----- June's memory (this browser) -----
   function renderMemoryList() {
     const wrap = $("memList");
@@ -3264,6 +3304,7 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     }
   }
 
+// REST layer: one helper per ESPHome entity type, all through apiFetch (Basic Auth, timeout, JSON errors).
   async function apiFetch(path, options = {}) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), CMD_TIMEOUT_MS);
@@ -3333,8 +3374,8 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     const btn = $("saveSwitchesBtn");
     if (btn) btn.disabled = true;
     try {
-      await setTextRaw("Switch Names", namesStr);
-      await setNumberRaw("Hidden Switches", mask);
+      await setTextRaw(ENTITY.switchNames, namesStr);
+      await setNumberRaw(ENTITY.hiddenSwitches, mask);
       state.names = cleanNames;
       state.hidden = hiddenDraft.map(Boolean);
       state.draftNames = [...state.names];
@@ -3360,7 +3401,7 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
       try {
         // B6: one atomic POST. The legacy 3-number register + Timer Apply
         // flow could interleave between two phones and arm the wrong slot.
-        await setTextRaw("Timer Command", `${target}|${action}|${seconds}`);
+        await setTextRaw(ENTITY.timerCommand, `${target}|${action}|${seconds}`);
         clearError();
         return { ok: true };
       } catch (err) {
@@ -3380,7 +3421,7 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
       renderTimers(true);
       try {
         // B6: seconds 0 cancels the target (9 = all), applied atomically.
-        await setTextRaw("Timer Command", `${target}|0|0`);
+        await setTextRaw(ENTITY.timerCommand, `${target}|0|0`);
         clearError();
         return { ok: true };
       } catch (err) {
@@ -3399,7 +3440,7 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
       state.timersBusy = true;
       renderTimers(true);
       try {
-        await apiFetch("/button/Timer%20Cancel%20All/press", { method: "POST", body: "" });
+        await apiFetch(BUTTON_URL.timerCancelAll, { method: "POST", body: "" });
         clearError();
         return { ok: true };
       } catch (err) {
@@ -3413,6 +3454,7 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     });
   }
 
+// Switch actions. All Off cancels the routine queue explicitly (B10) and is idempotent per relay.
   function setMasterBusy(busy) {
     state.allBusy = busy;
     $("allOffBtn").disabled = busy;
@@ -3446,7 +3488,7 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
       // must never cancel it. Best effort: if the press fails we still turn
       // everything off; the queue then simply survives.
       try {
-        await apiFetch("/button/Routine%20Queue%20Cancel/press", { method: "POST", body: "" });
+        await apiFetch(BUTTON_URL.queueCancel, { method: "POST", body: "" });
       } catch (e) {
         console.warn("Routine Queue Cancel press failed:", e);
       }
@@ -3456,7 +3498,7 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     const failed = [];
     let abortMsg = "";
     try {
-      for (let i = 0; i < 8; i++) {
+      for (let i = 0; i < SWITCH_COUNT; i++) {
         state.busy[i] = true;
         renderPlate();
         const res = await switchCmd(RELAY_NAMES[i], action, state.names[i]);
@@ -3468,7 +3510,7 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
           failed.push(state.names[i]);
           if (/timed out|Network error|Login required/i.test(res.error || "")) {
             abortMsg = res.error;
-            for (let j = i + 1; j < 8; j++) failed.push(state.names[j]);
+            for (let j = i + 1; j < SWITCH_COUNT; j++) failed.push(state.names[j]);
             break;
           }
         }
@@ -3494,12 +3536,12 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
   }
 
   async function adjustNumber(entityName, current, delta, minV, maxV) {
-    const base = isValidNum(current) ? current : (entityName === "Fan Temp Threshold" ? 28.0 : 60);
+    const base = isValidNum(current) ? current : (entityName === ENTITY.fanThreshold ? 28.0 : 60);
     const next = Math.min(maxV, Math.max(minV, Math.round((base + delta) * 10) / 10));
     try {
       await setNumberRaw(entityName, next);
-      if (entityName === "Fan Temp Threshold") state.fanThresh = next;
-      if (entityName === "Motion Light Timeout") state.motionTimeout = next;
+      if (entityName === ENTITY.fanThreshold) state.fanThresh = next;
+      if (entityName === ENTITY.motionTimeout) state.motionTimeout = next;
       clearError();
       renderTelemetry();
       showToast("Saved", "ok");
@@ -3509,6 +3551,7 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     }
   }
 
+// Live state: the SSE stream + zombie-connection recovery (R1). The only place network data mutates state.
   function applyEntityState(msg) {
     state.gotAnyState = true;
     state.lastSeen = Date.now();
@@ -3519,7 +3562,7 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
 
     if (id.startsWith("switch/Relay ")) {
       const idx = parseInt(id.slice("switch/Relay ".length), 10) - 1;
-      if (idx >= 0 && idx < 8) {
+      if (idx >= 0 && idx < SWITCH_COUNT) {
         state.relays[idx] = Boolean(val);
         if (!state.editing) renderPlate();
         return;
@@ -3621,7 +3664,7 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     // network loss, the browser can keep a zombie EventSource: no error,
     // no events, UI stuck on "Connection lost" forever (R1). Closing and
     // recreating the stream is the only reliable revival.
-    if (Date.now() - lastKickAt < 15000) return;
+    if (Date.now() - lastKickAt < KICK_THROTTLE_MS) return;
     lastKickAt = Date.now();
     if (eventSrc) {
       try { eventSrc.close(); } catch {}
@@ -3632,8 +3675,8 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
 
   function reviveIfStale() {
     const staleMs = state.lastSeen ? Date.now() - state.lastSeen : 0;
-    if (state.gotAnyState && staleMs > 30000) kickConnection();
-    if (!state.gotAnyState || staleMs > 15000) sequentialFallbackRefresh();
+    if (state.gotAnyState && staleMs > SSE_STALE_MS) kickConnection();
+    if (!state.gotAnyState || staleMs > REFRESH_STALE_MS) sequentialFallbackRefresh();
   }
 
   function startSSE() {
@@ -3674,10 +3717,10 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     if (refreshRunning) return; // one poll loop at a time
     refreshRunning = true;
     const items = [
-      ["text", "Switch Names"],
-      ["number", "Hidden Switches"],
+      ["text", ENTITY.switchNames],
+      ["number", ENTITY.hiddenSwitches],
       ...RELAY_NAMES.map((n) => ["switch", n]),
-      ["switch", "Auto Mode"],
+      ["switch", ENTITY.autoMode],
       ["text_sensor", "Active Timers"],
       ...Array.from({ length: 6 }, (_, i) => ["text", `Routine Slot ${i + 1}`]),
       ["text_sensor", "Routine State"],
@@ -3689,8 +3732,8 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
       ["sensor", "Room Pressure"],
       ["sensor", "MQ-2 Voltage"],
       ["sensor", "WiFi Signal"],
-      ["number", "Fan Temp Threshold"],
-      ["number", "Motion Light Timeout"],
+      ["number", ENTITY.fanThreshold],
+      ["number", ENTITY.motionTimeout],
     ];
     try {
       for (const [dom, name] of items) {
@@ -3710,6 +3753,7 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
   }
 
   // Voice & AI settings sync
+// Voice/AI settings sync + chat DOM. Keys stay in this browser; the Gemini key only ever goes to the Gemini endpoint.
   function verifyVoiceSaved() {
     try {
       const ok = Boolean(localStorage.getItem("ryvo_voice_prefs"));
@@ -3861,6 +3905,7 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     updateHistCount();
   }
 
+// June engine: Gemini tools, NLU context, action dispatch, chat handling, mic.
   async function executeGeminiTool(call) {
     const { name, args } = call;
     if (name === "set_switch") {
@@ -4007,12 +4052,12 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
         if (r.ok) succeeded.push("all switches");
         else failed.push(r.message);
       } else if (a.type === "auto_mode") {
-        const r = await switchCmd("Auto Mode", a.action, "Auto Mode");
+        const r = await switchCmd(ENTITY.autoMode, a.action, ENTITY.autoMode);
         if (r.ok) {
           if (a.action === "toggle") {
             if (state.autoMode === null) {
               try {
-                const fr = await apiFetch(`/switch/${encodeURIComponent("Auto Mode")}`);
+                const fr = await apiFetch(`/switch/${encodeURIComponent(ENTITY.autoMode)}`);
                 const fd = await fr.json();
                 state.autoMode = Boolean(fd.value);
               } catch {}
@@ -4022,7 +4067,7 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
           } else {
             state.autoMode = a.action === "turn_on";
           }
-          succeeded.push("Auto Mode");
+          succeeded.push(ENTITY.autoMode);
           renderTelemetry();
         } else {
           failed.push(r.error);
@@ -4094,7 +4139,7 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
         }
       } else if (a.type === "routine_run") {
         try {
-          await apiFetch(`/button/Routine%20Run%20${a.slot + 1}/press`, { method: "POST", body: "" });
+          await apiFetch(BUTTON_URL.run(a.slot), { method: "POST", body: "" });
           clearError();
           succeeded.push("routine");
         } catch (err) {
@@ -4102,7 +4147,7 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
         }
       } else if (a.type === "routine_stop") {
         try {
-          await apiFetch("/button/Routine%20Stop/press", { method: "POST", body: "" });
+          await apiFetch(BUTTON_URL.stop, { method: "POST", body: "" });
           clearError();
           succeeded.push("routine stop");
         } catch (err) {
@@ -4236,6 +4281,7 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     });
   }
 
+// Event wiring: every listener. Nothing renders here; actions are called and renderers re-run.
   function openSettings() {
     state.draftNames = [...state.names];
     state.draftHidden = [...state.hidden];
@@ -4272,7 +4318,7 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     });
     $("autoToggle").addEventListener("click", async () => {
       const action = state.autoMode === true ? "turn_off" : "turn_on";
-      const res = await switchCmd("Auto Mode", action, "Auto Mode");
+      const res = await switchCmd(ENTITY.autoMode, action, ENTITY.autoMode);
       if (res.ok) {
         state.autoMode = action === "turn_on";
         renderTelemetry();
@@ -4418,7 +4464,7 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     });
     $("rtStopBtn").addEventListener("click", async () => {
       try {
-        await apiFetch("/button/Routine%20Stop/press", { method: "POST", body: "" });
+        await apiFetch(BUTTON_URL.stop, { method: "POST", body: "" });
         clearError();
         showToast("Routine stopped", "ok");
       } catch (err) {
@@ -4479,6 +4525,7 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     $("tabJune").addEventListener("click", () => setView("june"));
   }
 
+// Boot: build, wire, then keep the connection honest (staleness poll + revival hooks).
   function start() {
     buildUI();
     setTheme(state.theme, false);
@@ -4494,19 +4541,19 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
 
     setTimeout(() => {
       if (!state.gotAnyState) sequentialFallbackRefresh();
-    }, 4000);
+    }, FALLBACK_FIRST_WAIT_MS);
 
     setInterval(() => {
       if (state.timers.length > 0) renderTimers();
-    }, 1000);
+    }, TIMER_RENDER_MS);
 
     setInterval(() => {
-      if (state.lastSeen && Date.now() - state.lastSeen > 30000) {
+      if (state.lastSeen && Date.now() - state.lastSeen > SSE_STALE_MS) {
         setConn("offline", "Connection lost");
         // A zombie stream never fires onerror; recreate it while visible (R1).
         if (document.visibilityState === "visible") kickConnection();
       }
-    }, 5000);
+    }, STALE_POLL_MS);
 
     // Phone unlock / tab return: the stream is often dead without any error.
     document.addEventListener("visibilitychange", () => {

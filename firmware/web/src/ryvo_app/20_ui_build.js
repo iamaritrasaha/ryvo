@@ -1,3 +1,4 @@
+// buildUI: constructs the whole DOM once at boot. The ids created here are what renderers and wireEvents talk to.
   function buildUI() {
     ensureHeadTags();
     const mount = document.querySelector("esp-app") || document.body;
@@ -164,8 +165,8 @@
       mkDetail("Wi-Fi Signal", "dWifi"),
       mkDetail("BME280 Sensor", "dBme"),
       mkDetail("MCP23017 Wall Switches", "dMcp"),
-      mkStepper("Fan Temp Threshold", "dFanThresh", (d) => adjustNumber("Fan Temp Threshold", state.fanThresh, d * 0.5, 18, 40)),
-      mkStepper("Motion Light Timeout", "dMotTimeout", (d) => adjustNumber("Motion Light Timeout", state.motionTimeout, d * 10, 10, 600))
+      mkStepper(ENTITY.fanThreshold, "dFanThresh", (d) => adjustNumber(ENTITY.fanThreshold, state.fanThresh, d * 0.5, 18, 40)),
+      mkStepper(ENTITY.motionTimeout, "dMotTimeout", (d) => adjustNumber(ENTITY.motionTimeout, state.motionTimeout, d * 10, 10, 600))
     );
     detailsBar.append(detailsToggle, detailsBody);
 

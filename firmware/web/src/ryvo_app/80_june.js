@@ -1,3 +1,4 @@
+// June engine: Gemini tools, NLU context, action dispatch, chat handling, mic.
   async function executeGeminiTool(call) {
     const { name, args } = call;
     if (name === "set_switch") {
@@ -144,12 +145,12 @@
         if (r.ok) succeeded.push("all switches");
         else failed.push(r.message);
       } else if (a.type === "auto_mode") {
-        const r = await switchCmd("Auto Mode", a.action, "Auto Mode");
+        const r = await switchCmd(ENTITY.autoMode, a.action, ENTITY.autoMode);
         if (r.ok) {
           if (a.action === "toggle") {
             if (state.autoMode === null) {
               try {
-                const fr = await apiFetch(`/switch/${encodeURIComponent("Auto Mode")}`);
+                const fr = await apiFetch(`/switch/${encodeURIComponent(ENTITY.autoMode)}`);
                 const fd = await fr.json();
                 state.autoMode = Boolean(fd.value);
               } catch {}
@@ -159,7 +160,7 @@
           } else {
             state.autoMode = a.action === "turn_on";
           }
-          succeeded.push("Auto Mode");
+          succeeded.push(ENTITY.autoMode);
           renderTelemetry();
         } else {
           failed.push(r.error);
@@ -231,7 +232,7 @@
         }
       } else if (a.type === "routine_run") {
         try {
-          await apiFetch(`/button/Routine%20Run%20${a.slot + 1}/press`, { method: "POST", body: "" });
+          await apiFetch(BUTTON_URL.run(a.slot), { method: "POST", body: "" });
           clearError();
           succeeded.push("routine");
         } catch (err) {
@@ -239,7 +240,7 @@
         }
       } else if (a.type === "routine_stop") {
         try {
-          await apiFetch("/button/Routine%20Stop/press", { method: "POST", body: "" });
+          await apiFetch(BUTTON_URL.stop, { method: "POST", body: "" });
           clearError();
           succeeded.push("routine stop");
         } catch (err) {

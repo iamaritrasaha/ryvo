@@ -1,3 +1,4 @@
+// Tiny DOM helpers shared by every builder and renderer.
   function el(tag, cls, text) {
     const node = document.createElement(tag);
     if (cls) node.className = cls;

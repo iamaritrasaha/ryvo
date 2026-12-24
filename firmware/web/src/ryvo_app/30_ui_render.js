@@ -1,3 +1,4 @@
+// Renderers: pure state-in, DOM-out after every SSE update or user action. No renderer talks to the network.
   function showError(msg) {
     $("errText").textContent = msg;
     $("errBanner").classList.add("show");
@@ -187,7 +188,7 @@
     plate.textContent = "";
     let visibleCount = 0;
     let onCount = 0;
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < SWITCH_COUNT; i++) {
       if (!state.editing && state.hidden[i]) continue;
       visibleCount++;
       if (state.relays[i] === true) onCount++;
@@ -197,7 +198,7 @@
     $("editNamesBtn").classList.toggle("active", state.editing);
     $("editNamesBtn").textContent = state.editing ? "Done" : "Rename";
 
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < SWITCH_COUNT; i++) {
       if (!state.editing && state.hidden[i]) continue;
       const isOn = state.relays[i] === true;
       const isUnknown = state.relays[i] === null;
@@ -235,7 +236,7 @@
   function renderSwitchEditor() {
     const wrap = $("swEditor");
     wrap.textContent = "";
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < SWITCH_COUNT; i++) {
       const row = el("div", "s-sw-row");
       row.appendChild(el("span", "s-sw-num", String(i + 1)));
       const inp = document.createElement("input");

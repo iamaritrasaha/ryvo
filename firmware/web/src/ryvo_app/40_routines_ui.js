@@ -1,3 +1,4 @@
+// Routine list + editor. Validation mirrors the firmware wire format; the ESP32 re-validates everything anyway.
   // ----- Routines (ESP32) -----
   function routineScheduleText(r) {
     if (!r.time) return "Manual";
@@ -79,7 +80,7 @@
     if (state.routineBusy) return;
     state.routineBusy = true;
     try {
-      await apiFetch(`/button/Routine%20Run%20${i + 1}/press`, { method: "POST", body: "" });
+      await apiFetch(BUTTON_URL.run(i), { method: "POST", body: "" });
       clearError();
       showToast("Routine started", "ok");
     } catch (err) {

@@ -1,3 +1,4 @@
+// Verified localStorage + the name/hidden-mask codec. Writes are read back because a silent storage failure would look like a saved setting that isn't there.
   // Verified localStorage helpers: never swallow write errors silently
   function probeStorage() {
     try {
@@ -58,7 +59,7 @@
 
   function hiddenToMask(arr) {
     let m = 0;
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < SWITCH_COUNT; i++) {
       if (arr[i]) m |= (1 << i);
     }
     return m;

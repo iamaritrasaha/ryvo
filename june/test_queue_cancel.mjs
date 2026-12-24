@@ -76,8 +76,10 @@ test("setAllRelays(false) presses Queue Cancel BEFORE switching relays off", () 
   const m = /async function setAllRelays\(turnOn, fromRoomPlate = false\) \{([\s\S]*?)\n  \}/.exec(appSrc);
   assert.ok(m, "setAllRelays not found");
   const body = m[1];
-  const pressIdx = body.indexOf('"/button/Routine%20Queue%20Cancel/press"');
-  const loopIdx = body.indexOf("for (let i = 0; i < 8; i++)");
+  // The press URL itself lives in the app config (00_open.js); here we
+  // require the guarded press + its position before the relay loop.
+  const pressIdx = body.indexOf("apiFetch(BUTTON_URL.queueCancel");
+  const loopIdx = body.indexOf(`for (let i = 0; i < SWITCH_COUNT; i++)`);
   assert.ok(pressIdx >= 0, "All Off must press Routine Queue Cancel");
   assert.ok(loopIdx > pressIdx, "queue cancel must be pressed before the relay loop");
   // Guarded by !turnOn: All On must NOT cancel the queue.

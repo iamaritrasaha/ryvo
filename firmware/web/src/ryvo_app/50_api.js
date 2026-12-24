@@ -1,3 +1,4 @@
+// REST layer: one helper per ESPHome entity type, all through apiFetch (Basic Auth, timeout, JSON errors).
   async function apiFetch(path, options = {}) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), CMD_TIMEOUT_MS);
@@ -67,8 +68,8 @@
     const btn = $("saveSwitchesBtn");
     if (btn) btn.disabled = true;
     try {
-      await setTextRaw("Switch Names", namesStr);
-      await setNumberRaw("Hidden Switches", mask);
+      await setTextRaw(ENTITY.switchNames, namesStr);
+      await setNumberRaw(ENTITY.hiddenSwitches, mask);
       state.names = cleanNames;
       state.hidden = hiddenDraft.map(Boolean);
       state.draftNames = [...state.names];
@@ -94,7 +95,7 @@
       try {
         // B6: one atomic POST. The legacy 3-number register + Timer Apply
         // flow could interleave between two phones and arm the wrong slot.
-        await setTextRaw("Timer Command", `${target}|${action}|${seconds}`);
+        await setTextRaw(ENTITY.timerCommand, `${target}|${action}|${seconds}`);
         clearError();
         return { ok: true };
       } catch (err) {
@@ -114,7 +115,7 @@
       renderTimers(true);
       try {
         // B6: seconds 0 cancels the target (9 = all), applied atomically.
-        await setTextRaw("Timer Command", `${target}|0|0`);
+        await setTextRaw(ENTITY.timerCommand, `${target}|0|0`);
         clearError();
         return { ok: true };
       } catch (err) {
@@ -133,7 +134,7 @@
       state.timersBusy = true;
       renderTimers(true);
       try {
-        await apiFetch("/button/Timer%20Cancel%20All/press", { method: "POST", body: "" });
+        await apiFetch(BUTTON_URL.timerCancelAll, { method: "POST", body: "" });
         clearError();
         return { ok: true };
       } catch (err) {

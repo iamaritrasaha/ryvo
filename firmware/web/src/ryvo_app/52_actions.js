@@ -1,3 +1,4 @@
+// Switch actions. All Off cancels the routine queue explicitly (B10) and is idempotent per relay.
   function setMasterBusy(busy) {
     state.allBusy = busy;
     $("allOffBtn").disabled = busy;
@@ -31,7 +32,7 @@
       // must never cancel it. Best effort: if the press fails we still turn
       // everything off; the queue then simply survives.
       try {
-        await apiFetch("/button/Routine%20Queue%20Cancel/press", { method: "POST", body: "" });
+        await apiFetch(BUTTON_URL.queueCancel, { method: "POST", body: "" });
       } catch (e) {
         console.warn("Routine Queue Cancel press failed:", e);
       }
@@ -41,7 +42,7 @@
     const failed = [];
     let abortMsg = "";
     try {
-      for (let i = 0; i < 8; i++) {
+      for (let i = 0; i < SWITCH_COUNT; i++) {
         state.busy[i] = true;
         renderPlate();
         const res = await switchCmd(RELAY_NAMES[i], action, state.names[i]);
@@ -53,7 +54,7 @@
           failed.push(state.names[i]);
           if (/timed out|Network error|Login required/i.test(res.error || "")) {
             abortMsg = res.error;
-            for (let j = i + 1; j < 8; j++) failed.push(state.names[j]);
+            for (let j = i + 1; j < SWITCH_COUNT; j++) failed.push(state.names[j]);
             break;
           }
         }
@@ -79,12 +80,12 @@
   }
 
   async function adjustNumber(entityName, current, delta, minV, maxV) {
-    const base = isValidNum(current) ? current : (entityName === "Fan Temp Threshold" ? 28.0 : 60);
+    const base = isValidNum(current) ? current : (entityName === ENTITY.fanThreshold ? 28.0 : 60);
     const next = Math.min(maxV, Math.max(minV, Math.round((base + delta) * 10) / 10));
     try {
       await setNumberRaw(entityName, next);
-      if (entityName === "Fan Temp Threshold") state.fanThresh = next;
-      if (entityName === "Motion Light Timeout") state.motionTimeout = next;
+      if (entityName === ENTITY.fanThreshold) state.fanThresh = next;
+      if (entityName === ENTITY.motionTimeout) state.motionTimeout = next;
       clearError();
       renderTelemetry();
       showToast("Saved", "ok");
