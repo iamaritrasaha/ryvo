@@ -22,6 +22,11 @@ return{lang:"en",script:"latin"};
 
 const RP=(p,rep)=>[new RegExp(p,"gi"),rep];
 const PH=[
+// "চালু না বন্ধ" / "चालू ना बंद" questions use না/ना as "or", not negation.
+// Rewrite them to a real "or" before the token dictionary maps নा -> don't.
+RP(`${U0}((?:চালু|অন|অফ|বন্ধ|জ্বালা|নিভ|নেভ|বুঝ)(?:\\s*আছে)?)\\s*(?:না|na)\\s*((?:চালু|অন|অফ|বন্ধ|জ্বালা|নিভ|নেভ|বুঝ)(?:\\s*আছে)?)${U1}`,"$1 or $2"),
+RP(`${U0}((?:चालू|ऑन|ऑफ़|ऑफ|बंद|जला|बुझ)(?:\\s*है)?)\\s*(?:ना|na)\\s*((?:चालू|ऑन|ऑफ़|ऑफ|बंद|जला|बुझ)(?:\\s*है)?)${U1}`,"$1 or $2"),
+RP(`${U0}((?:on|off|chalu|chaloo|band|bandh|bund|bondho|bondh|nivo|nivao|jalao|jala)(?:\\s*(?:ache|hai))?)\\s*(?:na|nahi)\\s*((?:on|off|chalu|chaloo|band|bandh|bund|bondho|bondh|nivo|nivao|jalao|jala)(?:\\s*(?:ache|hai))?)${U1}`,"$1 or $2"),
 RP(`${U0}(?:कितने?|kitne|kitna)\\s*(?:बजे|baje)${U1}`,"what time"),
 RP(`${U0}(?:কটা|কয়টা|koto|koyta)\\s*(?:বাজে|baje)${U1}`,"what time"),
 RP(`${U0}याद\\s*रख(?:ो|ना|िए|ूँ)${U1}|yaad rakh(?:na|o)?${U1}`,"remember"),
@@ -167,6 +172,7 @@ everything:h(/\beverything\b|\ball\b/),
 neg:h(/\bdon'?t\b/),remember:h(/\bremember\b/),forget:h(/\bforget\b/),
 memList:h(/\bmemor|do you remember/),
 status:h(/\bstatus\b/)||h(/\bwhat (?:is|are)?\s*on\b/)||h(/\bwhat(?:'s| is) on\b/),
+onOffQ:h(/\b(?:on|off)\b[^?;!.]*\bor\b[^?;!.]*\b(?:on|off)\b/)&&h(/\?/),
 time:h(/\bwhat time\b|\bthe time\b|^time$/),
 question:h(/\b(?:where|what|which|how|who|why)\b/),
 routine:h(/\broutine/),create:h(/\bcreate\b/),run:h(/\brun\b/),del:h(/\bdelete\b/),stop:h(/\b(?:stop|cancel)\b/),
@@ -388,7 +394,8 @@ if(!mem.length)return{text:F("memNone"),confirmLabel:"",cancelLabel:""};
 return{text:F("memList",{n:numL(mem.length,l),l:mem.slice(0,10).map((x,i)=>`${numL(i+1,l)}) ${x}`).join("; ")}),confirmLabel:"",cancelLabel:""};
 }
 if(meta.recall&&meta.recallText)return{text:F("memRecall",{t:meta.recallText}),confirmLabel:"",cancelLabel:""};
-if(meta.status){
+if(meta.status||meta.onOffQ){
+// onOffQ: "লাইট চালু আছে না বন্ধ?"-style on/off-or questions (B4).
 const rl=ctx&&A(ctx.relays)&&ctx.relays.length===8?ctx.relays:Array(8).fill(null);
 const on=[];let known=0;
 rl.forEach((v,i)=>{if(v===true)on.push(nmOf(ctx,i));if(v===true||v===false)known++});

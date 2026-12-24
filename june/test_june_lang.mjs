@@ -372,6 +372,31 @@ test("confirm flow: localized words still map", () => {
   assert.equal(Lang.route("na thak", { memory: mem }).text, "cancel");
 });
 
+test("na-as-or: on/off disjunction questions answer, never negate (B4)", () => {
+  let p = pipeline("লাইট চালু আছে না বন্ধ আছে?", ALL_ON);
+  assert.equal(p.r.meta.neg, false, "না between states must not be negation");
+  assert.equal(p.out.actions.length, 0);
+  assert.ok(isBn(p.reply.text) && /চালু/.test(p.reply.text), p.reply.text);
+  assert.ok(/Light/.test(p.reply.text), p.reply.text);
+
+  p = pipeline("पंखा चालू ना बंद है?", ALL_OFF);
+  assert.equal(p.r.meta.neg, false);
+  assert.equal(p.out.actions.length, 0);
+  assert.ok(isHi(p.reply.text), p.reply.text);
+
+  p = pipeline("fan chalu na band hai?", ALL_ON);
+  assert.equal(p.r.meta.neg, false);
+  assert.equal(p.out.actions.length, 0);
+
+  // Trailing না after a verb is still negation and must never switch.
+  p = pipeline("লাইট বন্ধ কোরো না");
+  assert.equal(p.out.actions.length, 0);
+  assert.ok(/ছুঁচি না|রাখলাম/.test(p.reply.text), p.reply.text);
+
+  p = pipeline("पंखा चालू मत करो");
+  assert.equal(p.out.actions.length, 0);
+});
+
 // Size report
 const rawBytes = Buffer.byteLength(langSrc, "utf8");
 assert.ok(rawBytes <= 42000, `File too large: ${rawBytes} bytes`);
