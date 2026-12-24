@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1180" viewBox="0 0 1600 1180" role="img" aria-labelledby="title desc">
+<title id="title">Ryvo Room 1 ESP32 pin-to-device wiring diagram</title>
+<desc id="desc">Pin mapping for eight relay inputs, shared I2C BME280 and MCP23017, eight wall switches, a PIR sensor on GPIO27, and an MQ-2 analog output through a resistor divider to GPIO34.</desc>
+<defs>
+ <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#101827"/><stop offset="1" stop-color="#182b3d"/></linearGradient>
+ <linearGradient id="esp" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#155e75"/><stop offset="1" stop-color="#0f766e"/></linearGradient>
+ <filter id="shadow" x="-15%" y="-15%" width="130%" height="130%"><feDropShadow dx="0" dy="7" stdDeviation="9" flood-color="#000" flood-opacity=".25"/></filter>
+ <style>
+ text{font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;fill:#e6eef7}
+ .title{font-size:38px;font-weight:760;letter-spacing:-.8px}.sub{font-size:17px;fill:#a9bdcf}
+ .head{font-size:23px;font-weight:750}.body{font-size:17px;fill:#dce7f0}.small{font-size:14px;fill:#b6c8d8}.tiny{font-size:12px;fill:#a3b8c9}
+ .card{stroke:#445b70;stroke-width:1.5;rx:18;filter:url(#shadow)}.row{fill:#263c51;stroke:#40586f;stroke-width:1}
+ </style>
+</defs>
+<rect width="1600" height="1180" rx="28" fill="url(#bg)"/>
+<text x="64" y="76" class="title">RYVO ROOM 1 / PIN-TO-DEVICE WIRING</text>
+<text x="64" y="111" class="sub">ESP32 DevKit WROOM-32. Match the GPIO number to the terminal name in each row.</text>
+
+<!-- Relay panel -->
+<rect x="64" y="160" width="450" height="540" class="card" fill="#23384d"/>
+<text x="96" y="208" class="head">1. Relay module inputs</text>
+<text x="96" y="239" class="small">ESP32 GPIO connects to relay board input</text>
+<rect x="96" y="265" width="386" height="42" rx="8" fill="#344d64"/>
+<text x="116" y="292" class="small">ESP32 pin</text><text x="260" y="292" class="small">Board terminal</text><text x="382" y="292" class="small">Channel</text>
+<g>
+ <rect x="96" y="316" width="386" height="39" rx="7" class="row"/><text x="116" y="342" class="body">GPIO16</text><text x="260" y="342" class="body">IN1</text><text x="382" y="342" class="body">R1 Light</text>
+ <rect x="96" y="360" width="386" height="39" rx="7" class="row"/><text x="116" y="386" class="body">GPIO17</text><text x="260" y="386" class="body">IN2</text><text x="382" y="386" class="body">R2 Fan</text>
+ <rect x="96" y="404" width="386" height="39" rx="7" class="row"/><text x="116" y="430" class="body">GPIO18</text><text x="260" y="430" class="body">IN3</text><text x="382" y="430" class="body">R3</text>
+ <rect x="96" y="448" width="386" height="39" rx="7" class="row"/><text x="116" y="474" class="body">GPIO19</text><text x="260" y="474" class="body">IN4</text><text x="382" y="474" class="body">R4</text>
+ <rect x="96" y="492" width="386" height="39" rx="7" class="row"/><text x="116" y="518" class="body">GPIO23</text><text x="260" y="518" class="body">IN5</text><text x="382" y="518" class="body">R5</text>
+ <rect x="96" y="536" width="386" height="39" rx="7" class="row"/><text x="116" y="562" class="body">GPIO25</text><text x="260" y="562" class="body">IN6</text><text x="382" y="562" class="body">R6</text>
+ <rect x="96" y="580" width="386" height="39" rx="7" class="row"/><text x="116" y="606" class="body">GPIO26</text><text x="260" y="606" class="body">IN7</text><text x="382" y="606" class="body">R7</text>
+ <rect x="96" y="624" width="386" height="39" rx="7" class="row"/><text x="116" y="650" class="body">GPIO33</text><text x="260" y="650" class="body">IN8</text><text x="382" y="650" class="body">R8</text>
+</g>
+<text x="96" y="682" class="tiny">Check supply, polarity and 3.3 V input compatibility.</text>
+
+<!-- ESP32 panel -->
+<rect x="570" y="160" width="450" height="650" rx="22" fill="url(#esp)" stroke="#46b4a7" stroke-width="2" filter="url(#shadow)"/>
+<text x="610" y="208" class="head">ESP32 DevKit WROOM-32</text>
+<text x="610" y="238" class="small">Pins used by the current firmware</text>
+<rect x="610" y="266" width="370" height="226" rx="13" fill="#104454" stroke="#65b8b0"/>
+<text x="634" y="302" class="small">RELAY OUTPUTS</text>
+<text x="634" y="339" class="body">GPIO16 / GPIO17 / GPIO18 / GPIO19</text>
+<text x="634" y="372" class="body">GPIO23 / GPIO25 / GPIO26 / GPIO33</text>
+<text x="634" y="414" class="small">One GPIO per relay input, IN1 through IN8.</text>
+<text x="634" y="450" class="tiny">All relay outputs start OFF.</text>
+<rect x="610" y="510" width="370" height="126" rx="13" fill="#104454" stroke="#65b8b0"/>
+<text x="634" y="546" class="small">SHARED I2C BUS</text>
+<text x="634" y="582" class="body">GPIO21 = SDA</text><text x="805" y="582" class="body">GPIO22 = SCL</text>
+<text x="634" y="612" class="tiny">Both I2C modules use these same two wires.</text>
+<rect x="610" y="654" width="370" height="126" rx="13" fill="#104454" stroke="#65b8b0"/>
+<text x="634" y="690" class="small">DIRECT SENSOR SIGNALS</text>
+<text x="634" y="725" class="body">GPIO27 = PIR OUT</text><text x="634" y="755" class="body">GPIO34 = MQ-2 ADC via divider</text>
+
+<!-- Right direct sensors -->
+<rect x="1100" y="160" width="436" height="430" class="card" fill="#26394d"/>
+<text x="1132" y="208" class="head">2. Direct sensor connections</text>
+<rect x="1132" y="240" width="372" height="135" rx="12" fill="#314b60" stroke="#58738a"/>
+<text x="1156" y="274" class="head" font-size="19">PIR motion sensor</text>
+<text x="1156" y="307" class="body">OUT → GPIO27</text><text x="1156" y="337" class="body">GND → ESP32 GND</text>
+<text x="1156" y="360" class="small">VCC → module spec (HC-SR501 often 5 V)</text>
+<rect x="1132" y="395" width="372" height="166" rx="12" fill="#314b60" stroke="#58738a"/>
+<text x="1156" y="429" class="head" font-size="19">MQ-2 analog output</text>
+<text x="1156" y="461" class="body">AO → 10 kΩ → ADC node → GPIO34</text>
+<text x="1156" y="493" class="body">ADC node → 20 kΩ → GND</text>
+<text x="1156" y="523" class="small">MQ-2 GND and ESP32 GND are common.</text>
+<text x="1156" y="545" class="tiny">Set mq2_divider_ratio to 1.5 for this divider.</text>
+
+<!-- I2C devices -->
+<rect x="1100" y="620" width="436" height="460" class="card" fill="#26394d"/>
+<text x="1132" y="668" class="head">3. Shared I2C devices</text>
+<text x="1132" y="700" class="small">GPIO21 SDA and GPIO22 SCL connect to BOTH.</text>
+<rect x="1132" y="725" width="372" height="93" rx="12" fill="#174b51" stroke="#4b9990"/>
+<text x="1156" y="761" class="head" font-size="19">BME280 / address 0x76</text>
+<text x="1156" y="791" class="body">VCC → 3V3 / GND → GND / SDA,SCL → bus</text>
+<rect x="1132" y="836" width="372" height="104" rx="12" fill="#174b51" stroke="#4b9990"/>
+<text x="1156" y="872" class="head" font-size="19">MCP23017 / address 0x20</text>
+<text x="1156" y="902" class="body">VDD → 3V3 / GND → GND / SDA,SCL → bus</text>
+<text x="1156" y="925" class="tiny">Use 3.3 V logic pull-ups, never 5 V pull-ups.</text>
+<rect x="1132" y="958" width="372" height="90" rx="12" fill="#314b60" stroke="#58738a"/>
+<text x="1156" y="990" class="head" font-size="18">MCP23017 wall-switch inputs</text>
+<text x="1156" y="1018" class="small">GPA0 to GPA7 each connect to one switch.</text>
+<text x="1156" y="1037" class="small">Other switch contact connects to GND.</text>
+
+<!-- Wall switch mapping -->
+<rect x="64" y="850" width="956" height="230" rx="18" fill="#22374b" stroke="#486078" filter="url(#shadow)"/>
+<text x="96" y="897" class="head">4. Wall-switch mapping on MCP23017</text>
+<g class="body">
+ <text x="100" y="944">GPA0 → Switch 1 → Relay 1</text><text x="100" y="982">GPA1 → Switch 2 → Relay 2</text>
+ <text x="100" y="1020">GPA2 → Switch 3 → Relay 3</text><text x="100" y="1058">GPA3 → Switch 4 → Relay 4</text>
+ <text x="555" y="944">GPA4 → Switch 5 → Relay 5</text><text x="555" y="982">GPA5 → Switch 6 → Relay 6</text>
+ <text x="555" y="1020">GPA6 → Switch 7 → Relay 7</text><text x="555" y="1058">GPA7 → Switch 8 → Relay 8</text>
+</g>
+<rect x="64" y="1100" width="1472" height="54" rx="12" fill="#493b21" stroke="#a98745"/>
+<text x="92" y="1134" class="small">SAFETY: Low-voltage diagram only. Never connect mains voltage to ESP32 or MCP23017 pins. Verify module voltages and relay isolation.</text>
+</svg>
