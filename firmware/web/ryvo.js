@@ -4058,8 +4058,11 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     }
 
     if (!out) {
-      const rr = Lang.render({ handled: true, actions: [], memory: ctx.memory }, {}, ctx, routed.lang);
-      replyBot(rr.text, "", "Cancel", routed.lang);
+      // Input that translated to nothing ("karo" alone): reply with the
+      // localized fallback instead of an empty bubble (B8). handled:false
+      // makes Lang.render produce its "fb" message in the routed language.
+      const rr = Lang.render({ handled: false, actions: [], memory: ctx.memory }, {}, ctx, routed.lang);
+      replyBot(rr.text || "I didn't catch that. Try light on or status.", "", "Cancel", routed.lang);
       return;
     }
 

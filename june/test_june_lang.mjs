@@ -435,6 +435,17 @@ test("pronoun follow-ups resolve context in bengali and hindi (B11)", () => {
   assert.equal(p3.out.actions.length, 0);
 });
 
+test("input that translates to nothing yields a localized fallback (B8)", () => {
+  for (const raw of ["করো", "karo"]) {
+    const r = Lang.route(raw, { memory: NLU.createMemory() });
+    assert.equal(r.text, null, raw);
+    // handleJune calls render with handled:false when route returns no text.
+    const rr = Lang.render({ handled: false, actions: [], memory: NLU.createMemory() }, {}, ctx(), r.lang);
+    assert.ok(typeof rr.text === "string" && rr.text.trim().length > 0, `no empty bubble for ${raw}`);
+    assert.ok(r.lang === "bn" ? isBn(rr.text) : isHi(rr.text), `${raw} -> ${rr.text}`);
+  }
+});
+
 // Size report
 const rawBytes = Buffer.byteLength(langSrc, "utf8");
 assert.ok(rawBytes <= 42000, `File too large: ${rawBytes} bytes`);
