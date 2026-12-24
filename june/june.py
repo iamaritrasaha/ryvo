@@ -1323,6 +1323,8 @@ def create_app(
             body = await request.json()
         except Exception:
             return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "JSON body must be an object."}, status_code=400)
         username = str(body.get("username", ""))
         password = str(body.get("password", ""))
         if not auth_mgr.verify_credentials(username, password):
@@ -1367,6 +1369,8 @@ def create_app(
             body = await request.json()
         except Exception:
             return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "JSON body must be an object."}, status_code=400)
         message = str(body.get("message", ""))[:400]
         result = await anyio.to_thread.run_sync(handle_chat_command, message, sid, client, auth_mgr)
         return JSONResponse(result)
@@ -1381,6 +1385,8 @@ def create_app(
             body = await request.json()
         except Exception:
             return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "JSON body must be an object."}, status_code=400)
         token = str(body.get("token", ""))
         approve = bool(body.get("approve", False))
         popped = auth_mgr.pop_confirmation(sid, token=token)
