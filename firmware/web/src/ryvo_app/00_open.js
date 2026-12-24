@@ -48,6 +48,16 @@
     queueCancel: "/button/Routine%20Queue%20Cancel/press",
     timerCancelAll: "/button/Timer%20Cancel%20All/press",
   };
+  // Firmware update endpoints (ota_update.yaml). "install" starts the
+  // download; the board restarts itself when done.
+  const UPDATE_URL = {
+    status: "/update/Firmware%20Update?detail=all",
+    install: "/update/Firmware%20Update/install",
+    check: "/button/Check%20for%20Updates/press",
+    progress: "/sensor/Update%20Download%20Progress",
+    statusText: "/text_sensor/Update%20Status",
+    upload: "/update",
+  };
   // REST command timeout.
   const CMD_TIMEOUT_MS = 5000;
   // No state for this long = treat the connection as lost (R1).

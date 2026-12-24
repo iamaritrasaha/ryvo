@@ -537,7 +537,7 @@
     memCount.id = "memCount";
     memSec.append(memHead, memSub, memList, memAddRow, memCount);
 
-    sBody.append(swSec, themeSec, voiceSec, aiSec, rtSec, memSec, histSec, lockSec);
+    sBody.append(swSec, themeSec, voiceSec, aiSec, rtSec, memSec, buildUpdateSection(), histSec, lockSec);
     sheet.append(sHead, sBody);
     backdrop.appendChild(sheet);
     document.body.appendChild(backdrop);

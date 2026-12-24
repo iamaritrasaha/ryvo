@@ -1,0 +1,82 @@
+# Owner login: per-owner web credentials, stored in NVS, applied at boot.
+# ---------------------------------------------------------------------
+# ESPHome's web_server auth is compile-time only, so a public build would
+# ship one shared password for everyone. This module gives every owner
+# their own login WITHOUT rebuilding: the credentials live in NVS-backed
+# globals and are pushed into the web server at boot and whenever they
+# change. Feasibility was verified in the 2026.6.5 source: the auth
+# middleware dereferences the credentials on every request
+# (web_server_base.h), so set_auth_username/set_auth_password take effect
+# immediately.
+#
+# Empty stored credentials = first boot or "cleared": the compile-time
+# login from web_ui.yaml keeps working (fallback, never a shared default:
+# the public build sets placeholder values there and claiming happens
+# during install). NVS stores the password in plaintext - a physical
+# flash reader can extract it; that is outside the LAN threat model, as
+# with all ESPHome secrets.
+# ---------------------------------------------------------------------
+
+esphome:
+  on_boot:
+    # Runs early enough to apply credentials before the web server serves
+    # its first request; late enough that the component objects exist
+    # (they are statically allocated before main()).
+    priority: 600
+    then:
+      - lambda: |-
+          if (id(owner_user).empty() || id(owner_pass).empty()) {
+            ESP_LOGI("owner_login", "no owner login stored; using build-time login");
+            return;
+          }
+          id(webbase)->set_auth_username(id(owner_user));
+          id(webbase)->set_auth_password(id(owner_pass));
+          ESP_LOGI("owner_login", "owner login applied");
+
+globals:
+  - id: owner_user
+    type: std::string
+    restore_value: true
+    initial_value: '""'
+  - id: owner_pass
+    type: std::string
+    restore_value: true
+    initial_value: '""'
+
+text:
+  # Settable only through the authenticated web API, so changing the
+  # login requires the current login. mode: password keeps the value
+  # masked in listings. Setting both to empty returns to the
+  # build-time login.
+  - platform: template
+    id: owner_user_cfg
+    name: "Owner Username"
+    mode: text
+    min_length: 0
+    max_length: 64
+    initial_value: ""
+    optimistic: true
+    restore_value: false
+    set_action:
+      - lambda: |-
+          id(owner_user) = x;
+          if (!id(owner_user).empty() && !id(owner_pass).empty()) {
+            id(webbase)->set_auth_username(id(owner_user));
+          }
+
+  - platform: template
+    id: owner_pass_cfg
+    name: "Owner Password"
+    mode: password
+    min_length: 0
+    max_length: 64
+    initial_value: ""
+    optimistic: true
+    restore_value: false
+    set_action:
+      - lambda: |-
+          id(owner_pass) = x;
+          if (!id(owner_user).empty() && !id(owner_pass).empty()) {
+            id(webbase)->set_auth_password(id(owner_pass));
+          }
+      - script.execute: sync_nvs_soon

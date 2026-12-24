@@ -20,3 +20,6 @@ june/.certs/
 .idea/
 Thumbs.db
 desktop.ini
+# Release output of tools/make_release.py (artifacts are published to
+# GitHub releases, not committed)
+dist/

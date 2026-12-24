@@ -1490,3 +1490,29 @@ html, body {
 .s-rt-addrow { display: flex; gap: 8px; align-items: center; }
 .s-rt-addrow .s-field { flex: 1; }
 .s-rt-addrow button { flex: 0 0 auto; }
+
+/* Firmware update section (55_update_ui.js). The bar doubles as the
+   install/download meter and the manual-upload meter. */
+.upd-ver-row { display: flex; gap: 16px; margin: 6px 0; }
+.upd-ver-row > div { display: flex; flex-direction: column; gap: 2px; }
+.upd-ver-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; opacity: 0.6; }
+.hidden-el { display: none !important; }
+.upd-confirm { display: none; }
+.upd-confirm.show { display: flex; }
+.upd-confirm .s-sub { flex: 1; align-self: center; }
+.upd-bar {
+  display: none;
+  height: 8px;
+  border-radius: 6px;
+  background: var(--line);
+  overflow: hidden;
+  margin: 10px 0 4px;
+}
+.upd-bar.show { display: block; }
+.upd-bar-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 6px;
+  background: var(--accent);
+  transition: width 0.3s ease;
+}

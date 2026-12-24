@@ -9,6 +9,7 @@
     renderRoutines();
     renderMemoryList();
     updateMemoryCount();
+    refreshUpdateStatus();
     $("settingsBackdrop").classList.add("open");
   }
 
@@ -75,6 +76,7 @@
     $("settingsBackdrop").addEventListener("click", (e) => {
       if (e.target === $("settingsBackdrop")) closeSettings();
     });
+    initUpdateUi();
     $("saveSwitchesBtn").addEventListener("click", () => saveSwitchesToEsp(state.draftNames, state.draftHidden));
     $("resetSwitchesBtn").addEventListener("click", async () => {
       state.draftNames = [...DEFAULT_NAMES];

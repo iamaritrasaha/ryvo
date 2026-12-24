@@ -1,0 +1,74 @@
+# Release builder: on a pushed v* tag, compile the Room 1 node, sign the
+# OTA artifact with the RYVO_SIGNING_KEY secret, and publish both the
+# artifact and manifest.json as GitHub release assets. Boards then see
+# the release through Settings -> Firmware -> Check for updates.
+#
+# NOT YET TESTED IN CI: this workflow runs only after (1) the repo has
+# the RYVO_SIGNING_KEY secret set (the private key PEM, single line or
+# escaped), and (2) this branch reaches main. Until then, build locally:
+#   esphome compile firmware/nodes/ryvo-room1-full.yaml
+#   .venv/Scripts/python.exe tools/make_release.py --artifact ... --key ...
+#   gh release create vX.Y.Z dist/X.Y.Z/*
+#
+# NOTE: the manifest URL baked into the node points at
+# .../releases/latest/download/manifest.json, which works only for
+# PUBLIC repositories (private release assets need auth the board does
+# not have). Room 1's fallback is the manual upload path.
+
+name: Build release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install ESPHome
+        run: pip install esphome==2026.6.5
+
+      - name: Compile Room 1
+        run: esphome compile firmware/nodes/ryvo-room1-full.yaml
+
+      - name: Write signing key
+        if: ${{ secrets.RYVO_SIGNING_KEY != '' }}
+        run: |
+          import os
+          key = os.environ["RYVO_SIGNING_KEY"].replace("\\n", "\n")
+          with open("release-key.pem", "w") as f:
+              f.write(key)
+        env:
+          RYVO_SIGNING_KEY: ${{ secrets.RYVO_SIGNING_KEY }}
+        shell: python {0}
+
+      - name: Build release folder
+        run: |
+          KEY_ARG=""
+          if [ -f release-key.pem ]; then KEY_ARG="--key release-key.pem"; fi
+          python tools/make_release.py \
+            --artifact "firmware/nodes/.esphome/build/ryvo-room1/.pioenvs/ryvo-room1/firmware.ota.bin" \
+            --out-name "ryvo-room1.ota.bin" \
+            --version "${GITHUB_REF_NAME#v}" \
+            --name "Ryvo Room 1" \
+            --release-url "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${GITHUB_REF_NAME}" \
+            --summary "$(git log -1 --pretty=%B | head -1)" \
+            $KEY_ARG
+        # NOTE: the build dir is named by esphome: name (node_name
+        # substitution = "ryvo-room1"), NOT by the yaml filename - see
+        # firmware/nodes/ryvo-room1-full.yaml.
+
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${GITHUB_REF_NAME}" dist/"${GITHUB_REF_NAME#v}"/*
