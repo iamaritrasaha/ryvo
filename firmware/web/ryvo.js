@@ -77,7 +77,7 @@ function describeSteps(st,ns){return st.map(s=>s.wait?`wait ${formatDuration(s.w
 function describeRoutine(r,ns){return`${r.name}: ${describeSteps(r.steps,ns)}${r.time?` (runs ${daysDesc(r.days)} at ${fmt12(r.time)})`:""}`}
 function encodeRoutine(o){
 if(!o||typeof o.name!=="string")return null;
-const name=o.name.replace(/[|\\"/\r\n\t]/g," ").replace(/\s+/g," ").trim().slice(0,24);
+const name=o.name.replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff|\"/\\]/g," ").replace(/\s+/g," ").trim().slice(0,24);
 const steps=Array.isArray(o.steps)?o.steps:[];
 if(!name||!steps.length)return null;
 const toks=[];

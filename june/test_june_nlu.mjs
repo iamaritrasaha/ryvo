@@ -1031,6 +1031,16 @@ test("encodeRoutine rejects a schedule with zero days (R3)", () => {
   assert.equal(chat.actions[0].days, 31, "chat path keeps a non-empty day mask");
 });
 
+test("encodeRoutine strips control and invisible characters from names (R5)", () => {
+  const bad = "ev\u0000il\u202ew\u0007name\u200b";
+  const enc = NLU.encodeRoutine({ name: bad, steps: [{ ch: 1, act: 0 }] });
+  assert.ok(enc, "must encode");
+  assert.ok(!/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/.test(enc), JSON.stringify(enc));
+  const dec = NLU.decodeRoutine(enc);
+  assert.equal(dec.name, "ev il w name");
+  assert.equal(NLU.encodeRoutine({ name: "a\u0000", steps: [{ ch: 1, act: 0 }] }), null, "name that sanitizes empty is rejected");
+});
+
 // Size report
 // ---------------------------------------------------------------------------
 const rawBytes = Buffer.byteLength(src, "utf8");
