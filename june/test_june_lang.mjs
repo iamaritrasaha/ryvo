@@ -417,6 +417,24 @@ test("चलाओ is recognised as 'on' (R2)", () => {
   assert.equal(p2.out ? p2.out.actions.length : 0, 0, JSON.stringify(p2.out && p2.out.actions));
 });
 
+test("pronoun follow-ups resolve context in bengali and hindi (B11)", () => {
+  const mem1 = NLU.createMemory();
+  mem1.lastRelays = [0];
+  const p1 = pipeline("ওটা বন্ধ করো", {}, mem1);
+  assert.deepEqual(p1.out.actions, [{ type: "switch", idx: 0, action: "turn_off" }], JSON.stringify(p1.out.actions));
+  assert.ok(isBn(p1.reply.text), p1.reply.text);
+
+  const mem2 = NLU.createMemory();
+  mem2.lastRelays = [1];
+  const p2 = pipeline("isko band karo", {}, mem2);
+  assert.deepEqual(p2.out.actions, [{ type: "switch", idx: 1, action: "turn_off" }], JSON.stringify(p2.out.actions));
+  assert.ok(isHi(p2.reply.text), p2.reply.text);
+
+  // Without prior context, June must ask, never guess.
+  const p3 = pipeline("ओटা बंद करो");
+  assert.equal(p3.out.actions.length, 0);
+});
+
 // Size report
 const rawBytes = Buffer.byteLength(langSrc, "utf8");
 assert.ok(rawBytes <= 42000, `File too large: ${rawBytes} bytes`);

@@ -71,6 +71,8 @@ add(EXACT,"चालू|चालु|चलाओ|चला|ऑन|অন|চা
 add(EXACT,"बंद|ऑफ|অফ|বন্ধ|off|band|bandh|bund|bondho|bondh","off");
 add(EXACT,"और|aur","and");
 add(EXACT,"আর|এবং|তথা|ar|ebong","and");
+add(EXACT,"ওটা|এটা|সেটা|ওটাকে|এটাকে|ota|oita|eita","it");
+add(EXACT,"इसे|उसे|इसको|उसको|isko|usko|ise","it");
 add(EXACT,"क्या|किस|কী|কি|kya","what");
 add(EXACT,"है|हैं|আছে|ache|hai|hain","is");
 add(EXACT,"कौन|কোন|কোনটা|kaun|kon","which");
