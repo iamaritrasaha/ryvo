@@ -8,7 +8,7 @@ const srcDir = path.join(repoRoot, "firmware", "web", "src");
 const outJs = path.join(repoRoot, "firmware", "web", "ryvo.js");
 const cssPath = path.join(repoRoot, "firmware", "web", "ryvo.css");
 
-const parts = ["june_nlu.js", "ryvo_voice.js", "ryvo_app.js"];
+const parts = ["june_nlu.js", "ryvo_voice.js", "ryvo_gemini.js", "ryvo_app.js"];
 const bundled = parts
   .map((name) => `/* --- ${name} --- */\n` + fs.readFileSync(path.join(srcDir, name), "utf8").trim())
   .join("\n\n") + "\n";

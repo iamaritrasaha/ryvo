@@ -117,6 +117,13 @@ script:
             id(relay_2).turn_off();
           }
 
+  - id: sync_nvs_soon
+    mode: restart
+    then:
+      - delay: 100ms
+      - lambda: |-
+          global_preferences->sync();
+
   - id: publish_timers
     mode: single
     then:
@@ -299,6 +306,36 @@ number:
     optimistic: true
     restore_value: false
     mode: box
+
+  - platform: template
+    id: hidden_switches_cfg
+    name: "Hidden Switches"
+    mode: box
+    min_value: 0
+    max_value: 255
+    step: 1
+    initial_value: 0
+    optimistic: true
+    restore_value: true
+    set_action:
+      - script.execute: sync_nvs_soon
+
+# ---------------------------------------------------------------------
+# Persistent room configuration (ESP32 NVS flash, shared across phones,
+# protected by HTTP Basic Auth). Immediate sync survives quick restarts.
+# ---------------------------------------------------------------------
+text:
+  - platform: template
+    id: switch_names_cfg
+    name: "Switch Names"
+    mode: text
+    min_length: 0
+    max_length: 200
+    initial_value: "Light|Fan|Spare 3|Spare 4|Spare 5|Spare 6|Spare 7|Spare 8"
+    optimistic: true
+    restore_value: true
+    set_action:
+      - script.execute: sync_nvs_soon
 
 # ---------------------------------------------------------------------
 # Sensors: BME280 (I2C) + MQ-2 (ADC on GPIO34, indicator only) + Wi-Fi

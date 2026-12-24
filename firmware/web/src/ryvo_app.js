@@ -3,6 +3,7 @@
 
   const NLU = globalThis.RyvoNLU;
   const Voice = globalThis.RyvoVoice;
+  const Gemini = globalThis.RyvoGemini;
 
   const DEFAULT_NAMES = [
     "Light",
@@ -25,6 +26,21 @@
     "Relay 8",
   ];
   const CMD_TIMEOUT_MS = 5000;
+  const CHAT_KEY = "ryvo_chat_history";
+  const MAX_CHAT_HISTORY = 50;
+
+  // Verified localStorage helpers: never swallow write errors silently
+  function probeStorage() {
+    try {
+      const k = "__ryvo_probe__";
+      localStorage.setItem(k, "1");
+      const ok = localStorage.getItem(k) === "1";
+      localStorage.removeItem(k);
+      return ok;
+    } catch {
+      return false;
+    }
+  }
 
   function safeGet(key, fallback) {
     try {
@@ -35,27 +51,63 @@
     }
   }
 
-  function safeSet(key, val) {
+  function saveLocalVerified(key, val) {
     try {
       localStorage.setItem(key, val);
-    } catch {}
-  }
-
-  function loadNames() {
-    try {
-      const raw = safeGet("ryvo_names", "");
-      if (raw) {
-        const arr = JSON.parse(raw);
-        if (Array.isArray(arr) && arr.length === 8) {
-          return arr.map((s, i) => String(s || "").trim().slice(0, 22) || DEFAULT_NAMES[i]);
-        }
+      if (localStorage.getItem(key) !== val) {
+        return { ok: false, error: "Browser did not keep this setting." };
       }
-    } catch {}
-    return [...DEFAULT_NAMES];
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err && err.name === "QuotaExceededError"
+          ? "Browser storage is full."
+          : "Browser blocked saving settings.",
+      };
+    }
   }
 
-  function saveNames() {
-    safeSet("ryvo_names", JSON.stringify(state.names));
+  function cleanSwitchName(raw, idx) {
+    return String(raw || "").replace(/\|/g, " ").trim().slice(0, 22) || DEFAULT_NAMES[idx];
+  }
+
+  function parseNamesStr(raw) {
+    if (typeof raw !== "string" || !raw.trim()) return [...DEFAULT_NAMES];
+    const parts = raw.split("|");
+    return DEFAULT_NAMES.map((def, i) => cleanSwitchName(parts[i] || def, i));
+  }
+
+  function namesToStr(arr) {
+    return arr.map((s, i) => cleanSwitchName(s, i)).join("|");
+  }
+
+  function maskToHidden(mask) {
+    const m = Number.isFinite(mask) ? (Math.round(mask) & 255) : 0;
+    return Array.from({ length: 8 }, (_, i) => Boolean(m & (1 << i)));
+  }
+
+  function hiddenToMask(arr) {
+    let m = 0;
+    for (let i = 0; i < 8; i++) {
+      if (arr[i]) m |= (1 << i);
+    }
+    return m;
+  }
+
+  function loadChatHistory() {
+    try {
+      const raw = safeGet(CHAT_KEY, "");
+      if (!raw) return [];
+      const arr = JSON.parse(raw);
+      if (!Array.isArray(arr)) return [];
+      return arr
+        .filter((m) => m && (m.role === "user" || m.role === "bot") && typeof m.text === "string" && m.text.trim())
+        .map((m) => ({ role: m.role, text: m.text.slice(0, 600) }))
+        .slice(-MAX_CHAT_HISTORY);
+    } catch {
+      return [];
+    }
   }
 
   function ensureHeadTags() {
@@ -78,9 +130,11 @@
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
+  const storageAvailable = probeStorage();
   const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
   const savedTheme = safeGet("ryvo_theme", "");
   const voice = Voice.create({ defaultRate: 0.98, defaultPitch: 1.02 });
+  const gemini = Gemini.create();
 
   const state = {
     theme: savedTheme === "dark" || savedTheme === "light" ? savedTheme : (prefersDark ? "dark" : "light"),
@@ -88,7 +142,11 @@
     editing: false,
     relays: Array(8).fill(null),
     busy: Array(8).fill(false),
-    names: loadNames(),
+    names: [...DEFAULT_NAMES],
+    hidden: Array(8).fill(false),
+    draftNames: [...DEFAULT_NAMES],
+    draftHidden: Array(8).fill(false),
+    chatHistory: loadChatHistory(),
     autoMode: null,
     bmeConnected: null,
     mcpConnected: null,
@@ -112,7 +170,15 @@
     gotAnyState: false,
   };
 
-  // Serialize all timer register updates so concurrent taps/commands never interleave
+  // Seed Gemini context from persisted chat history (last 6 plain-text messages)
+  gemini.setHistory(
+    state.chatHistory.slice(-6).map((m) => ({
+      role: m.role === "bot" ? "model" : "user",
+      text: m.text,
+    }))
+  );
+
+  // Serialize timer register writes so concurrent taps/commands never interleave
   let timerQueue = Promise.resolve();
   function runTimerOp(fn) {
     const next = timerQueue.then(fn, fn);
@@ -147,14 +213,30 @@
 
   const $ = (id) => document.getElementById(id);
 
+  let toastTimer = null;
+  function showToast(msg, kind = "ok") {
+    const t = $("ryvoToast");
+    if (!t) return;
+    t.textContent = msg;
+    t.className = "ryvo-toast show " + kind;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      t.className = "ryvo-toast";
+    }, kind === "err" ? 3200 : 2000);
+  }
+
   function buildUI() {
     ensureHeadTags();
     const mount = document.querySelector("esp-app") || document.body;
     mount.textContent = "";
 
+    const toast = el("div", "ryvo-toast", "Saved");
+    toast.id = "ryvoToast";
+    document.body.appendChild(toast);
+
     const shell = el("div", "app-shell");
 
-    // Top bar
+    // Top bar (Room Plate unchanged)
     const topbar = el("header", "topbar");
     const left = el("div");
     const brand = el("div", "brand");
@@ -208,14 +290,14 @@
     const tabRoom = el("button", "view-tab active", "Room Plate");
     tabRoom.id = "tabRoom";
     tabRoom.type = "button";
-    const tabJune = el("button", "view-tab", "JUNE Chat");
+    const tabJune = el("button", "view-tab", "June");
     tabJune.id = "tabJune";
     tabJune.type = "button";
     tabs.append(tabRoom, tabJune);
 
     const workspace = el("div", "workspace");
 
-    // Room pane
+    // Room pane (unchanged layout; hides hidden spares)
     const roomPane = el("section", "room-pane");
     roomPane.id = "roomPane";
 
@@ -257,7 +339,6 @@
     autoToggle.setAttribute("aria-label", "Toggle Auto Mode");
     autoStrip.append(autoMeta, autoToggle);
 
-    // Active ESP32 Timers strip (auto-hidden when none active)
     const timersStrip = el("div", "timers-strip");
     timersStrip.id = "timersStrip";
     const timersHead = el("div", "timers-head");
@@ -270,7 +351,6 @@
     timersList.id = "timersList";
     timersStrip.append(timersHead, timersList);
 
-    // Expandable node diagnostics
     const detailsBar = el("div", "details-bar");
     const detailsToggle = el("button", "details-toggle");
     detailsToggle.id = "detailsToggle";
@@ -316,7 +396,6 @@
     );
     detailsBar.append(detailsToggle, detailsBody);
 
-    // 8-channel wall plate
     const plateWrap = el("div", "plate-wrap");
     const plateHead = el("div", "plate-head");
     plateHead.appendChild(el("span", "plate-title", "8-Channel Switch Plate"));
@@ -326,7 +405,7 @@
 
     const editHint = el("div", "edit-hint");
     editHint.id = "editHint";
-    editHint.appendChild(el("span", "", "Tap any name to rename · saved on this phone"));
+    editHint.appendChild(el("span", "", "Tap Done to save names on Ryvo (all phones)"));
     const resetNamesBtn = el("button", "reset-link", "Reset defaults");
     resetNamesBtn.id = "resetNamesBtn";
     resetNamesBtn.type = "button";
@@ -360,94 +439,44 @@
     plateWrap.append(plateHead, editHint, switchPlate, confirmSheet, masterRow);
     roomPane.append(telemetry, autoStrip, timersStrip, detailsBar, plateWrap);
 
-    // JUNE pane
+    // SIMPLIFIED JUNE PANE (consumer app feel)
     const junePane = el("aside", "june-pane hidden-pane");
     junePane.id = "junePane";
+
     const juneHead = el("div", "june-head");
-    const juneMeta = el("div");
-    juneMeta.append(el("div", "june-title", "JUNE"), el("div", "june-sub", "Local browser engine · ESP32 timers"));
-    const juneHdrActions = el("div", "top-actions");
-    const voiceSettingsBtn = el("button", "tool-btn", "Voice");
-    voiceSettingsBtn.id = "voiceSettingsBtn";
-    voiceSettingsBtn.type = "button";
-    voiceSettingsBtn.setAttribute("aria-expanded", "false");
-    const muteBtn = el("button", "tool-btn", "Sound ON");
-    muteBtn.id = "ttsBtn";
-    muteBtn.type = "button";
-    juneHdrActions.append(voiceSettingsBtn, muteBtn);
-    juneHead.append(juneMeta, juneHdrActions);
+    const juneBrand = el("div", "june-brand");
+    juneBrand.appendChild(el("span", "june-title", "June"));
+    const juneDot = el("span", "june-dot");
+    juneDot.id = "juneDot";
+    juneDot.title = "Connecting";
+    juneDot.setAttribute("aria-label", "Connection status");
+    juneBrand.appendChild(juneDot);
 
-    // Voice Settings Drawer
-    const voiceDrawer = el("div", "voice-drawer");
-    voiceDrawer.id = "voiceDrawer";
+    const settingsBtn = el("button", "gear-btn");
+    settingsBtn.id = "openSettingsBtn";
+    settingsBtn.type = "button";
+    settingsBtn.setAttribute("aria-label", "Settings");
+    settingsBtn.appendChild(svgEl(
+      '<circle cx="12" cy="12" r="3"/>'
+      + '<path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9c0 .7.4 1.3 1 1.5H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/>'
+    ));
+    juneHead.append(juneBrand, settingsBtn);
 
-    const vSelectRow = el("div", "voice-field");
-    vSelectRow.appendChild(el("label", "voice-label", "Phone voice (prefers natural en-IN)"));
-    const vSelect = document.createElement("select");
-    vSelect.id = "voiceSelect";
-    vSelect.className = "voice-select";
-    vSelectRow.appendChild(vSelect);
+    // Compact active timer bar (shown only when a timer is active)
+    const juneTimerBar = el("div", "june-timer-bar");
+    juneTimerBar.id = "juneTimerBar";
+    const juneTimerText = el("span", "", "");
+    juneTimerText.id = "juneTimerText";
+    const juneTimerCancel = el("button", "", "Cancel");
+    juneTimerCancel.id = "juneTimerCancel";
+    juneTimerCancel.type = "button";
+    juneTimerBar.append(juneTimerText, juneTimerCancel);
 
-    const vSliders = el("div", "voice-sliders");
-    const mkSlider = (label, id, valId, min, max, step) => {
-      const box = el("div", "voice-field");
-      const lb = el("label", "voice-label");
-      const sp = el("span", "", label);
-      const vv = el("span", "voice-readout", "1.00");
-      vv.id = valId;
-      lb.append(sp, vv);
-      const inp = document.createElement("input");
-      inp.type = "range";
-      inp.id = id;
-      inp.min = String(min);
-      inp.max = String(max);
-      inp.step = String(step);
-      inp.className = "voice-range";
-      box.append(lb, inp);
-      return box;
-    };
-    vSliders.append(
-      mkSlider("Speed", "rateSlider", "rateReadout", 0.6, 1.6, 0.02),
-      mkSlider("Pitch", "pitchSlider", "pitchReadout", 0.7, 1.4, 0.02)
-    );
-
-    const vActions = el("div", "voice-actions");
-    const previewBtn = el("button", "btn-solid-accent", "Preview Voice");
-    previewBtn.id = "previewVoiceBtn";
-    previewBtn.type = "button";
-    const stopSpeechBtn = el("button", "btn-ghost", "Stop");
-    stopSpeechBtn.id = "stopSpeechBtn";
-    stopSpeechBtn.type = "button";
-    vActions.append(previewBtn, stopSpeechBtn);
-
-    const vNote = el("div", "voice-note", "Voices come from your phone. Saved locally in this browser.");
-    vNote.id = "voiceNote";
-
-    voiceDrawer.append(vSelectRow, vSliders, vActions, vNote);
-
+    // Clean chat thread (no chip row, no technical text)
     const chatLog = el("div", "chat-log");
     chatLog.id = "chatLog";
 
-    const chips = el("div", "chips");
-    [
-      ["Status", "status"],
-      ["Time", "what time is it"],
-      ["Light On", "turn on the light"],
-      ["Fan Off 10m", "fan off in 10 minutes"],
-      ["Timers", "active timers"],
-      ["Cancel Timers", "cancel all timers"],
-      ["All Off", "turn off everything"],
-      ["All On", "turn on everything"],
-    ].forEach(([label, cmd]) => {
-      const b = el("button", "chip", label);
-      b.type = "button";
-      b.addEventListener("click", () => handleJune(cmd));
-      chips.appendChild(b);
-    });
-
-    const hint = el("div", "composer-hint", "Use your phone keyboard mic button for voice typing (works over HTTP).");
-    hint.id = "micHint";
-
+    // Fixed bottom composer
     const composer = el("div", "composer");
     const micBtn = el("button", "mic-btn hidden", "Mic");
     micBtn.id = "micBtn";
@@ -455,15 +484,17 @@
     const chatInput = document.createElement("input");
     chatInput.id = "chatInput";
     chatInput.type = "text";
-    chatInput.placeholder = "Type or voice-type a command…";
+    chatInput.placeholder = "Message June…";
     chatInput.setAttribute("enterkeyhint", "send");
     chatInput.setAttribute("autocomplete", "off");
-    const sendBtn = el("button", "send-btn", "Send");
+    const sendBtn = el("button", "send-btn");
     sendBtn.id = "chatSend";
     sendBtn.type = "button";
+    sendBtn.setAttribute("aria-label", "Send");
+    sendBtn.appendChild(svgEl('<path d="M5 12h14M13 5l7 7-7 7"/>'));
     composer.append(micBtn, chatInput, sendBtn);
 
-    junePane.append(juneHead, voiceDrawer, chatLog, chips, hint, composer);
+    junePane.append(juneHead, juneTimerBar, chatLog, composer);
     workspace.append(roomPane, junePane);
 
     const footer = el("footer", "foot-meta");
@@ -473,6 +504,174 @@
 
     shell.append(topbar, errBanner, tabs, workspace, footer);
     mount.appendChild(shell);
+
+    // Unified Settings Sheet (mounted on body)
+    const backdrop = el("div", "settings-backdrop");
+    backdrop.id = "settingsBackdrop";
+    const sheet = el("div", "settings-sheet");
+    const sHead = el("div", "settings-head");
+    sHead.appendChild(el("span", "settings-title", "Settings"));
+    const closeSettingsBtn = el("button", "settings-pill-btn", "Done");
+    closeSettingsBtn.id = "closeSettingsBtn";
+    closeSettingsBtn.type = "button";
+    sHead.appendChild(closeSettingsBtn);
+
+    const sBody = el("div", "settings-body");
+
+    if (!storageAvailable) {
+      const warnBox = el("div", "s-badge err", "This browser is blocking saved settings. Switch names still save on Ryvo.");
+      sBody.appendChild(warnBox);
+    }
+
+    // Switches section (saved on ESP32 NVS)
+    const swSec = el("div", "s-sec");
+    const swHead = el("div", "s-head");
+    swHead.appendChild(el("span", "s-title", "Switches"));
+    swHead.appendChild(el("span", "s-badge ok", "Saved on Ryvo"));
+    swSec.append(swHead, el("div", "s-sub", "Shared across every phone. Hide unused spares to keep the Room Plate clean."));
+    const swEditor = el("div", "s-sw-list");
+    swEditor.id = "swEditor";
+    const swBtns = el("div", "s-btn-row");
+    const saveSwitchesBtn = el("button", "s-btn-primary", "Save switches");
+    saveSwitchesBtn.id = "saveSwitchesBtn";
+    saveSwitchesBtn.type = "button";
+    const resetSwitchesBtn = el("button", "s-btn-secondary", "Reset defaults");
+    resetSwitchesBtn.id = "resetSwitchesBtn";
+    resetSwitchesBtn.type = "button";
+    swBtns.append(saveSwitchesBtn, resetSwitchesBtn);
+    swSec.append(swEditor, swBtns);
+
+    // Appearance section
+    const themeSec = el("div", "s-sec");
+    themeSec.appendChild(el("span", "s-title", "Appearance"));
+    const seg = el("div", "s-seg");
+    const segLight = el("button", "", "Light");
+    segLight.id = "segLight";
+    segLight.type = "button";
+    const segDark = el("button", "", "Dark");
+    segDark.id = "segDark";
+    segDark.type = "button";
+    seg.append(segLight, segDark);
+    themeSec.appendChild(seg);
+
+    // Voice section
+    const voiceSec = el("div", "s-sec");
+    const voiceRow = el("div", "s-row");
+    voiceRow.appendChild(el("span", "s-title", "June voice"));
+    const speakToggle = el("button", "s-toggle on");
+    speakToggle.id = "speakToggle";
+    speakToggle.type = "button";
+    speakToggle.setAttribute("aria-label", "Speak replies");
+    voiceRow.appendChild(speakToggle);
+    const vSelect = document.createElement("select");
+    vSelect.id = "voiceSelect";
+    vSelect.className = "s-field";
+    const vRanges = el("div", "s-range-row");
+    const mkRange = (label, id, valId, min, max, step) => {
+      const box = el("div");
+      const lb = document.createElement("label");
+      lb.appendChild(el("span", "", label));
+      const vv = el("strong", "", "1.00");
+      vv.id = valId;
+      lb.appendChild(vv);
+      const inp = document.createElement("input");
+      inp.type = "range";
+      inp.id = id;
+      inp.min = String(min);
+      inp.max = String(max);
+      inp.step = String(step);
+      box.append(lb, inp);
+      return box;
+    };
+    vRanges.append(
+      mkRange("Speed", "rateSlider", "rateReadout", 0.6, 1.6, 0.02),
+      mkRange("Pitch", "pitchSlider", "pitchReadout", 0.7, 1.4, 0.02)
+    );
+    const vBtnRow = el("div", "s-btn-row");
+    const previewBtn = el("button", "s-btn-secondary", "Preview voice");
+    previewBtn.id = "previewVoiceBtn";
+    previewBtn.type = "button";
+    const stopSpeechBtn = el("button", "s-btn-secondary", "Stop");
+    stopSpeechBtn.id = "stopSpeechBtn";
+    stopSpeechBtn.type = "button";
+    vBtnRow.append(previewBtn, stopSpeechBtn);
+    const vNote = el("div", "s-sub", "Voices come from your phone.");
+    vNote.id = "voiceNote";
+    voiceSec.append(voiceRow, vSelect, vRanges, vBtnRow, vNote);
+
+    // AI chat section
+    const aiSec = el("div", "s-sec");
+    const aiHead = el("div", "s-head");
+    aiHead.appendChild(el("span", "s-title", "AI chat"));
+    const aiBadge = el("span", "s-badge", "Off");
+    aiBadge.id = "aiBadge";
+    aiHead.appendChild(aiBadge);
+    const aiKeyInput = document.createElement("input");
+    aiKeyInput.type = "password";
+    aiKeyInput.id = "aiKeyInput";
+    aiKeyInput.className = "s-field";
+    aiKeyInput.placeholder = "Paste Gemini API key";
+    aiKeyInput.setAttribute("autocomplete", "off");
+    aiKeyInput.setAttribute("spellcheck", "false");
+    const aiModelInput = document.createElement("input");
+    aiModelInput.type = "text";
+    aiModelInput.id = "aiModelInput";
+    aiModelInput.className = "s-field";
+    aiModelInput.setAttribute("list", "geminiModels");
+    aiModelInput.setAttribute("autocomplete", "off");
+    aiModelInput.setAttribute("spellcheck", "false");
+    const dl = document.createElement("datalist");
+    dl.id = "geminiModels";
+    ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"].forEach((m) => {
+      const o = document.createElement("option");
+      o.value = m;
+      dl.appendChild(o);
+    });
+    const aiBtns = el("div", "s-btn-row");
+    const aiSaveBtn = el("button", "s-btn-primary", "Save key");
+    aiSaveBtn.id = "aiSaveBtn";
+    aiSaveBtn.type = "button";
+    const aiRemoveBtn = el("button", "s-btn-secondary", "Remove");
+    aiRemoveBtn.id = "aiRemoveBtn";
+    aiRemoveBtn.type = "button";
+    aiBtns.append(aiSaveBtn, aiRemoveBtn);
+    const aiNote = el(
+      "div",
+      "s-sub",
+      "Saved only in this browser. Calls go straight to Google over HTTPS. Simple commands work offline."
+    );
+    aiNote.id = "aiNote";
+    aiSec.append(aiHead, aiKeyInput, aiModelInput, dl, aiBtns, aiNote);
+
+    // Chat history section
+    const histSec = el("div", "s-sec");
+    const histRow = el("div", "s-row");
+    const histMeta = el("div");
+    histMeta.appendChild(el("div", "s-title", "Chat history"));
+    const histCount = el("div", "s-sub", "0 of 50 messages saved in this browser");
+    histCount.id = "histCount";
+    histMeta.appendChild(histCount);
+    const clearChatBtn = el("button", "settings-pill-btn", "Clear");
+    clearChatBtn.id = "clearChatBtn";
+    clearChatBtn.type = "button";
+    histRow.append(histMeta, clearChatBtn);
+    histSec.appendChild(histRow);
+
+    // Lock / safety note
+    const lockSec = el("div", "s-sec");
+    const lockRow = el("div", "s-row");
+    const lockMeta = el("div");
+    lockMeta.append(
+      el("div", "s-title", "Protected by login"),
+      el("div", "s-sub", "Your login protects this page and all switches. Switches stay off after a restart.")
+    );
+    lockRow.append(lockMeta, el("span", "s-badge ok", "Locked"));
+    lockSec.appendChild(lockRow);
+
+    sBody.append(swSec, themeSec, voiceSec, aiSec, histSec, lockSec);
+    sheet.append(sHead, sBody);
+    backdrop.appendChild(sheet);
+    document.body.appendChild(backdrop);
   }
 
   function showError(msg) {
@@ -484,10 +683,11 @@
     $("errBanner").classList.remove("show");
   }
 
-  function setTheme(t) {
+  function setTheme(t, persist = false) {
     state.theme = t;
     document.documentElement.setAttribute("data-theme", t);
-    safeSet("ryvo_theme", t);
+    $("segLight").classList.toggle("active", t === "light");
+    $("segDark").classList.toggle("active", t === "dark");
     const meta = $("ryvo-theme-color");
     if (meta) meta.content = t === "dark" ? "#10110f" : "#f3f0ea";
     const btn = $("themeBtn");
@@ -499,6 +699,10 @@
           : '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/>'
       )
     );
+    if (persist) {
+      const r = saveLocalVerified("ryvo_theme", t);
+      showToast(r.ok ? "Saved" : `Couldn't save theme: ${r.error}`, r.ok ? "ok" : "err");
+    }
   }
 
   function setConn(status, label) {
@@ -506,6 +710,9 @@
     const pill = $("connPill");
     pill.className = "conn-pill" + (status === "live" ? "" : status === "offline" ? " offline" : " warn");
     $("connText").textContent = label;
+    const jd = $("juneDot");
+    jd.className = "june-dot" + (status === "live" ? " live" : status === "offline" ? " offline" : "");
+    jd.title = status === "live" ? "Connected" : (status === "offline" ? "Reconnecting" : "Connecting");
   }
 
   function fmtUptime(sec) {
@@ -598,6 +805,7 @@
   function renderTimers(forceRebuild = false) {
     const strip = $("timersStrip");
     const list = $("timersList");
+    const jBar = $("juneTimerBar");
     const elapsed = state.timersSyncedAt ? Math.floor((Date.now() - state.timersSyncedAt) / 1000) : 0;
     const active = state.timers
       .map((t) => ({ ch: t.ch, act: t.act, rem: Math.max(0, t.rem - elapsed) }))
@@ -606,6 +814,18 @@
     const cancelAllBtn = $("cancelAllTimersBtn");
     cancelAllBtn.style.display = active.length > 1 ? "inline" : "none";
     cancelAllBtn.disabled = state.timersBusy;
+
+    // Compact June timer bar (shows next soonest timer cleanly)
+    jBar.classList.toggle("show", active.length > 0);
+    if (active.length > 0) {
+      const soonest = [...active].sort((a, b) => a.rem - b.rem)[0];
+      const nm = state.names[soonest.ch - 1] || RELAY_NAMES[soonest.ch - 1];
+      const extra = active.length > 1 ? ` (+${active.length - 1} more)` : "";
+      $("juneTimerText").textContent = `${nm} ${soonest.act === 1 ? "on" : "off"} in ${fmtClock(soonest.rem)}${extra}`;
+      $("juneTimerCancel").disabled = state.timersBusy;
+      $("juneTimerCancel").dataset.ch = String(active.length > 1 ? 9 : soonest.ch);
+      $("juneTimerCancel").textContent = active.length > 1 ? "Cancel all" : "Cancel";
+    }
 
     const sig = active.map((t) => `${t.ch}:${t.act}:${state.names[t.ch - 1] || ""}`).join("|") + `:${state.timersBusy}`;
     if (!forceRebuild && sig === state.timerSig && list.children.length === active.length) {
@@ -641,13 +861,20 @@
   function renderPlate() {
     const plate = $("switchPlate");
     plate.textContent = "";
-    const onCount = state.relays.filter((v) => v === true).length;
-    $("activeCount").textContent = `${onCount} / 8 ON`;
+    let visibleCount = 0;
+    let onCount = 0;
+    for (let i = 0; i < 8; i++) {
+      if (!state.editing && state.hidden[i]) continue;
+      visibleCount++;
+      if (state.relays[i] === true) onCount++;
+    }
+    $("activeCount").textContent = `${onCount} / ${visibleCount} ON`;
     $("editHint").classList.toggle("show", state.editing);
     $("editNamesBtn").classList.toggle("active", state.editing);
     $("editNamesBtn").textContent = state.editing ? "Done" : "Rename";
 
     for (let i = 0; i < 8; i++) {
+      if (!state.editing && state.hidden[i]) continue;
       const isOn = state.relays[i] === true;
       const isUnknown = state.relays[i] === null;
       const tile = el(state.editing ? "div" : "button", "sw-tile" + (isOn ? " on" : "") + (state.busy[i] ? " busy" : ""));
@@ -664,13 +891,11 @@
       if (state.editing) {
         const inp = document.createElement("input");
         inp.className = "sw-rename-input";
-        inp.value = state.names[i];
+        inp.value = state.draftNames[i];
         inp.maxLength = 22;
         inp.setAttribute("aria-label", `Name for switch ${i + 1}`);
         inp.addEventListener("input", () => {
-          state.names[i] = inp.value.trim().slice(0, 22) || DEFAULT_NAMES[i];
-          saveNames();
-          renderTimers();
+          state.draftNames[i] = inp.value;
         });
         mid.appendChild(inp);
       } else {
@@ -680,6 +905,32 @@
       }
       tile.append(top, mid);
       plate.appendChild(tile);
+    }
+  }
+
+  function renderSwitchEditor() {
+    const wrap = $("swEditor");
+    wrap.textContent = "";
+    for (let i = 0; i < 8; i++) {
+      const row = el("div", "s-sw-row");
+      row.appendChild(el("span", "s-sw-num", String(i + 1)));
+      const inp = document.createElement("input");
+      inp.className = "s-field";
+      inp.value = state.draftNames[i];
+      inp.maxLength = 22;
+      inp.setAttribute("aria-label", `Switch ${i + 1} name`);
+      inp.addEventListener("input", () => {
+        state.draftNames[i] = inp.value;
+      });
+      const vis = el("button", "s-vis-btn" + (state.draftHidden[i] ? "" : " shown"), state.draftHidden[i] ? "Hidden" : "Shown");
+      vis.type = "button";
+      vis.addEventListener("click", () => {
+        state.draftHidden[i] = !state.draftHidden[i];
+        vis.className = "s-vis-btn" + (state.draftHidden[i] ? "" : " shown");
+        vis.textContent = state.draftHidden[i] ? "Hidden" : "Shown";
+      });
+      row.append(inp, vis);
+      wrap.appendChild(row);
     }
   }
 
@@ -701,9 +952,9 @@
       return res;
     } catch (err) {
       if (err && err.name === "AbortError") {
-        throw new Error("Request timed out. Check Wi-Fi connection to the node.");
+        throw new Error("Request timed out. Check Wi-Fi connection.");
       }
-      throw new Error(err && err.message ? err.message : "Network error reaching node.");
+      throw new Error(err && err.message ? err.message : "Network error reaching Ryvo.");
     } finally {
       clearTimeout(timer);
     }
@@ -727,6 +978,40 @@
       method: "POST",
       body: "",
     });
+  }
+
+  async function setTextRaw(entityName, value) {
+    return apiFetch(`/text/${encodeURIComponent(entityName)}/set?value=${encodeURIComponent(value)}`, {
+      method: "POST",
+      body: "",
+    });
+  }
+
+  async function saveSwitchesToEsp(namesDraft, hiddenDraft) {
+    const cleanNames = namesDraft.map((s, i) => cleanSwitchName(s, i));
+    const namesStr = namesToStr(cleanNames);
+    const mask = hiddenToMask(hiddenDraft);
+    const btn = $("saveSwitchesBtn");
+    if (btn) btn.disabled = true;
+    try {
+      await setTextRaw("Switch Names", namesStr);
+      await setNumberRaw("Hidden Switches", mask);
+      state.names = cleanNames;
+      state.hidden = hiddenDraft.map(Boolean);
+      state.draftNames = [...state.names];
+      state.draftHidden = [...state.hidden];
+      renderPlate();
+      renderTimers(true);
+      showToast("Saved to Ryvo", "ok");
+      return { ok: true };
+    } catch (err) {
+      const msg = `Couldn't save switches: ${err.message}`;
+      showError(msg);
+      showToast("Couldn't save switches", "err");
+      return { ok: false, error: msg };
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   }
 
   function setTimerCmd(target, action, seconds) {
@@ -833,7 +1118,6 @@
           succeeded.push(state.names[i]);
         } else {
           failed.push(state.names[i]);
-          // Fail fast on unreachable/timeout/401 instead of stalling 40s
           if (/timed out|Network error|Login required/i.test(res.error || "")) {
             abortMsg = res.error;
             for (let j = i + 1; j < 8; j++) failed.push(state.names[j]);
@@ -870,8 +1154,10 @@
       if (entityName === "Motion Light Timeout") state.motionTimeout = next;
       clearError();
       renderTelemetry();
+      showToast("Saved", "ok");
     } catch (err) {
       showError(`Could not update ${entityName}: ${err.message}`);
+      showToast("Couldn't save", "err");
     }
   }
 
@@ -887,10 +1173,31 @@
       const idx = parseInt(id.slice("switch/Relay ".length), 10) - 1;
       if (idx >= 0 && idx < 8) {
         state.relays[idx] = Boolean(val);
-        // Never wipe focus mid-rename; plate re-renders when user clicks Done
         if (!state.editing) renderPlate();
         return;
       }
+    }
+    if (id === "text/Switch Names") {
+      const raw = typeof rawState === "string" && rawState ? rawState : (typeof val === "string" ? val : "");
+      if (raw) {
+        state.names = parseNamesStr(raw);
+        if (!state.editing && !$("settingsBackdrop").classList.contains("open")) {
+          state.draftNames = [...state.names];
+        }
+        if (!state.editing) renderPlate();
+        renderTimers(true);
+      }
+      return;
+    }
+    if (id === "number/Hidden Switches") {
+      if (Number.isFinite(num)) {
+        state.hidden = maskToHidden(num);
+        if (!$("settingsBackdrop").classList.contains("open")) {
+          state.draftHidden = [...state.hidden];
+        }
+        if (!state.editing) renderPlate();
+      }
+      return;
     }
     if (id === "text_sensor/Active Timers") {
       try {
@@ -962,6 +1269,8 @@
 
   async function sequentialFallbackRefresh() {
     const items = [
+      ["text", "Switch Names"],
+      ["number", "Hidden Switches"],
       ...RELAY_NAMES.map((n) => ["switch", n]),
       ["switch", "Auto Mode"],
       ["text_sensor", "Active Timers"],
@@ -989,11 +1298,20 @@
     setConn("live", "Live · Polled");
   }
 
-  // Voice UI
-  function updateMuteBtn() {
+  // Voice & AI settings sync
+  function verifyVoiceSaved() {
+    try {
+      const ok = Boolean(localStorage.getItem("ryvo_voice_prefs"));
+      showToast(ok ? "Saved" : "Couldn't save voice settings", ok ? "ok" : "err");
+    } catch {
+      showToast("Couldn't save voice settings", "err");
+    }
+  }
+
+  function updateSpeakToggle() {
     const muted = voice.getPrefs().muted;
-    $("ttsBtn").textContent = muted ? "Muted" : "Sound ON";
-    $("ttsBtn").classList.toggle("active", !muted);
+    $("speakToggle").classList.toggle("on", !muted);
+    $("speakToggle").setAttribute("aria-pressed", String(!muted));
   }
 
   function populateVoices() {
@@ -1002,7 +1320,7 @@
     if (!voice.isSupported()) {
       sel.disabled = true;
       $("previewVoiceBtn").disabled = true;
-      note.textContent = "Speech playback is not supported in this browser.";
+      note.textContent = "Speech playback isn't supported in this browser.";
       return;
     }
     const list = voice.getVoices();
@@ -1013,7 +1331,7 @@
       opt.value = "";
       opt.textContent = "Loading phone voices…";
       sel.appendChild(opt);
-      note.textContent = "Waiting for your browser to list installed voices.";
+      note.textContent = "Waiting for your phone's voice list.";
       return;
     }
     sel.disabled = false;
@@ -1022,16 +1340,16 @@
       const opt = document.createElement("option");
       opt.value = v.voiceURI;
       const tags = [];
-      if (v.isEnIn) tags.push("en-IN");
+      if (v.isEnIn) tags.push("Indian English");
       else if (v.lang) tags.push(v.lang);
-      if (v.isNatural) tags.push("Natural");
-      opt.textContent = `${v.name} (${tags.join(" · ")})`;
+      if (v.isNatural) tags.push("natural");
+      opt.textContent = tags.length ? `${v.name} (${tags.join(", ")})` : v.name;
       if (selected && v.voiceURI === selected.voiceURI) opt.selected = true;
       sel.appendChild(opt);
     }
     note.textContent = selected && selected.isEnIn
-      ? `Using Indian English voice: ${selected.name}. Saved on this phone.`
-      : "No en-IN voice found yet. Pick any voice above; saved on this phone.";
+      ? `Using ${selected.name}. Saved in this browser.`
+      : "No Indian English voice found. Pick any voice above.";
   }
 
   function syncVoiceControls() {
@@ -1040,18 +1358,56 @@
     $("rateReadout").textContent = prefs.rate.toFixed(2) + "×";
     $("pitchSlider").value = String(prefs.pitch);
     $("pitchReadout").textContent = prefs.pitch.toFixed(2);
-    updateMuteBtn();
+    updateSpeakToggle();
     populateVoices();
   }
 
-  // JUNE Dialogue
-  function addMsg(role, text, confirmLabel = "") {
+  function syncAiControls() {
+    const status = gemini.getAiStatus();
+    const model = gemini.getModel();
+    $("aiModelInput").value = model;
+    $("aiRemoveBtn").disabled = status === "off";
+    $("aiKeyInput").placeholder = status === "off"
+      ? "Paste Gemini API key"
+      : "Key saved (paste to replace)";
+    const badge = $("aiBadge");
+    if (status === "connected") {
+      badge.textContent = "Connected";
+      badge.className = "s-badge ok";
+    } else if (status === "error") {
+      badge.textContent = "Check key";
+      badge.className = "s-badge err";
+    } else if (status === "saved") {
+      badge.textContent = "Key saved";
+      badge.className = "s-badge warn";
+    } else {
+      badge.textContent = "Off";
+      badge.className = "s-badge";
+    }
+  }
+
+  function updateHistCount() {
+    const n = state.chatHistory.length;
+    $("histCount").textContent = `${n} of ${MAX_CHAT_HISTORY} messages saved in this browser`;
+  }
+
+  function persistChatHistory() {
+    const trimmed = state.chatHistory.slice(-MAX_CHAT_HISTORY);
+    state.chatHistory = trimmed;
+    updateHistCount();
+    const r = saveLocalVerified(CHAT_KEY, JSON.stringify(trimmed));
+    if (!r.ok && storageAvailable) {
+      showToast(`Chat not saved: ${r.error}`, "err");
+    }
+  }
+
+  function appendMsgDom(role, text, confirmLabel = "") {
     const box = el("div", "msg " + role);
     box.appendChild(el("div", "", text));
     if (confirmLabel) {
       const row = el("div", "msg-confirm-row");
-      const y = el("button", "btn-solid-accent", confirmLabel);
-      const n = el("button", "btn-ghost", "Cancel");
+      const y = el("button", "s-btn-primary", confirmLabel);
+      const n = el("button", "s-btn-secondary", "Cancel");
       y.type = "button";
       n.type = "button";
       const disable = () => { y.disabled = true; n.disabled = true; row.style.opacity = "0.45"; };
@@ -1068,7 +1424,102 @@
     }
     $("chatLog").appendChild(box);
     $("chatLog").scrollTop = $("chatLog").scrollHeight;
-    if (role === "bot") voice.speak(text);
+    return box;
+  }
+
+  function addMsg(role, text, confirmLabel = "", speakIt = true, persist = true) {
+    const box = appendMsgDom(role, text, confirmLabel);
+    if (persist) {
+      state.chatHistory.push({ role, text: String(text || "").slice(0, 600) });
+      persistChatHistory();
+    }
+    if (role === "bot" && speakIt) voice.speak(text);
+    return box;
+  }
+
+  function renderChatHistory() {
+    const log = $("chatLog");
+    log.textContent = "";
+    if (state.chatHistory.length === 0) {
+      appendMsgDom("bot", "Hi, I'm June. Ask me to switch things, set a timer, or chat about anything.");
+    } else {
+      for (const m of state.chatHistory) {
+        appendMsgDom(m.role, m.text);
+      }
+    }
+    updateHistCount();
+  }
+
+  async function executeGeminiTool(call) {
+    const { name, args } = call;
+    if (name === "set_switch") {
+      const idx = args.channel - 1;
+      const action = args.state === "on" ? "turn_on" : "turn_off";
+      state.busy[idx] = true;
+      if (!state.editing) renderPlate();
+      const res = await switchCmd(RELAY_NAMES[idx], action, state.names[idx]);
+      state.busy[idx] = false;
+      if (res.ok) {
+        state.relays[idx] = args.state === "on";
+        state.juneMemory.lastRelays = [idx];
+        state.juneMemory.lastAction = action;
+      }
+      if (!state.editing) renderPlate();
+      return res.ok
+        ? { ok: true, channel: args.channel, name: state.names[idx], state: args.state }
+        : { ok: false, error: res.error };
+    }
+    if (name === "all_off") {
+      const res = await setAllRelays(false, false);
+      if (res.ok) {
+        state.juneMemory.lastRelays = [0, 1, 2, 3, 4, 5, 6, 7];
+        state.juneMemory.lastAction = "all_off";
+      }
+      return res.ok
+        ? { ok: true, all_switches: "off" }
+        : { ok: false, error: res.message };
+    }
+    if (name === "get_status") {
+      return {
+        ok: true,
+        switches: state.names.map((nm, i) => ({
+          channel: i + 1,
+          name: nm,
+          state: state.relays[i] === true ? "on" : (state.relays[i] === false ? "off" : "unknown"),
+        })),
+        auto_mode: state.autoMode === true ? "on" : (state.autoMode === false ? "off" : "unknown"),
+        sensors: {
+          bme280: state.bmeConnected === true ? "connected" : "not connected",
+          mcp23017: state.mcpConnected === true ? "connected" : "not connected",
+          temperature_c: state.bmeConnected === true && isValidNum(state.temp) ? state.temp : null,
+          humidity_pct: state.bmeConnected === true && isValidNum(state.hum) ? state.hum : null,
+          motion: state.motion,
+          mq2_voltage_v: isValidNum(state.mq2) ? state.mq2 : null,
+          mq2_note: "uncalibrated indicator only, not a safety alarm, controls nothing",
+        },
+        active_timers: currentTimers().map((t) => ({
+          channel: t.ch,
+          name: state.names[t.ch - 1],
+          action: t.act === 1 ? "on" : "off",
+          remaining_seconds: t.rem,
+        })),
+      };
+    }
+    if (name === "set_timer") {
+      const actNum = args.state === "on" ? 1 : 0;
+      const res = await setTimerCmd(args.target, actNum, args.seconds);
+      if (res.ok) state.juneMemory.lastTimerRelays = [args.target];
+      return res.ok
+        ? { ok: true, target: args.target, state: args.state, seconds: args.seconds }
+        : { ok: false, error: res.error };
+    }
+    if (name === "cancel_timer") {
+      const res = args.target === 9 ? await cancelAllTimersCmd() : await cancelTimerCmd(args.target);
+      return res.ok
+        ? { ok: true, target: args.target, cancelled: true }
+        : { ok: false, error: res.error };
+    }
+    return { ok: false, error: "Tool not allowed." };
   }
 
   function currentTimers() {
@@ -1172,33 +1623,55 @@
   async function handleJune(raw, fromConfirmBtn = false) {
     const msg = String(raw || "").trim().slice(0, 320);
     if (!msg) return;
-    // Always stop ongoing speech and disable any prior confirmation buttons
     voice.stop();
     disableAllConfirmButtons();
-    if (!fromConfirmBtn) addMsg("user", msg);
+    if (!fromConfirmBtn) addMsg("user", msg, "", false, true);
 
     const prevMemory = state.juneMemory;
     const out = NLU.process(msg, buildNluCtx());
 
-    if (out.actions && out.actions.length > 0) {
-      const { succeeded, failed, okRelays } = await executeActions(out.actions);
-      if (failed.length > 0) {
-        if (succeeded.length > 0) {
-          state.juneMemory = {
-            ...out.memory,
-            lastRelays: okRelays.length ? okRelays : prevMemory.lastRelays,
-          };
-          addMsg("bot", `Done for ${succeeded.join(", ")}. Something else failed. ${failed[0]}`);
-        } else {
-          // Preserve prior context memory if nothing actually succeeded
-          state.juneMemory = { ...prevMemory, pendingConfirm: null };
-          addMsg("bot", `Nothing changed. ${failed[0]}`);
+    if (out.handled || !gemini.hasKey()) {
+      if (out.actions && out.actions.length > 0) {
+        const { succeeded, failed, okRelays } = await executeActions(out.actions);
+        if (failed.length > 0) {
+          if (succeeded.length > 0) {
+            state.juneMemory = {
+              ...out.memory,
+              lastRelays: okRelays.length ? okRelays : prevMemory.lastRelays,
+            };
+            addMsg("bot", `Done for ${succeeded.join(", ")}. Something else failed. ${failed[0]}`);
+          } else {
+            state.juneMemory = { ...prevMemory, pendingConfirm: null };
+            addMsg("bot", `Nothing changed. ${failed[0]}`);
+          }
+          return;
         }
-        return;
       }
+      state.juneMemory = out.memory;
+      const reply = !out.handled && !gemini.hasKey()
+        ? `${out.reply} Add a Gemini key in Settings to chat about anything.`
+        : out.reply;
+      addMsg("bot", reply, out.needsConfirmation ? (out.confirmLabel || "Turn all 8 on") : "");
+      return;
     }
-    state.juneMemory = out.memory;
-    addMsg("bot", out.reply, out.needsConfirmation ? (out.confirmLabel || "Confirm All On") : "");
+
+    state.juneMemory = { ...prevMemory, pendingConfirm: null };
+    const thinkingBox = appendMsgDom("bot", "Thinking…");
+    const aiRes = await gemini.chat(msg, buildNluCtx(), executeGeminiTool);
+    if (thinkingBox && thinkingBox.parentNode) thinkingBox.parentNode.removeChild(thinkingBox);
+    syncAiControls();
+
+    let confirmLabel = "";
+    if (aiRes.needsConfirmation) {
+      state.juneMemory.pendingConfirm = {
+        ...aiRes.needsConfirmation,
+        expiresAt: Date.now() + 60000,
+      };
+      confirmLabel = aiRes.needsConfirmation.type === "timer_all_on"
+        ? "Schedule all 8 on"
+        : "Turn all 8 on";
+    }
+    addMsg("bot", aiRes.reply || "I couldn't get a reply right now.", confirmLabel);
   }
 
   function setupMic() {
@@ -1206,7 +1679,6 @@
     if (!window.isSecureContext || !SpeechRec) return;
     const micBtn = $("micBtn");
     micBtn.classList.remove("hidden");
-    $("micHint").textContent = "Tap Mic or use your phone keyboard mic button for voice typing.";
     const rec = new SpeechRec();
     rec.lang = "en-IN";
     rec.interimResults = false;
@@ -1214,9 +1686,7 @@
     let listening = false;
     rec.onstart = () => { voice.stop(); listening = true; micBtn.classList.add("listening"); micBtn.textContent = "Stop"; };
     rec.onend = () => { listening = false; micBtn.classList.remove("listening"); micBtn.textContent = "Mic"; };
-    rec.onerror = (ev) => {
-      $("micHint").textContent = `Mic unavailable (${ev.error}). Use your phone keyboard mic button.`;
-    };
+    rec.onerror = () => { showToast("Use keyboard mic for voice typing", "err"); };
     rec.onresult = (ev) => {
       const tr = ev.results && ev.results[0] && ev.results[0][0] ? ev.results[0][0].transcript : "";
       if (tr) handleJune(tr);
@@ -1224,24 +1694,41 @@
     micBtn.addEventListener("click", () => {
       if (listening) rec.stop();
       else {
-        try {
-          rec.start();
-        } catch {}
+        try { rec.start(); } catch {}
       }
     });
   }
 
+  function openSettings() {
+    state.draftNames = [...state.names];
+    state.draftHidden = [...state.hidden];
+    renderSwitchEditor();
+    syncVoiceControls();
+    syncAiControls();
+    updateHistCount();
+    $("settingsBackdrop").classList.add("open");
+  }
+
+  function closeSettings() {
+    $("settingsBackdrop").classList.remove("open");
+  }
+
   function wireEvents() {
-    $("themeBtn").addEventListener("click", () => setTheme(state.theme === "light" ? "dark" : "light"));
-    $("editNamesBtn").addEventListener("click", () => {
-      state.editing = !state.editing;
-      renderPlate();
+    // Room Plate controls (unchanged behavior; Rename now saves to ESP32 NVS)
+    $("themeBtn").addEventListener("click", () => setTheme(state.theme === "light" ? "dark" : "light", true));
+    $("editNamesBtn").addEventListener("click", async () => {
+      if (!state.editing) {
+        state.draftNames = [...state.names];
+        state.editing = true;
+        renderPlate();
+      } else {
+        state.editing = false;
+        await saveSwitchesToEsp(state.draftNames, state.hidden);
+      }
     });
-    $("resetNamesBtn").addEventListener("click", () => {
-      state.names = [...DEFAULT_NAMES];
-      saveNames();
-      renderPlate();
-      renderTimers();
+    $("resetNamesBtn").addEventListener("click", async () => {
+      state.editing = false;
+      await saveSwitchesToEsp(DEFAULT_NAMES, state.hidden);
     });
     $("autoToggle").addEventListener("click", async () => {
       const action = state.autoMode === true ? "turn_off" : "turn_on";
@@ -1254,6 +1741,11 @@
     $("cancelAllTimersBtn").addEventListener("click", async () => {
       const res = await cancelAllTimersCmd();
       if (!res.ok) showError(res.error);
+    });
+    $("juneTimerCancel").addEventListener("click", async () => {
+      const ch = Number($("juneTimerCancel").dataset.ch || "0");
+      const res = ch === 9 ? await cancelAllTimersCmd() : await cancelTimerCmd(ch);
+      if (res.ok) showToast("Timer cancelled", "ok");
     });
     $("detailsToggle").addEventListener("click", () => {
       const open = $("detailsBody").classList.toggle("open");
@@ -1271,41 +1763,105 @@
     });
     $("errClose").addEventListener("click", clearError);
     $("authBtn").addEventListener("click", () => {
-      setView("june");
-      addMsg("bot", "Login is enforced on the ESP32 using HTTP Basic Auth for the page, scripts, live events, timers, and all switch commands.");
+      showToast("Protected by Ryvo login", "ok");
     });
 
-    // Voice controls
-    $("voiceSettingsBtn").addEventListener("click", () => {
-      const open = $("voiceDrawer").classList.toggle("open");
-      $("voiceSettingsBtn").classList.toggle("active", open);
-      $("voiceSettingsBtn").setAttribute("aria-expanded", String(open));
-      if (open) populateVoices();
+    // Unified Settings sheet
+    $("openSettingsBtn").addEventListener("click", openSettings);
+    $("closeSettingsBtn").addEventListener("click", closeSettings);
+    $("settingsBackdrop").addEventListener("click", (e) => {
+      if (e.target === $("settingsBackdrop")) closeSettings();
     });
-    $("ttsBtn").addEventListener("click", () => {
+    $("saveSwitchesBtn").addEventListener("click", () => saveSwitchesToEsp(state.draftNames, state.draftHidden));
+    $("resetSwitchesBtn").addEventListener("click", async () => {
+      state.draftNames = [...DEFAULT_NAMES];
+      state.draftHidden = Array(8).fill(false);
+      renderSwitchEditor();
+      await saveSwitchesToEsp(state.draftNames, state.draftHidden);
+    });
+    $("segLight").addEventListener("click", () => setTheme("light", true));
+    $("segDark").addEventListener("click", () => setTheme("dark", true));
+
+    // Voice controls
+    $("speakToggle").addEventListener("click", () => {
       const nextMuted = !voice.getPrefs().muted;
       voice.setPrefs({ muted: nextMuted });
-      updateMuteBtn();
+      updateSpeakToggle();
+      verifyVoiceSaved();
     });
     $("voiceSelect").addEventListener("change", () => {
       voice.setPrefs({ voiceURI: $("voiceSelect").value });
       populateVoices();
+      verifyVoiceSaved();
     });
     $("rateSlider").addEventListener("input", () => {
       const r = Number($("rateSlider").value);
       $("rateReadout").textContent = r.toFixed(2) + "×";
       voice.setPrefs({ rate: r });
     });
+    $("rateSlider").addEventListener("change", verifyVoiceSaved);
     $("pitchSlider").addEventListener("input", () => {
       const p = Number($("pitchSlider").value);
       $("pitchReadout").textContent = p.toFixed(2);
       voice.setPrefs({ pitch: p });
     });
+    $("pitchSlider").addEventListener("change", verifyVoiceSaved);
     $("previewVoiceBtn").addEventListener("click", () => voice.preview());
     $("stopSpeechBtn").addEventListener("click", () => voice.stop());
-
     voice.onVoicesChange(populateVoices);
 
+    // AI controls
+    $("aiSaveBtn").addEventListener("click", () => {
+      const k = $("aiKeyInput").value.trim();
+      const savedModel = gemini.setModel($("aiModelInput").value);
+      $("aiModelInput").value = savedModel;
+      const modelErr = gemini.getLastStorageError();
+      if (k) {
+        const ok = gemini.setKey(k);
+        if (ok) {
+          $("aiKeyInput").value = "";
+          $("aiNote").textContent = "Key saved in this browser. Calls go straight to Google over HTTPS.";
+          showToast("Saved in this browser", "ok");
+        } else {
+          $("aiNote").textContent = gemini.getLastStorageError() || "Couldn't save API key.";
+          showToast("Couldn't save key", "err");
+        }
+      } else if (modelErr) {
+        $("aiNote").textContent = modelErr;
+        showToast("Couldn't save model", "err");
+      } else {
+        $("aiNote").textContent = gemini.hasKey()
+          ? `Model saved (${savedModel}).`
+          : "Paste a Gemini API key to turn on AI chat.";
+        showToast("Saved", "ok");
+      }
+      syncAiControls();
+    });
+    $("aiRemoveBtn").addEventListener("click", () => {
+      const ok = gemini.removeKey();
+      $("aiKeyInput").value = "";
+      $("aiNote").textContent = ok
+        ? "API key removed from this browser."
+        : (gemini.getLastStorageError() || "Couldn't remove key.");
+      showToast(ok ? "Key removed" : "Couldn't remove key", ok ? "ok" : "err");
+      syncAiControls();
+    });
+
+    // Clear chat history
+    $("clearChatBtn").addEventListener("click", () => {
+      state.chatHistory = [];
+      gemini.clearHistory();
+      try {
+        localStorage.removeItem(CHAT_KEY);
+        updateHistCount();
+        renderChatHistory();
+        showToast("Chat cleared", "ok");
+      } catch {
+        showToast("Couldn't clear saved chat", "err");
+      }
+    });
+
+    // Composer
     $("chatSend").addEventListener("click", () => {
       const v = $("chatInput").value;
       $("chatInput").value = "";
@@ -1320,12 +1876,16 @@
       }
     });
 
+    // Mobile view switch
     function setView(v) {
       state.view = v;
       $("tabRoom").classList.toggle("active", v === "room");
       $("tabJune").classList.toggle("active", v === "june");
       $("roomPane").classList.toggle("hidden-pane", v !== "room");
       $("junePane").classList.toggle("hidden-pane", v !== "june");
+      if (v === "june") {
+        $("chatLog").scrollTop = $("chatLog").scrollHeight;
+      }
     }
     $("tabRoom").addEventListener("click", () => setView("room"));
     $("tabJune").addEventListener("click", () => setView("june"));
@@ -1333,21 +1893,21 @@
 
   function start() {
     buildUI();
-    setTheme(state.theme);
+    setTheme(state.theme, false);
     syncVoiceControls();
+    syncAiControls();
     renderTelemetry();
     renderPlate();
     renderTimers();
+    renderChatHistory();
     wireEvents();
     setupMic();
-    addMsg("bot", "Hi, I'm June. I run right here from your ESP32 with no PC needed. Ask me to switch things, set a timer, or check the time.");
     startSSE();
 
     setTimeout(() => {
       if (!state.gotAnyState) sequentialFallbackRefresh();
     }, 4000);
 
-    // Smooth 1s countdown display for active ESP32 timers (synced every 5s via SSE)
     setInterval(() => {
       if (state.timers.length > 0) renderTimers();
     }, 1000);

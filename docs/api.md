@@ -10,7 +10,7 @@ Reference for the ESPHome 2026.6.5 web server on `ryvo-room1` (`192.168.0.225`, 
 
 - **Firmware version:** ESPHome `2026.6.5` (`esp-idf`, `esp32dev` / WROOM-32)
 - **Web server:** port `80`, `version: 2`, `local: false`, `css_url: ""`, `js_url: ""`, `css_include: ../web/ryvo.css`, `js_include: ../web/ryvo.js`, `log: false`, `ota: false` (no external CDN, server, or PC required; OTA stays on native `esphome` port `3232` with `ota_password`)
-- **Compiled size:** `967,551 B` (`52.7%` of `1,835,008 B` OTA partition; `RAM 15.2%` / `49,756 B`; `867,457 B` free OTA headroom)
+- **Compiled size:** `983,559 B` (`53.6%` of `1,835,008 B` OTA partition; `RAM 15.3%` / `50,084 B`; `851,449 B` free OTA headroom)
 - **Authentication:** HTTP Basic Auth (`Authorization: Basic ...`, `web_username` / `web_password`) protecting page, assets, SSE stream, and commands
 - **Fallback hotspot (unauthenticated captive portal):** `http://192.168.4.1/` when Wi-Fi is unreachable
 - **Native encrypted API:** TCP port `6053` (`api_encryption_key`)
@@ -107,6 +107,15 @@ Timers run directly on the ESP32 (`interval: 1s`, non-restoring `globals:`) so t
 | `button` `Timer Cancel All` | `POST .../press` | Clears all 8 timer slots immediately |
 | `text_sensor` `Active Timers` | JSON array | Compact `[{"ch":2,"act":0,"rem":595}]`, pushed on change and every `5 s` while active |
 
+### Persistent Room Config (ESP32 NVS, Authenticated)
+
+Stored in ESP32 NVS flash with immediate `sync_nvs_soon` flush (`100 ms` delay + `global_preferences->sync()`) so changes survive an ESP32 restart and sync live to every connected phone via `/events`. All relays and `Auto Mode` still force `ALWAYS_OFF` after a restart.
+
+| Domain & Entity Name | Values | Purpose |
+| --- | --- | --- |
+| `text` `Switch Names` | Pipe-delimited (`max_length: 200`) | 8 friendly switch labels shared across all phones |
+| `number` `Hidden Switches` | Bitmask `0–255` | Bit `i` hides switch `i+1` on the Room Plate (June still controls it by number/name) |
+
 ### Server-Sent Events (Live Stream)
 
 - `GET /events` — ESPHome SSE stream emitting `ping` (`log: false`) and `state` events (`name_id`, `value`, `state`) used by the custom UI for live updates (authenticated).
@@ -114,8 +123,8 @@ Timers run directly on the ESP32 (`interval: 1s`, non-restoring `globals:`) so t
 ### Embedded Custom Assets
 
 - `GET /` — minimal `191 B` HTML loader referencing `/0.css`, `/0.js`, and `<esp-app></esp-app>` (authenticated)
-- `GET /0.css` — gzipped `firmware/web/ryvo.css` (`3,696 B` gzip / `18,678 B` raw, authenticated)
-- `GET /0.js` — gzipped `firmware/web/ryvo.js` (`~24.9 KB` gzip / `~79.5 KB` raw, authenticated), bundled from `firmware/web/src/{june_nlu.js,ryvo_voice.js,ryvo_app.js}` via `node june/build_web.mjs`. Includes Room Plate UI, light/dark theme toggle, editable friendly names (`localStorage`), ESP32 active timer strip, voice picker (preferring natural `en-IN` voices, preview, speed & pitch sliders, mute, interrupt-on-send, emoji/symbol sanitizer), and JUNE natural-language multi-action/context/negation/timer engine with confirmation before turning all 8 switches ON (immediate or timed).
+- `GET /0.css` — gzipped `firmware/web/ryvo.css` (`4,608 B` gzip / `24,528 B` raw, authenticated)
+- `GET /0.js` — gzipped `firmware/web/ryvo.js` (`34,974 B` gzip / `123,230 B` raw, authenticated), bundled from `firmware/web/src/{june_nlu.js,ryvo_voice.js,ryvo_gemini.js,ryvo_app.js}` via `node june/build_web.mjs`. Keeps the Room Plate layout intact (hiding spares marked hidden in ESP32 NVS) while simplifying **June's** pane (slim header with dot + Settings gear, no shortcut chips or technical text, fixed bottom input, unified Settings sheet, verified `localStorage` saving for last 50 chat messages, theme, voice settings, and Gemini key/model, plus live AI status badge and `Saved`/error toasts).
 
 ---
 
