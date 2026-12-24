@@ -1,0 +1,80 @@
+// Firmware configuration invariants for Ryvo Room 1.
+//
+// These tests pin down the substitutions and safety settings that the
+// browser UI and docs rely on. They intentionally read the YAML as text
+// (no YAML parser dependency) and check exact, human-reviewed lines.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const read = (p) => fs.readFileSync(path.resolve(__dirname, "..", p), "utf8");
+
+const nodeYaml = read("firmware/nodes/ryvo-room1-full.yaml");
+const moduleYaml = read("firmware/modules/all.yaml");
+const baseYaml = read("firmware/common/base.yaml");
+
+let passed = 0;
+function test(name, fn) {
+  fn();
+  passed++;
+}
+
+// --- MQ-2 divider ------------------------------------------------------
+// Room 1 uses a 10k/20k divider (5V module output -> 3.33V at GPIO34),
+// so the displayed voltage must be scaled back up by 30/20 = 1.5.
+test("mq2_divider_ratio is 1.5 for the 10k/20k divider", () => {
+  const m = /mq2_divider_ratio:\s*"([0-9.]+)"/.exec(nodeYaml);
+  assert.ok(m, "mq2_divider_ratio substitution missing from ryvo-room1-full.yaml");
+  assert.equal(m[1], "1.5", "10k/20k divider requires 1.5 (raw pin voltage * 1.5 = module AO voltage)");
+});
+
+// --- Relay pins and boot safety ---------------------------------------
+const PINS = ["GPIO16", "GPIO17", "GPIO18", "GPIO19", "GPIO23", "GPIO25", "GPIO26", "GPIO33"];
+test("relay pins match the documented Room 1 wiring", () => {
+  const ids = ["relay_1", "relay_2", "relay_3", "relay_4", "relay_5", "relay_6", "relay_7", "relay_8"];
+  for (let i = 0; i < 8; i++) {
+    const re = new RegExp(`id: ${ids[i]}[\\s\\S]*?number: ${PINS[i]}[\\s\\S]*?restore_mode: ALWAYS_OFF`);
+    assert.ok(re.test(moduleYaml), `${ids[i]} must be on ${PINS[i]} and ALWAYS_OFF`);
+  }
+});
+
+test("all switches and Auto Mode start ALWAYS_OFF", () => {
+  assert.equal((moduleYaml.match(/restore_mode: ALWAYS_OFF/g) || []).length, 9, "8 relays + Auto Mode");
+});
+
+// --- Offline resilience -------------------------------------------------
+test("node never reboots on lost Wi-Fi or missing API client", () => {
+  assert.match(baseYaml, /reboot_timeout: 0s/g);
+  assert.equal((baseYaml.match(/reboot_timeout: 0s/g) || []).length, 2, "wifi + api reboot_timeout: 0s");
+});
+
+test("OTA, captive portal and safe mode stay enabled", () => {
+  assert.match(baseYaml, /captive_portal:/);
+  assert.match(baseYaml, /safe_mode:/);
+  assert.match(baseYaml, /platform: esphome/);
+});
+
+// --- NVS-backed configuration limits -------------------------------------
+// Switch Names is a text entity with max_length 200 (BYTES, not chars).
+// The browser must enforce this limit because ESPHome silently drops
+// over-long values (TextCall::validate_) while still returning HTTP 200.
+test("Switch Names text entity is capped at 200 bytes", () => {
+  const m = /id: switch_names_cfg[\s\S]*?max_length: (\d+)/.exec(moduleYaml);
+  assert.ok(m, "switch_names_cfg max_length missing");
+  assert.equal(m[1], "200");
+});
+
+test("routine slots are capped at 255 bytes and there are six", () => {
+  const slots = moduleYaml.match(/id: routine_slot_[1-6][\s\S]*?max_length: 255/g) || [];
+  assert.equal(slots.length, 6);
+});
+
+// --- Timer engine ---------------------------------------------------------
+test("timer engine has 8 non-restoring slots", () => {
+  assert.match(moduleYaml, /id: timer_rem_arr[\s\S]*?restore_value: false[\s\S]*?'\{0, 0, 0, 0, 0, 0, 0, 0\}'/);
+  assert.match(moduleYaml, /id: timer_act_arr[\s\S]*?restore_value: false[\s\S]*?'\{-1, -1, -1, -1, -1, -1, -1, -1\}'/);
+});
+
+console.log(`PASS: ${passed} firmware config tests passed (0 failed).`);

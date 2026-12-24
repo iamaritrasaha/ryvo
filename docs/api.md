@@ -75,7 +75,7 @@ Endpoints:
 | `room_temperature` | `Room Temperature` | I2C BME280 (`SDA 21`, `SCL 22`, `${bme280_address}`, default `0x76`) | Feeds Auto Mode fan control when connected; ignored when `NAN`/failed |
 | `room_humidity` | `Room Humidity` | I2C BME280 | Relative humidity (%) |
 | `room_pressure` | `Room Pressure` | I2C BME280 | Barometric pressure (hPa) |
-| `mq2_voltage` | `MQ-2 Voltage` | ADC `GPIO34` (`12db`, 5 samples, via divider) | **Indicator only — controls nothing.** Multiplier `${mq2_divider_ratio}` defaults to `1.0` (raw pin voltage) |
+| `mq2_voltage` | `MQ-2 Voltage` | ADC `GPIO34` (`12db`, 5 samples, via divider) | **Indicator only — controls nothing.** Multiplier `${mq2_divider_ratio}` is `1.5` (10k/20k divider: pin voltage x 1.5 = module AO voltage) |
 | `wifi_rssi` | `WiFi Signal` | internal | RSSI (dBm) |
 
 Endpoints:

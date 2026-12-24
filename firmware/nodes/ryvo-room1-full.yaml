@@ -32,8 +32,8 @@ substitutions:
 
   # Voltage divider multiplier for MQ-2 AO -> GPIO34.
   # 1.0 = reports raw voltage at GPIO34 after divider.
-  # Set to 1.5 for 10k/20k (5V -> 3.33V) or 2.0 for 10k/10k (5V -> 2.5V).
-  mq2_divider_ratio: "1.0"
+  # 1.5 for 10k/20k (5V -> 3.33V), 2.0 for 10k/10k (5V -> 2.5V).
+  mq2_divider_ratio: "1.5"
 
   # Auto mode defaults (Auto Mode itself always starts OFF at boot).
   fan_temp_on_default: "28.0"

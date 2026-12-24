@@ -9,7 +9,7 @@
 #   relay_active_low:    "true" (active-low opto board) or "false"
 #   bme280_address:      "0x76" (or "0x77" depending on breakout SDO)
 #   mcp23017_address:    "0x20" (A0=A1=A2=GND)
-#   mq2_divider_ratio:   "1.0"  (1.5 for 10k/20k, 2.0 for 10k/10k)
+#   mq2_divider_ratio:   "1.5"  (10k/20k divider; 1.0 raw, 2.0 for 10k/10k)
 #   fan_temp_on_default: "28.0" (C, auto-mode fan threshold)
 #   motion_hold_default: "60"   (s, auto-mode light hold after motion)
 #

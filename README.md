@@ -163,7 +163,7 @@ Do not connect MQ-2 AO directly to GPIO34 if it can exceed 3.3 V. The diagram sh
 4. MQ-2 GND and ESP32 GND must be common.
 5. Power the MQ-2 module according to its specifications. Many MQ-2 boards use 5 V.
 
-With this exact divider, set `mq2_divider_ratio: "1.5"` in `firmware/nodes/ryvo-room1-full.yaml` so the displayed voltage is scaled back to the module AO voltage. The current default is `"1.0"`, so it will not compensate for this divider until you change it.
+With this exact divider, `mq2_divider_ratio` must be `1.5` in `firmware/nodes/ryvo-room1-full.yaml` so the displayed voltage is scaled back to the module AO voltage. It is set to `1.5` for this wiring; change it only if you change the divider.
 
 GPIO34 is input-only and is used only for this analog reading. The MQ-2 value is an uncalibrated voltage indicator. It is not a gas alarm, certified detector, or safety device, and it controls nothing.
 
