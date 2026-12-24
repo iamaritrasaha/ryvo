@@ -330,6 +330,19 @@ test("voice notes exist for both languages", () => {
   assert.ok(/passwords or keys/.test(Lang.secretRefusal("en")));
 });
 
+test("configured names survive translation: renamed switch works in bengali", () => {
+  const bnNames = ["Light", "পাখি", "Spare 3", "Spare 4", "Spare 5", "Spare 6", "Spare 7", "Spare 8"];
+  // The dictionary maps পাখা->fan, but পাখি as a NAME must stay verbatim for the NLU.
+  const p = pipeline("পাখি চালু করো", { names: bnNames });
+  assert.deepEqual(p.out.actions, [{ type: "switch", idx: 1, action: "turn_on" }], JSON.stringify(p.out.actions));
+  assert.ok(isBn(p.reply.text) && /পাখি/.test(p.reply.text), p.reply.text);
+
+  // Multi-word bengali name must not be torn apart by token translation.
+  const mw = ["Light", "Fan", "বিছানার পাখা", "Spare 4", "Spare 5", "Spare 6", "Spare 7", "Spare 8"];
+  const p2 = pipeline("বিছানার পাখা চালু করো", { names: mw });
+  assert.deepEqual(p2.out.actions, [{ type: "switch", idx: 2, action: "turn_on" }], JSON.stringify(p2.out.actions));
+});
+
 // Size report
 const rawBytes = Buffer.byteLength(langSrc, "utf8");
 assert.ok(rawBytes <= 42000, `File too large: ${rawBytes} bytes`);

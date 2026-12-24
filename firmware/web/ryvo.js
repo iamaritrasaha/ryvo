@@ -203,7 +203,8 @@ return jn(p);
 function resB(t,ns){
 let w=` ${t} `,xs=[],oor=0,ab=null;const by={};
 ns.forEach((n,i)=>{const k=n.toLowerCase().trim();if(k&&!/^relay \d+$/.test(k))(by[k]=by[k]||[]).push(i)});
-Object.keys(by).sort((a,b)=>b.length-a.length).forEach(k=>{const r=R(`\\b${k.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")}\\b`,"g");for(let m;(m=r.exec(w));){by[k].length>1?ab={t:"n",n:ns[by[k][0]],c:by[k]}:xs.push(by[k][0]);w=w.slice(0,m.index)+sp(m[0].length)+w.slice(m.index+m[0].length);r.lastIndex=m.index+m[0].length}});
+const NB0="(?<![\\p{L}\\p{N}\\p{M}])",NB1="(?![\\p{L}\\p{N}\\p{M}])";
+Object.keys(by).sort((a,b)=>b.length-a.length).forEach(k=>{const r=R(`${NB0}${k.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")}${NB1}`,"gu");for(let m;(m=r.exec(w));){by[k].length>1?ab={t:"n",n:ns[by[k][0]],c:by[k]}:xs.push(by[k][0]);w=w.slice(0,m.index)+sp(m[0].length)+w.slice(m.index+m[0].length);r.lastIndex=m.index+m[0].length}});
 const sub=(r,f)=>w=w.replace(r,(z,...a)=>(f(...a),sp(z.length)));
 sub(R_RNG,(a,b)=>a<1||a>8||b<1||b>8||+b<+a?oor=1:ALL.slice(a-1,+b).forEach(i=>xs.push(i)));
 sub(R_TYP,d=>xs.push(TY[d]-1));sub(R_ORD,d=>xs.push(NUM[d]-1));
@@ -460,10 +461,27 @@ for(const k in PRE){if(k.length>=3&&lw.startsWith(k))return PRE[k]}
 return null;
 }
 
-function toEnglish(raw){
+// Mask configured switch names (case-insensitive, Unicode word bounds) so
+// the dictionary below never translates a word the user chose as a name.
+// e.g. a switch renamed to "পাখি" must reach the NLU as "পাখি", not "fan".
+function nameMask(t,names){
+const uniq=[...new Set((A(names)?names:[]).map(n=>String(n||"").trim().toLowerCase()).filter(Boolean))].sort((a,b)=>b.length-a.length);
+if(!uniq.length||!t)return null;
+const esc=s=>s.replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
+const pairs=[];
+for(const n of uniq){
+const re=new RegExp(`(?<![\\p{L}\\p{N}\\p{M}])${esc(n)}(?![\\p{L}\\p{N}\\p{M}])`,"giu");
+t=t.replace(re,()=>{const s=`\uE000${pairs.length}\uE001`;pairs.push([s,n]);return s});
+}
+return pairs.length?{t,restore:x=>{for(const[s,n]of pairs)x=x.split(s).join(n);return x}}:null;
+}
+
+function toEnglish(raw,names){
 let t=String(raw||"").trim();
 if(!t)return null;
 t=convDig(t);
+const mask=nameMask(t,names);
+if(mask)t=mask.t;
 for(const[re,rep]of PH)t=typeof rep==="function"?t.replace(re,rep):t.replace(re,rep);
 const parts=t.split(/(\s+)/);
 const out=[];
@@ -480,6 +498,7 @@ out.push(e1+rep+e2);
 t=out.join("").replace(/\s+/g," ").trim();
 t=t.replace(/(?:^|(?<=\s))(?:am|pm)\s+(\d{1,2})(?::(\d{2}))?(?=\s|$)/g,(m,a,h,mm)=>`${h}:${mm||"00"} ${a}`);
 t=t.replace(/\bwhat\s+(on|off)\s+is\b/gi,"what is $1");
+if(mask)t=mask.restore(t);
 return t||null;
 }
 
@@ -750,7 +769,7 @@ if(cancelW(raw,l))return{lang:l,script:d.script,text:"cancel",meta:{confirmMappe
 }
 if(d.lang==="en")return{...base,text:String(raw||"").trim(),meta:null};
 if(creatorQ(raw))return{...base,text:"who made you",meta:{creator:true}};
-const norm=toEnglish(raw);
+const norm=toEnglish(raw,namesOf(ctx));
 if(!norm)return{...base,text:null,meta:null};
 const m=metaOf(norm);
 if(m.remember)m.memTextRaw=memTextRaw(raw)||norm.replace(/^.*?\bremember\b(?:\s+(?:that|this|it))?[\s,:]*/,"").trim();

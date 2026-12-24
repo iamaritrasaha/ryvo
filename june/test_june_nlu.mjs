@@ -977,6 +977,39 @@ test("routine: step count cap", () => {
   assert.ok(/16 steps/i.test(r.reply), r.reply);
 });
 
+// ---------------------------------------------------------------------------
+// Unicode switch names: JS \b is ASCII-only, so non-ASCII names need
+// Unicode word boundaries. A switch renamed to "পাখি" must match by name.
+// ---------------------------------------------------------------------------
+test("unicode names: bengali-named switch matches by name", () => {
+  const names = ["Light", "পাখি", "Spare 3", "Spare 4", "Spare 5", "Spare 6", "Spare 7", "Spare 8"];
+  const r = run("turn on পাখি", { names });
+  assert.deepEqual(r.actions, [{ type: "switch", idx: 1, action: "turn_on" }], r.reply);
+});
+
+test("unicode names: hindi-named switch matches by name", () => {
+  const names = ["Light", "चंदा", "Spare 3", "Spare 4", "Spare 5", "Spare 6", "Spare 7", "Spare 8"];
+  const r = run("चंदा off", { names });
+  assert.deepEqual(r.actions, [{ type: "switch", idx: 1, action: "turn_off" }], r.reply);
+});
+
+test("unicode names: multi-word bengali name matches as a phrase", () => {
+  const names = ["Light", "Fan", "বিছানার পাখা", "Spare 4", "Spare 5", "Spare 6", "Spare 7", "Spare 8"];
+  const r = run("turn on বিছানার পাখা please", { names });
+  assert.deepEqual(r.actions, [{ type: "switch", idx: 2, action: "turn_on" }], r.reply);
+});
+
+test("unicode names: name embedded inside a longer word does not match", () => {
+  const names = ["Light", "পাখি", "Spare 3", "Spare 4", "Spare 5", "Spare 6", "Spare 7", "Spare 8"];
+  const r = run("turn on পাখিটা", { names }); // পাখি + টা suffix is a different word
+  assert.equal(r.actions.length, 0, r.reply);
+});
+
+test("unicode names: ascii names still match with punctuation around them", () => {
+  const r = run('turn on "guest room light" now', { names: ["Light", "Fan", "Guest Room Light", "Spare 4", "Spare 5", "Spare 6", "Spare 7", "Spare 8"] });
+  assert.deepEqual(r.actions, [{ type: "switch", idx: 2, action: "turn_on" }], r.reply);
+});
+
 // Size report
 // ---------------------------------------------------------------------------
 const rawBytes = Buffer.byteLength(src, "utf8");

@@ -202,7 +202,8 @@ return jn(p);
 function resB(t,ns){
 let w=` ${t} `,xs=[],oor=0,ab=null;const by={};
 ns.forEach((n,i)=>{const k=n.toLowerCase().trim();if(k&&!/^relay \d+$/.test(k))(by[k]=by[k]||[]).push(i)});
-Object.keys(by).sort((a,b)=>b.length-a.length).forEach(k=>{const r=R(`\\b${k.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")}\\b`,"g");for(let m;(m=r.exec(w));){by[k].length>1?ab={t:"n",n:ns[by[k][0]],c:by[k]}:xs.push(by[k][0]);w=w.slice(0,m.index)+sp(m[0].length)+w.slice(m.index+m[0].length);r.lastIndex=m.index+m[0].length}});
+const NB0="(?<![\\p{L}\\p{N}\\p{M}])",NB1="(?![\\p{L}\\p{N}\\p{M}])";
+Object.keys(by).sort((a,b)=>b.length-a.length).forEach(k=>{const r=R(`${NB0}${k.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")}${NB1}`,"gu");for(let m;(m=r.exec(w));){by[k].length>1?ab={t:"n",n:ns[by[k][0]],c:by[k]}:xs.push(by[k][0]);w=w.slice(0,m.index)+sp(m[0].length)+w.slice(m.index+m[0].length);r.lastIndex=m.index+m[0].length}});
 const sub=(r,f)=>w=w.replace(r,(z,...a)=>(f(...a),sp(z.length)));
 sub(R_RNG,(a,b)=>a<1||a>8||b<1||b>8||+b<+a?oor=1:ALL.slice(a-1,+b).forEach(i=>xs.push(i)));
 sub(R_TYP,d=>xs.push(TY[d]-1));sub(R_ORD,d=>xs.push(NUM[d]-1));
