@@ -117,7 +117,7 @@ Routines are saved and executed entirely on the ESP32 (`interval: 1s` engine), s
 | `text` `Routine Slot 1` … `Routine Slot 6` | `max_length: 255`, NVS-restored (`sync_nvs_soon`) | Routine definition wire string (format below); empty string = free slot |
 | `button` `Routine Run 1` … `Routine Run 6` | `POST .../press` | Requests that slot's routine; the 1 s engine validates it before acting |
 | `button` `Routine Stop` | `POST .../press` | Stops the running routine and clears its pending delay |
-| `text_sensor` `Routine State` | JSON, pushed on change and every `5 s` while running | `{"sync":1,"clk":"22:31:05","run":null}` or `{"sync":1,"clk":"22:31:05","run":{"slot":0,"name":"good night","step":1,"of":4,"wait":3599}}` (`sync` = SNTP clock valid) |
+| `text_sensor` `Routine State` | JSON, pushed on change, every `5 s` while running and once a minute while idle | `{"sync":1,"clk":"22:31:05","run":null}` or `{"sync":1,"clk":"22:31:05","run":{"slot":0,"name":"good night","step":1,"of":4,"wait":3599}}` (`sync` = SNTP clock valid; the idle minute publish keeps the UI's copy of the node clock fresh) |
 
 Wire format: `name|sched|steps`
 
@@ -166,7 +166,7 @@ June parses these locally in the browser — zero API quota, no internet needed 
 - **Timers (ESP32-run):** `"fan off in 10 minutes"`, `"set a timer for relay 2 off in 10 minutes"`, `"turn off everything in 5 minutes"` and `"all on in 10 minutes"` (both ask confirmation), `"cancel fan timer"`, `"cancel all timers"`, `"any timers running?"`
 - **Memory (this browser only):** `"remember that the fan is above my desk"`, `"what do you remember"`, `"forget that"`, `"forget the fan memory"` (asks when ambiguous); view, edit, and delete in Settings. June refuses to store anything that looks like a password, key, or token — in English, Hindi, or Bengali — and says so.
 - **Routines:** `"create a routine called good night: light off, fan on, fan off after 1 hour"` with an optional schedule (`"every day at 10:30 pm"`, `"weekdays at 6:30 am"`, `"weekends at 9 am"`, `"monday at 7am"`); `"run good night"`, `"what routines do i have"`, `"delete routine good night"`, `"cancel the routine"`. All-on steps are refused (`"create a routine called blast: turn everything on"` asks you to tap the confirmation instead). Bare `"good night"` still means the all-off sleep shortcut; routines need `"run good night"`. Create, edit, run, and delete also work from Settings.
-- **Status / sensors:** `"status"`, `"temperature"`, `"humidity"`, `"what time is it"` (shown only after SNTP sync)
+- **Status / sensors:** `"status"`, `"temperature"`, `"humidity"`, `"what time is it"` (answered from the ESP32's SNTP clock while it is synced and fresh, falling back to the phone clock)
 - **Identity:** `"who made you"` — June knows she was made by Aritra Saha, who goes by Hrik.
 
 ---

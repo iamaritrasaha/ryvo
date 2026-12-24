@@ -1070,6 +1070,25 @@ test("routine editor helpers keep exact seconds through edits (B9)", () => {
   assert.deepEqual(NLU.routineToDraftSteps(null), [{ kind: "switch", ch: 1, act: 0 }], "new routine default draft");
 });
 
+test("applyNodeClock maps the ESP32 clock onto a Date (B12)", () => {
+  const d = new Date(2026, 11, 24, 1, 2, 3, 500);
+  const out = NLU.applyNodeClock(d, "22:31:05");
+  assert.equal(out.getHours(), 22);
+  assert.equal(out.getMinutes(), 31);
+  assert.equal(out.getSeconds(), 5);
+  assert.equal(out.getFullYear(), 2026, "date part is preserved");
+  // HH:MM without seconds zeroes the seconds
+  const d2 = NLU.applyNodeClock(new Date(2026, 11, 24, 1, 2, 3, 500), "09:05");
+  assert.equal(d2.getHours(), 9);
+  assert.equal(d2.getMinutes(), 5);
+  assert.equal(d2.getSeconds(), 0);
+  // Invalid clock strings leave the date untouched
+  const d3 = new Date(2026, 11, 24, 1, 2, 3, 500);
+  assert.equal(NLU.applyNodeClock(d3, "25:99"), d3);
+  assert.equal(NLU.applyNodeClock(d3, ""), d3);
+  assert.equal(NLU.applyNodeClock(d3, null), d3);
+});
+
 // Size report
 // ---------------------------------------------------------------------------
 const rawBytes = Buffer.byteLength(src, "utf8");

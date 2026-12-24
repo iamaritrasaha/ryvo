@@ -70,6 +70,15 @@ const DN_FULL=["mon","tues","weds","thurs","fri","sat","sun"];
 const DN_ABBR=["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
 const DI={mon:0,monday:0,tue:1,tues:1,tuesday:1,wed:2,weds:2,wednesday:2,thu:3,thur:3,thurs:3,thursday:3,fri:4,friday:4,sat:5,saturday:5,sun:6,sunday:6};
 const byteLen=s=>{let n=0;for(let i=0;i<s.length;i++){const c=s.codePointAt(i);n+=c<=0x7f?1:c<=0x7ff?2:c<=0xffff?3:4;if(c>0xffff)i++}return n};
+// Applies an ESP32 "HH:MM[:SS]" clock string onto a Date (B12), so June's
+// time answer comes from the node's SNTP clock, not a wrong phone clock.
+function applyNodeClock(d,clk){
+const m=/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(String(clk==null?"":clk).trim());
+if(!m)return d;
+const h=+m[1],mi=+m[2],s=m[3]?+m[3]:0;
+if(h>=0&&h<24&&mi>=0&&mi<60&&s>=0&&s<60)d.setHours(h,mi,s,0);
+return d;
+}
 function fmt12(t){const[h,m]=t.split(":").map(Number),ap=h>=12?"PM":"AM";return`${h%12||12}:${String(m).padStart(2,"0")} ${ap}`}
 function daysDesc(d){if(d==null||d===127)return"every day";if(d===31)return"weekdays";if(d===96)return"weekends";const o=[];for(let i=0;i<7;i++)if(d&(1<<i))o.push(DN_ABBR[i]);return o.length===7?"every day":o.join(", ")}
 function describeSteps(st,ns){return st.map(s=>s.wait?`wait ${formatDuration(s.wait)}`:s.ch===0?"everything off":`${ns[s.ch-1]||"Switch "+s.ch} ${s.act?"on":"off"}`).join(", ")}
@@ -367,5 +376,5 @@ if(needsConfirmation){actions=[];const p=mem.pendingConfirm;rep=[p&&p.type==="ti
 return done(undefined,!(fbHit&&rep.length===1&&!actions.length&&!needsConfirmation));
 }
 const w=(rx)=>(t)=>rx.test(String(t??"").trim().toLowerCase().replace(/[.!?,;:।]+$/,""));
-G.RyvoNLU={process,createMemory,parseDuration,formatDuration,encodeRoutine,decodeRoutine,routineToDraftSteps,draftStepsToWire,parseSchedule,parseRoutineSteps,describeSteps,describeRoutine,fmt12,daysDesc,byteLen,isConfirmWord:w(R_CFM),isCancelWord:w(R_CAN),ROUTINE_LIMITS:{steps:RT_STEPS,wait:RT_WAIT,len:RT_LEN,slots:RT_SLOTS}};
+G.RyvoNLU={process,createMemory,parseDuration,formatDuration,encodeRoutine,decodeRoutine,routineToDraftSteps,draftStepsToWire,parseSchedule,parseRoutineSteps,describeSteps,describeRoutine,fmt12,daysDesc,byteLen,applyNodeClock,isConfirmWord:w(R_CFM),isCancelWord:w(R_CAN),ROUTINE_LIMITS:{steps:RT_STEPS,wait:RT_WAIT,len:RT_LEN,slots:RT_SLOTS}};
 })(typeof globalThis!=="undefined"?globalThis:window);

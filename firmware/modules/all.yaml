@@ -122,6 +122,10 @@ globals:
     type: int
     restore_value: false
     initial_value: '-1'
+  - id: routine_pub_last_min
+    type: long
+    restore_value: false
+    initial_value: '-1'
   - id: routine_sched_fired
     type: int[6]
     restore_value: false
@@ -1125,4 +1129,11 @@ interval:
             }
           } else {
             id(routine_pub_counter) = 0;
+            // B12: publish once a minute while idle so the UI's copy of
+            // the node clock stays fresh (June answers "what time is it"
+            // from the ESP32's SNTP clock while it is fresh).
+            if (synced && emin > id(routine_pub_last_min)) {
+              id(routine_pub_last_min) = emin;
+              id(publish_routine_state).execute();
+            }
           }

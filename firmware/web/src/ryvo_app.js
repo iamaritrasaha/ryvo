@@ -177,6 +177,7 @@
     routineRunning: null,
     timeSynced: null,
     nodeClock: "",
+    routineStateAt: 0,
     routineBusy: false,
     rtEditSlot: -1,
     rtDraft: null,
@@ -1680,6 +1681,7 @@
         if (parsed && typeof parsed === "object") {
           state.timeSynced = parsed.sync === 1 ? true : parsed.sync === 0 ? false : null;
           state.nodeClock = typeof parsed.clk === "string" ? parsed.clk : "";
+          state.routineStateAt = Date.now();
           state.routineRunning = parsed.run && typeof parsed.run === "object" && Number.isFinite(parsed.run.slot) && parsed.run.slot >= 0 && parsed.run.slot < 6
             ? { slot: parsed.run.slot, name: String(parsed.run.name || ""), step: Number(parsed.run.step) || 0, of: Number(parsed.run.of) || 0, wait: Number(parsed.run.wait) || 0 }
             : null;
@@ -2057,7 +2059,16 @@
       rssi: state.rssi,
       timers: currentTimers(),
       memory: state.juneMemory,
-      now: new Date(),
+      // B12: prefer the ESP32's SNTP clock while it is fresh (the firmware
+      // republishes Routine State every minute when idle), so a wrong phone
+      // clock does not give a wrong time answer.
+      now: (() => {
+        const d = new Date();
+        if (state.timeSynced === true && state.nodeClock && Date.now() - state.routineStateAt < 120000) {
+          NLU.applyNodeClock(d, state.nodeClock);
+        }
+        return d;
+      })(),
       memories: state.memories.map((m) => m && m.text ? m.text : "").filter(Boolean),
       routines: state.routines,
       runningRoutine: state.routineRunning,
