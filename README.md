@@ -353,10 +353,10 @@ Recorded Room 1 build:
 
 | Resource | Usage |
 | --- | ---: |
-| Flash | 1,020,751 B |
-| OTA partition usage | 55.6% |
-| OTA partition free | 814,257 B |
-| RAM | 52,988 B (16.2%) |
+| Flash | 1,026,615 B |
+| OTA partition usage | 55.9% |
+| OTA partition free | 808,393 B |
+| RAM | 53,628 B (16.4%) |
 
 These are recorded build figures, not a guarantee for every future firmware build.
 

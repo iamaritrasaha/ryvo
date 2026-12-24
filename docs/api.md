@@ -10,7 +10,7 @@ Reference for the ESPHome 2026.6.5 web server on `ryvo-room1` (`192.168.0.225`, 
 
 - **Firmware version:** ESPHome `2026.6.5` (`esp-idf`, `esp32dev` / WROOM-32)
 - **Web server:** port `80`, `version: 2`, `local: false`, `css_url: ""`, `js_url: ""`, `css_include: ../web/ryvo.css`, `js_include: ../web/ryvo.js`, `log: false`, `ota: false` (no external CDN, server, or PC required; OTA stays on native `esphome` port `3232` with `ota_password`)
-- **Compiled size:** `1,020,751 B` (`55.6%` of `1,835,008 B` OTA partition; `RAM 16.2%` / `52,988 B`; `814,257 B` free OTA headroom)
+- **Compiled size:** `1,026,615 B` (`55.9%` of `1,835,008 B` OTA partition; `RAM 16.4%` / `53,628 B`; `808,393 B` free OTA headroom)
 - **SNTP time source:** `node_time` (`Asia/Kolkata`). Required by routine daily schedules; the UI shows a "time not synced" warning until the clock is valid, and scheduled routines simply do not fire (nothing is replayed later)
 - **Authentication:** HTTP Basic Auth (`Authorization: Basic ...`, `web_username` / `web_password`) protecting page, assets, SSE stream, and commands
 - **Fallback hotspot (unauthenticated captive portal):** `http://192.168.4.1/` when Wi-Fi is unreachable
