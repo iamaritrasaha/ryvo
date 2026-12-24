@@ -1,23 +1,37 @@
 # Ryvo modules
 
-Reusable configuration blocks, included by the nodes that need them.
-
-Active combined module:
+Shared, board-agnostic feature files. A node composes its feature set by
+listing these in its `packages:` block; nothing here runs until it is
+included. Physical pins, the MCU platform and the ADC live in
+`../boards/`, not here — see the portability test in
+`june/test_firmware_config.mjs`, which fails if any module grows an MCU
+pin or a board-specific platform.
 
 | File | Contains |
 | --- | --- |
-| `all.yaml` | `web_server` (port 80, auth, local v3 UI), `i2c`, `bme280_i2c`, motion (`GPIO27`), MQ-2 indicator (`GPIO34`), 8 relays (`relay_1`–`relay_8`), `mcp23017` wall switches, and `auto_mode` |
+| `relays.yaml` | The 8 relay switches (`relay_1`…`relay_8`, ALWAYS_OFF at boot; pins via board substitutions) |
+| `wall_switches.yaml` | MCP23017 hub + 8 wall-switch inputs + expander health indicator |
+| `sensors.yaml` | BME280 temperature/humidity/pressure, Wi-Fi RSSI, BME freshness global + connectivity indicators |
+| `auto_mode.yaml` | Auto Mode switch, fan/motion parameter numbers, motion input, motion→light and temperature→fan scripts |
+| `timers.yaml` | Countdown timer engine: globals, atomic `Timer Command`, legacy Target/Action/Seconds + Apply, Active Timers JSON, 1 s tick |
+| `routines.yaml` | SNTP time, routine slots, request/queue logic, Run/Stop/Queue Cancel buttons, Routine State JSON, 1 s routine engine |
+| `room_config.yaml` | NVS-persisted switch names + hidden mask, `sync_nvs_soon` |
+| `web_ui.yaml` | Local web server with Basic Auth serving the embedded Ryvo UI + June |
 
-Planned split (optional future refactor):
+Cross-file references work because ESPHome merges every `packages:` file
+into one config and all ids are global (e.g. `timers.yaml` switches
+relays defined in `relays.yaml`; `sensors.yaml` owns `temp_fresh_ms`,
+which `auto_mode.yaml` reads).
 
-| File | Contains | Step |
-| --- | --- | --- |
-| `i2c_bus.yaml` | `i2c:` on SDA GPIO21 / SCL GPIO22 | 3 (sensors) |
-| `bme280.yaml` | `sensor: bme280`, temperature / humidity / pressure | 3 |
-| `mcp23017.yaml` | `mcp23017:` + 8 wall-switch binary sensors | 5 (switches) |
-| `motion.yaml` | HC-SR501 on GPIO27 | 3 |
-| `mq2.yaml` | MQ-2 analog indicator on GPIO34, controls nothing | 3 |
-| `relays.yaml` | 8 relays, stable IDs `relay_1` … `relay_8`, off at boot | 4 (relays) |
-| `automations.yaml` | wall switch → relay logic, motion rules | 6 |
+## Adding a module
 
-Nothing here is executed until a node includes it in its `packages:` block.
+1. Copy the header style of an existing file (why it exists, what safety
+   invariant it carries). Keep it board-agnostic: pins come from
+   `../boards/` substitutions, never literal pin numbers.
+2. Add the file to the node's `packages:` list in
+   `../nodes/ryvo-room1-full.yaml`.
+3. Pin the new invariants in `june/test_firmware_config.mjs` (entity ids,
+   safety settings, and the "no MCU pins in modules" rule).
+4. Validate: `esphome config firmware\nodes\ryvo-room1-full.yaml`, run
+   `node june/test_firmware_config.mjs`, then compile and check the size
+   delta before flashing.

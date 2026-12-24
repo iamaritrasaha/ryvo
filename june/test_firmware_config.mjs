@@ -11,7 +11,18 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const read = (p) => fs.readFileSync(path.resolve(__dirname, "..", p), "utf8");
 
-const moduleYaml = read("firmware/modules/all.yaml");
+// Shared logic is split into per-feature files; most tests treat the whole
+// modules/ directory as one config. Joined in filename order with a
+// `# ==== module: <file> ====` banner (chosen so it cannot collide with
+// the `# ---` section headers the bounded-region regexes look for).
+const modulesDir = path.resolve(__dirname, "..", "firmware", "modules");
+const moduleYaml = fs
+  .readdirSync(modulesDir)
+  .filter((f) => f.endsWith(".yaml"))
+  .sort()
+  .map((f) => `# ==== module: ${f} ====\n` + fs.readFileSync(path.join(modulesDir, f), "utf8"))
+  .join("\n");
+
 const baseYaml = read("firmware/common/base.yaml");
 const boardYaml = read("firmware/boards/esp32-room1.yaml");
 

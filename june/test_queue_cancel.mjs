@@ -18,7 +18,16 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const read = (p) => fs.readFileSync(path.resolve(__dirname, "..", p), "utf8");
 
-const moduleYaml = read("firmware/modules/all.yaml");
+// Shared firmware logic lives in per-feature files under firmware/modules;
+// read the whole directory as one config (see test_firmware_config.mjs).
+const modulesDir = path.resolve(__dirname, "..", "firmware", "modules");
+const moduleYaml = fs
+  .readdirSync(modulesDir)
+  .filter((f) => f.endsWith(".yaml"))
+  .sort()
+  .map((f) => `# ==== module: ${f} ====\n` + fs.readFileSync(path.join(modulesDir, f), "utf8"))
+  .join("\n");
+
 const appSrc = read("firmware/web/src/ryvo_app.js");
 const bundle = read("firmware/web/ryvo.js");
 

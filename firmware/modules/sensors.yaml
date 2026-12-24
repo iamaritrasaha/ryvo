@@ -1,0 +1,54 @@
+# ---------------------------------------------------------------------
+# Room sensors: BME280 (I2C) + Wi-Fi RSSI + freshness bookkeeping.
+# ---------------------------------------------------------------------
+# temp_fresh_ms timestamps the last good BME280 reading: runtime I2C
+# failures do not set is_failed(), and without the timestamp Auto Mode and
+# the connectivity indicator would trust a frozen value forever (B7).
+
+globals:
+
+  # B7: millis() of the last good BME280 temperature reading. Runtime I2C
+  # read failures do NOT set is_failed() (that only reflects boot), and the
+  # last published value would drive Auto Mode forever.
+  - id: temp_fresh_ms
+    type: long
+    restore_value: false
+    initial_value: '0'
+
+# ---------------------------------------------------------------------
+# Sensors: BME280 (I2C) + Wi-Fi. (MQ-2 ADC lives in the board file - the adc platform is board-specific.)
+# ---------------------------------------------------------------------
+sensor:
+  - platform: bme280_i2c
+    id: bme280_sensor
+    i2c_id: bus_a
+    address: ${bme280_address}
+    update_interval: 10s
+    temperature:
+      id: room_temperature
+      name: "Room Temperature"
+      on_value:
+        then:
+          - lambda: 'id(temp_fresh_ms) = millis();'
+          - script.execute: evaluate_fan_auto
+    humidity:
+      id: room_humidity
+      name: "Room Humidity"
+    pressure:
+      id: room_pressure
+      name: "Room Pressure"
+
+
+  - platform: wifi_signal
+    id: wifi_rssi
+    name: "WiFi Signal"
+    update_interval: 60s
+
+binary_sensor:
+  # Hardware health indicators for I2C devices. B7: BME280 health also
+  # requires a recent reading (runtime drop-offs freeze the last value).
+  - platform: template
+    id: bme280_connected
+    name: "BME280 Connected"
+    device_class: connectivity
+    lambda: 'return !id(bme280_sensor).is_failed() && id(temp_fresh_ms) > 0 && (uint32_t) (millis() - id(temp_fresh_ms)) < 90000;'

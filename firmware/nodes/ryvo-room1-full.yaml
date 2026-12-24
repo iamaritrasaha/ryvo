@@ -36,6 +36,15 @@ substitutions:
   motion_hold_default: "60"
 
 packages:
+  # Board profile (ESP32 platform, framework, MCU pins, I2C bus, MQ-2 ADC),
+  # shared services, then one file per feature - see firmware/modules/.
   board: !include ../boards/esp32-room1.yaml
   common: !include ../common/base.yaml
-  all: !include ../modules/all.yaml
+  relays: !include ../modules/relays.yaml
+  wall_switches: !include ../modules/wall_switches.yaml
+  sensors: !include ../modules/sensors.yaml
+  auto_mode: !include ../modules/auto_mode.yaml
+  timers: !include ../modules/timers.yaml
+  routines: !include ../modules/routines.yaml
+  room_config: !include ../modules/room_config.yaml
+  web_ui: !include ../modules/web_ui.yaml

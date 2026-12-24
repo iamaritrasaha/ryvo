@@ -1,0 +1,123 @@
+# ---------------------------------------------------------------------
+# Auto Mode: motion -> light, temperature -> fan (opt-in, off at boot).
+# ---------------------------------------------------------------------
+# Auto Mode itself is a normal switch that starts ALWAYS_OFF; these rules
+# only act while it is ON. The motion input pin comes from the board file.
+
+# ---------------------------------------------------------------------
+# Scripts for Auto Mode (active only when auto_mode switch is ON)
+# and Countdown Timer state publishing
+# ---------------------------------------------------------------------
+script:
+  - id: motion_light_off_timer
+    mode: restart
+    then:
+      - delay: !lambda "return (uint32_t)(id(motion_light_timeout).state * 1000.0f);"
+      - if:
+          condition:
+            and:
+              - switch.is_on: auto_mode
+              - binary_sensor.is_off: motion_sensor
+          then:
+            - switch.turn_off: relay_1
+
+  - id: evaluate_fan_auto
+    mode: single
+    then:
+      - lambda: |-
+          if (!id(auto_mode).state) return;
+          if (id(bme280_sensor).is_failed()) return;
+          // B7: skip decisions on a stale reading (sensor dropped off mid-run).
+          if (id(temp_fresh_ms) == 0 || (uint32_t) (millis() - id(temp_fresh_ms)) > 60000) return;
+          float temp = id(room_temperature).state;
+          if (std::isnan(temp)) return;
+          float on_thresh = id(fan_temp_threshold).state;
+          float off_thresh = on_thresh - 1.5f;
+          if (temp >= on_thresh) {
+            id(relay_2).turn_on();
+          } else if (temp <= off_thresh) {
+            id(relay_2).turn_off();
+          }
+
+
+switch:
+  # Auto mode: OFF at boot. When ON, motion controls Relay 1 (light)
+  # and temperature controls Relay 2 (fan). MQ-2 controls nothing.
+  - platform: template
+    id: auto_mode
+    name: "Auto Mode"
+    icon: "mdi:auto-mode"
+    optimistic: true
+    restore_mode: ALWAYS_OFF
+    turn_on_action:
+      - if:
+          condition:
+            binary_sensor.is_on: motion_sensor
+          then:
+            - switch.turn_on: relay_1
+      - script.execute: evaluate_fan_auto
+    turn_off_action:
+      - script.stop: motion_light_off_timer
+
+# ---------------------------------------------------------------------
+# Configurable Auto Mode parameters
+# ---------------------------------------------------------------------
+number:
+  - platform: template
+    id: fan_temp_threshold
+    name: "Fan Temp Threshold"
+    icon: "mdi:thermometer-alert"
+    unit_of_measurement: "°C"
+    min_value: 18
+    max_value: 40
+    step: 0.5
+    initial_value: ${fan_temp_on_default}
+    optimistic: true
+    restore_value: true
+    set_action:
+      - script.execute: evaluate_fan_auto
+
+  - platform: template
+    id: motion_light_timeout
+    name: "Motion Light Timeout"
+    icon: "mdi:timer-outline"
+    unit_of_measurement: "s"
+    min_value: 10
+    max_value: 600
+    step: 10
+    initial_value: ${motion_hold_default}
+    optimistic: true
+    restore_value: true
+
+
+# ---------------------------------------------------------------------
+# Binary input: PIR motion (pin from the board file)
+# ---------------------------------------------------------------------
+
+binary_sensor:
+  # HC-SR501 / PIR motion sensor. Internal pulldown keeps the pin LOW
+  # (no false triggers) if the sensor is disconnected.
+  - platform: gpio
+    id: motion_sensor
+    name: "Motion"
+    device_class: motion
+    pin:
+      number: ${motion_pin}
+      mode:
+        input: true
+        pulldown: true
+    on_press:
+      then:
+        - if:
+            condition:
+              switch.is_on: auto_mode
+            then:
+              - script.stop: motion_light_off_timer
+              - switch.turn_on: relay_1
+    on_release:
+      then:
+        - if:
+            condition:
+              switch.is_on: auto_mode
+            then:
+              - script.execute: motion_light_off_timer

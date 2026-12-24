@@ -1,0 +1,29 @@
+# ---------------------------------------------------------------------
+# Web UI: the offline Ryvo page + browser-side June, served from flash.
+# ---------------------------------------------------------------------
+# Served by the board itself (css/js gzipped into PROGMEM): no CDNs, no
+# internet, no external servers. Basic Auth protects the page, the event
+# stream and every REST entity the UI touches. Web-based OTA upload stays
+# disabled; OTA is the native esphome channel from common/base.yaml.
+
+# ---------------------------------------------------------------------
+# Web Server (port 80) - Custom offline Ryvo UI + browser-side JUNE
+# Zero external servers, CDNs, or internet required.
+# css_include and js_include are gzipped into PROGMEM (/0.css, /0.js).
+# HTTP Basic Auth protects /, /0.css, /0.js, /events, and all REST APIs.
+# Web-based OTA upload is disabled here; OTA stays on native esphome OTA
+# (port 3232, ota_password) from common/base.yaml.
+# ---------------------------------------------------------------------
+web_server:
+  port: 80
+  version: 2
+  local: false
+  css_url: ""
+  js_url: ""
+  css_include: ../web/ryvo.css
+  js_include: ../web/ryvo.js
+  log: false
+  ota: false
+  auth:
+    username: !secret web_username
+    password: !secret web_password

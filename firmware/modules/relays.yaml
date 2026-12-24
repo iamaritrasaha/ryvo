@@ -1,0 +1,77 @@
+# ---------------------------------------------------------------------
+# Relays: the 8 switchable channels (pins come from the board file).
+# ---------------------------------------------------------------------
+# Relay 1 is the light, Relay 2 the fan, 3-8 spare. ALWAYS_OFF on boot,
+# restart and OTA is a core safety invariant: nothing ever restores an
+# on state by itself. Entity names are API surface - do not rename.
+
+# ---------------------------------------------------------------------
+# Switches: 8 relays (ALWAYS_OFF at boot) + Auto Mode (ALWAYS_OFF)
+# Relay 1 = Light, Relay 2 = Fan, Relays 3-8 = spare channels.
+# ---------------------------------------------------------------------
+switch:
+  - platform: gpio
+    id: relay_1
+    name: "Relay 1"
+    icon: "mdi:lightbulb"
+    pin:
+      number: ${relay_1_pin}
+      inverted: ${relay_active_low}
+    restore_mode: ALWAYS_OFF
+
+  - platform: gpio
+    id: relay_2
+    name: "Relay 2"
+    icon: "mdi:ceiling-fan"
+    pin:
+      number: ${relay_2_pin}
+      inverted: ${relay_active_low}
+    restore_mode: ALWAYS_OFF
+
+  - platform: gpio
+    id: relay_3
+    name: "Relay 3"
+    pin:
+      number: ${relay_3_pin}
+      inverted: ${relay_active_low}
+    restore_mode: ALWAYS_OFF
+
+  - platform: gpio
+    id: relay_4
+    name: "Relay 4"
+    pin:
+      number: ${relay_4_pin}
+      inverted: ${relay_active_low}
+    restore_mode: ALWAYS_OFF
+
+  - platform: gpio
+    id: relay_5
+    name: "Relay 5"
+    pin:
+      number: ${relay_5_pin}
+      inverted: ${relay_active_low}
+    restore_mode: ALWAYS_OFF
+
+  - platform: gpio
+    id: relay_6
+    name: "Relay 6"
+    pin:
+      number: ${relay_6_pin}
+      inverted: ${relay_active_low}
+    restore_mode: ALWAYS_OFF
+
+  - platform: gpio
+    id: relay_7
+    name: "Relay 7"
+    pin:
+      number: ${relay_7_pin}
+      inverted: ${relay_active_low}
+    restore_mode: ALWAYS_OFF
+
+  - platform: gpio
+    id: relay_8
+    name: "Relay 8"
+    pin:
+      number: ${relay_8_pin}
+      inverted: ${relay_active_low}
+    restore_mode: ALWAYS_OFF

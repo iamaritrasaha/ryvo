@@ -1,0 +1,193 @@
+# ---------------------------------------------------------------------
+# Wall switches: MCP23017 I2C expander inputs (room wiring, not MCU pins).
+# ---------------------------------------------------------------------
+# The expander sits on the I2C bus the board file defines. Each wall input
+# toggles its relay; the guard means a missing expander or a boot-time read
+# can never toggle anything. If the expander is absent at boot the node and
+# every other feature keep working.
+
+# ---------------------------------------------------------------------
+# MCP23017 I2C GPIO expander (8 wall switches on GPA0-GPA7)
+# If disconnected at boot, ESPHome marks mcp_hub failed and the node
+# keeps running normally; wall-switch automations ignore failed reads.
+# ---------------------------------------------------------------------
+mcp23017:
+  - id: mcp_hub
+    i2c_id: bus_a
+    address: ${mcp23017_address}
+
+# ---------------------------------------------------------------------
+# Binary inputs: 8 wall switches on GPA0-GPA7 + expander health
+# ---------------------------------------------------------------------
+
+binary_sensor:
+  # 8 wall switches on MCP23017 GPA0-GPA7 (wired to GND with internal pull-up).
+  # on_state supports rocker/toggle switches (flip either way to toggle the relay).
+  # For momentary push-buttons, change `on_state:` to `on_press:`.
+  # Guarded by !is_failed() and millis() > 5000 so a missing expander or boot read
+  # never toggles any relay.
+  - platform: gpio
+    id: wall_switch_1
+    name: "Wall Switch 1"
+    pin:
+      mcp23xxx: mcp_hub
+      number: 0
+      mode:
+        input: true
+        pullup: true
+      inverted: true
+    filters:
+      - delayed_on_off: 50ms
+    on_state:
+      then:
+        - if:
+            condition:
+              lambda: "return !id(mcp_hub).is_failed() && millis() > 5000;"
+            then:
+              - switch.toggle: relay_1
+
+  - platform: gpio
+    id: wall_switch_2
+    name: "Wall Switch 2"
+    pin:
+      mcp23xxx: mcp_hub
+      number: 1
+      mode:
+        input: true
+        pullup: true
+      inverted: true
+    filters:
+      - delayed_on_off: 50ms
+    on_state:
+      then:
+        - if:
+            condition:
+              lambda: "return !id(mcp_hub).is_failed() && millis() > 5000;"
+            then:
+              - switch.toggle: relay_2
+
+  - platform: gpio
+    id: wall_switch_3
+    name: "Wall Switch 3"
+    pin:
+      mcp23xxx: mcp_hub
+      number: 2
+      mode:
+        input: true
+        pullup: true
+      inverted: true
+    filters:
+      - delayed_on_off: 50ms
+    on_state:
+      then:
+        - if:
+            condition:
+              lambda: "return !id(mcp_hub).is_failed() && millis() > 5000;"
+            then:
+              - switch.toggle: relay_3
+
+  - platform: gpio
+    id: wall_switch_4
+    name: "Wall Switch 4"
+    pin:
+      mcp23xxx: mcp_hub
+      number: 3
+      mode:
+        input: true
+        pullup: true
+      inverted: true
+    filters:
+      - delayed_on_off: 50ms
+    on_state:
+      then:
+        - if:
+            condition:
+              lambda: "return !id(mcp_hub).is_failed() && millis() > 5000;"
+            then:
+              - switch.toggle: relay_4
+
+  - platform: gpio
+    id: wall_switch_5
+    name: "Wall Switch 5"
+    pin:
+      mcp23xxx: mcp_hub
+      number: 4
+      mode:
+        input: true
+        pullup: true
+      inverted: true
+    filters:
+      - delayed_on_off: 50ms
+    on_state:
+      then:
+        - if:
+            condition:
+              lambda: "return !id(mcp_hub).is_failed() && millis() > 5000;"
+            then:
+              - switch.toggle: relay_5
+
+  - platform: gpio
+    id: wall_switch_6
+    name: "Wall Switch 6"
+    pin:
+      mcp23xxx: mcp_hub
+      number: 5
+      mode:
+        input: true
+        pullup: true
+      inverted: true
+    filters:
+      - delayed_on_off: 50ms
+    on_state:
+      then:
+        - if:
+            condition:
+              lambda: "return !id(mcp_hub).is_failed() && millis() > 5000;"
+            then:
+              - switch.toggle: relay_6
+
+  - platform: gpio
+    id: wall_switch_7
+    name: "Wall Switch 7"
+    pin:
+      mcp23xxx: mcp_hub
+      number: 6
+      mode:
+        input: true
+        pullup: true
+      inverted: true
+    filters:
+      - delayed_on_off: 50ms
+    on_state:
+      then:
+        - if:
+            condition:
+              lambda: "return !id(mcp_hub).is_failed() && millis() > 5000;"
+            then:
+              - switch.toggle: relay_7
+
+  - platform: gpio
+    id: wall_switch_8
+    name: "Wall Switch 8"
+    pin:
+      mcp23xxx: mcp_hub
+      number: 7
+      mode:
+        input: true
+        pullup: true
+      inverted: true
+    filters:
+      - delayed_on_off: 50ms
+    on_state:
+      then:
+        - if:
+            condition:
+              lambda: "return !id(mcp_hub).is_failed() && millis() > 5000;"
+            then:
+              - switch.toggle: relay_8
+
+  - platform: template
+    id: mcp23017_connected
+    name: "MCP23017 Connected"
+    device_class: connectivity
+    lambda: "return !id(mcp_hub).is_failed();"
