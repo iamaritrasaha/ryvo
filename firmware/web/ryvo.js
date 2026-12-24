@@ -3587,6 +3587,30 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     renderTelemetry();
   }
 
+  let eventSrc = null;
+  let lastKickAt = 0;
+  let refreshRunning = false;
+
+  function kickConnection() {
+    // After a phone lock, background suspend, bfcache restore or silent
+    // network loss, the browser can keep a zombie EventSource: no error,
+    // no events, UI stuck on "Connection lost" forever (R1). Closing and
+    // recreating the stream is the only reliable revival.
+    if (Date.now() - lastKickAt < 15000) return;
+    lastKickAt = Date.now();
+    if (eventSrc) {
+      try { eventSrc.close(); } catch {}
+      eventSrc = null;
+    }
+    startSSE();
+  }
+
+  function reviveIfStale() {
+    const staleMs = state.lastSeen ? Date.now() - state.lastSeen : 0;
+    if (state.gotAnyState && staleMs > 30000) kickConnection();
+    if (!state.gotAnyState || staleMs > 15000) sequentialFallbackRefresh();
+  }
+
   function startSSE() {
     if (!("EventSource" in window)) {
       setConn("offline", "No SSE");
@@ -3594,7 +3618,12 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
       setInterval(sequentialFallbackRefresh, 10000);
       return;
     }
+    if (eventSrc) {
+      try { eventSrc.close(); } catch {}
+      eventSrc = null;
+    }
     const es = new EventSource("/events");
+    eventSrc = es;
     es.addEventListener("ping", (ev) => {
       state.lastSeen = Date.now();
       setConn("live", "Live · SSE");
@@ -3617,6 +3646,8 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
   }
 
   async function sequentialFallbackRefresh() {
+    if (refreshRunning) return; // one poll loop at a time
+    refreshRunning = true;
     const items = [
       ["text", "Switch Names"],
       ["number", "Hidden Switches"],
@@ -3636,17 +3667,21 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
       ["number", "Fan Temp Threshold"],
       ["number", "Motion Light Timeout"],
     ];
-    for (const [dom, name] of items) {
-      try {
-        const r = await apiFetch(`/${dom}/${encodeURIComponent(name)}`);
-        const d = await r.json();
-        applyEntityState({ ...d, name_id: `${dom}/${name}` });
-      } catch {
-        setConn("offline", "Offline");
-        return;
+    try {
+      for (const [dom, name] of items) {
+        try {
+          const r = await apiFetch(`/${dom}/${encodeURIComponent(name)}`);
+          const d = await r.json();
+          applyEntityState({ ...d, name_id: `${dom}/${name}` });
+        } catch {
+          setConn("offline", "Offline");
+          return;
+        }
       }
+      setConn("live", "Live · Polled");
+    } finally {
+      refreshRunning = false;
     }
-    setConn("live", "Live · Polled");
   }
 
   // Voice & AI settings sync
@@ -4434,8 +4469,29 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     setInterval(() => {
       if (state.lastSeen && Date.now() - state.lastSeen > 30000) {
         setConn("offline", "Connection lost");
+        // A zombie stream never fires onerror; recreate it while visible (R1).
+        if (document.visibilityState === "visible") kickConnection();
       }
     }, 5000);
+
+    // Phone unlock / tab return: the stream is often dead without any error.
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") reviveIfStale();
+    });
+    // Network came back (e.g. Wi-Fi re-associated after being away).
+    window.addEventListener("online", () => {
+      state.lastSeen = 0;
+      kickConnection();
+      sequentialFallbackRefresh();
+    });
+    // Page restored from the back/forward cache (typical lock-then-return).
+    window.addEventListener("pageshow", (e) => {
+      if (e.persisted) {
+        state.lastSeen = 0;
+        kickConnection();
+        sequentialFallbackRefresh();
+      }
+    });
   }
 
   if (document.readyState === "loading") {
