@@ -96,4 +96,20 @@ test("atomic Timer Command entity exists and legacy entities stay (B6)", () => {
   }
 });
 
+test("routine queue exists: start-or-queue, stop and all-off cancel, depth published (B10)", () => {
+  assert.match(moduleYaml, /id: routine_q\b[\s\S]*?initial_value: '\{-1, -1, -1, -1, -1, -1, -1, -1\}'/);
+  assert.match(moduleYaml, /id: routine_request[\s\S]*?if \(id\(routine_q_len\) >= 8\)/, "bounded queue");
+  // Run buttons route through the queue request script.
+  assert.equal((moduleYaml.match(/id\(routine_req_slot\) = \d;/g) || []).length, 6, "six run buttons request");
+  assert.equal((moduleYaml.match(/- script\.execute: routine_request/g) || []).length, 6, "six button script calls");
+  assert.match(moduleYaml, /id\(routine_req_slot\) = s;\s*\n\s*id\(routine_request\)\.execute\(\);/, "scheduled trigger queues too");
+  // Stop clears the queue.
+  assert.match(moduleYaml, /id: routine_stop[\s\S]*?id\(routine_q_len\) = 0;/);
+  // All 8 relays hook the all-off queue clear.
+  assert.equal((moduleYaml.match(/- script\.execute: routine_queue_clear_if_all_off/g) || []).length, 8);
+  // Engine pops the queue when a run finishes; state JSON carries "q".
+  assert.match(moduleYaml, /if \(id\(routine_q_len\) > 0\) \{[\s\S]*?id\(routine_q_head\) = \(id\(routine_q_head\) \+ 1\) % 8;/);
+  assert.ok(moduleYaml.includes(String.raw`\"q\":%d`), "state JSON carries the queue depth");
+});
+
 console.log(`PASS: ${passed} firmware config tests passed (0 failed).`);

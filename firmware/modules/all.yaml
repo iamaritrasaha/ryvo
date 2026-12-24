@@ -131,6 +131,29 @@ globals:
     restore_value: false
     initial_value: '{-1, -1, -1, -1, -1, -1}'
 
+  # --- Routine queue (B10) -----------------------------------------------
+  # A run or schedule request arrives while another routine is running is
+  # queued (up to 8) instead of preempting it. Never dropped while queued;
+  # cleared by Stop, by "all off" (all 8 relays off), and by any restart
+  # (non-restoring globals). routine_req_slot carries the requested slot
+  # into the routine_request script.
+  - id: routine_req_slot
+    type: int
+    restore_value: false
+    initial_value: '-1'
+  - id: routine_q
+    type: int[8]
+    restore_value: false
+    initial_value: '{-1, -1, -1, -1, -1, -1, -1, -1}'
+  - id: routine_q_head
+    type: int
+    restore_value: false
+    initial_value: '0'
+  - id: routine_q_len
+    type: int
+    restore_value: false
+    initial_value: '0'
+
   # B7: millis() of the last good BME280 temperature reading. Runtime I2C
   # read failures do NOT set is_failed() (that only reflects boot), and the
   # last published value would drive Auto Mode forever.
@@ -181,6 +204,51 @@ script:
       - lambda: |-
           global_preferences->sync();
 
+  # B10: start the requested slot (routine_req_slot) if idle, else queue it.
+  # The running routine is never preempted; a full queue logs and drops the
+  # newest request (bounded memory).
+  - id: routine_request
+    mode: single
+    then:
+      - lambda: |-
+          int s = id(routine_req_slot);
+          if (s < 0 || s > 5) return;
+          if (id(routine_run_slot) < 0) {
+            id(routine_run_slot) = s;
+            id(routine_run_step) = 0;
+            id(routine_run_wait) = 0;
+            id(routine_pub_counter) = 0;
+            id(publish_routine_state).execute();
+            return;
+          }
+          if (id(routine_q_len) >= 8) {
+            ESP_LOGW("routine", "queue full; ignoring run request for slot %d", s);
+            return;
+          }
+          id(routine_q)[(id(routine_q_head) + id(routine_q_len)) % 8] = s;
+          id(routine_q_len)++;
+          id(routine_pub_counter) = 0;
+          id(publish_routine_state).execute();
+
+  # B10: "all off" from any source (button, June, another phone) cancels
+  # the pending queue but never the running routine.
+  - id: routine_queue_clear_if_all_off
+    mode: single
+    then:
+      - lambda: |-
+          if (id(routine_q_len) == 0) return;
+          esphome::switch_::Switch *const relays[8] = {
+            id(relay_1), id(relay_2), id(relay_3), id(relay_4),
+            id(relay_5), id(relay_6), id(relay_7), id(relay_8)
+          };
+          for (int i = 0; i < 8; i++) {
+            if (relays[i]->state) return;
+          }
+          id(routine_q_head) = 0;
+          id(routine_q_len) = 0;
+          id(routine_pub_counter) = 0;
+          id(publish_routine_state).execute();
+
   - id: publish_timers
     mode: single
     then:
@@ -227,7 +295,7 @@ script:
           }
           int n = 0;
           if (id(routine_run_slot) < 0) {
-            n = snprintf(buf, sizeof(buf), "{\"sync\":%d,\"clk\":\"%s\",\"run\":null}", sync, clk);
+            n = snprintf(buf, sizeof(buf), "{\"sync\":%d,\"clk\":\"%s\",\"q\":%d,\"run\":null}", sync, clk, id(routine_q_len));
           } else {
             std::string def;
             switch (id(routine_run_slot)) {
@@ -260,8 +328,8 @@ script:
               esc += c;
             }
             n = snprintf(buf, sizeof(buf),
-              "{\"sync\":%d,\"clk\":\"%s\",\"run\":{\"slot\":%d,\"name\":\"%s\",\"step\":%d,\"of\":%d,\"wait\":%d}}",
-              sync, clk, id(routine_run_slot), esc.c_str(), id(routine_run_step), nsteps, id(routine_run_wait));
+              "{\"sync\":%d,\"clk\":\"%s\",\"q\":%d,\"run\":{\"slot\":%d,\"name\":\"%s\",\"step\":%d,\"of\":%d,\"wait\":%d}}",
+              sync, clk, id(routine_q_len), id(routine_run_slot), esc.c_str(), id(routine_run_step), nsteps, id(routine_run_wait));
           }
           if (n > 0 && (size_t) n < sizeof(buf)) {
             id(routine_state).publish_state(buf);
@@ -280,6 +348,9 @@ switch:
       number: GPIO16
       inverted: ${relay_active_low}
     restore_mode: ALWAYS_OFF
+    # B10: any all-off (button, June, another phone) cancels the routine queue.
+    on_turn_off:
+      - script.execute: routine_queue_clear_if_all_off
 
   - platform: gpio
     id: relay_2
@@ -289,6 +360,9 @@ switch:
       number: GPIO17
       inverted: ${relay_active_low}
     restore_mode: ALWAYS_OFF
+    # B10: any all-off (button, June, another phone) cancels the routine queue.
+    on_turn_off:
+      - script.execute: routine_queue_clear_if_all_off
 
   - platform: gpio
     id: relay_3
@@ -297,6 +371,9 @@ switch:
       number: GPIO18
       inverted: ${relay_active_low}
     restore_mode: ALWAYS_OFF
+    # B10: any all-off (button, June, another phone) cancels the routine queue.
+    on_turn_off:
+      - script.execute: routine_queue_clear_if_all_off
 
   - platform: gpio
     id: relay_4
@@ -305,6 +382,9 @@ switch:
       number: GPIO19
       inverted: ${relay_active_low}
     restore_mode: ALWAYS_OFF
+    # B10: any all-off (button, June, another phone) cancels the routine queue.
+    on_turn_off:
+      - script.execute: routine_queue_clear_if_all_off
 
   - platform: gpio
     id: relay_5
@@ -313,6 +393,9 @@ switch:
       number: GPIO23
       inverted: ${relay_active_low}
     restore_mode: ALWAYS_OFF
+    # B10: any all-off (button, June, another phone) cancels the routine queue.
+    on_turn_off:
+      - script.execute: routine_queue_clear_if_all_off
 
   - platform: gpio
     id: relay_6
@@ -321,6 +404,9 @@ switch:
       number: GPIO25
       inverted: ${relay_active_low}
     restore_mode: ALWAYS_OFF
+    # B10: any all-off (button, June, another phone) cancels the routine queue.
+    on_turn_off:
+      - script.execute: routine_queue_clear_if_all_off
 
   - platform: gpio
     id: relay_7
@@ -329,6 +415,9 @@ switch:
       number: GPIO26
       inverted: ${relay_active_low}
     restore_mode: ALWAYS_OFF
+    # B10: any all-off (button, June, another phone) cancels the routine queue.
+    on_turn_off:
+      - script.execute: routine_queue_clear_if_all_off
 
   - platform: gpio
     id: relay_8
@@ -337,6 +426,9 @@ switch:
       number: GPIO33
       inverted: ${relay_active_low}
     restore_mode: ALWAYS_OFF
+    # B10: any all-off (button, June, another phone) cancels the routine queue.
+    on_turn_off:
+      - script.execute: routine_queue_clear_if_all_off
 
   # Auto mode: OFF at boot. When ON, motion controls Relay 1 (light)
   # and temperature controls Relay 2 (fan). MQ-2 controls nothing.
@@ -907,62 +999,38 @@ button:
     id: routine_run_1
     name: "Routine Run 1"
     on_press:
-      - lambda: |-
-          id(routine_run_slot) = 0;
-          id(routine_run_step) = 0;
-          id(routine_run_wait) = 0;
-          id(routine_pub_counter) = 0;
-          id(publish_routine_state).execute();
+      - lambda: 'id(routine_req_slot) = 0;'
+      - script.execute: routine_request
   - platform: template
     id: routine_run_2
     name: "Routine Run 2"
     on_press:
-      - lambda: |-
-          id(routine_run_slot) = 1;
-          id(routine_run_step) = 0;
-          id(routine_run_wait) = 0;
-          id(routine_pub_counter) = 0;
-          id(publish_routine_state).execute();
+      - lambda: 'id(routine_req_slot) = 1;'
+      - script.execute: routine_request
   - platform: template
     id: routine_run_3
     name: "Routine Run 3"
     on_press:
-      - lambda: |-
-          id(routine_run_slot) = 2;
-          id(routine_run_step) = 0;
-          id(routine_run_wait) = 0;
-          id(routine_pub_counter) = 0;
-          id(publish_routine_state).execute();
+      - lambda: 'id(routine_req_slot) = 2;'
+      - script.execute: routine_request
   - platform: template
     id: routine_run_4
     name: "Routine Run 4"
     on_press:
-      - lambda: |-
-          id(routine_run_slot) = 3;
-          id(routine_run_step) = 0;
-          id(routine_run_wait) = 0;
-          id(routine_pub_counter) = 0;
-          id(publish_routine_state).execute();
+      - lambda: 'id(routine_req_slot) = 3;'
+      - script.execute: routine_request
   - platform: template
     id: routine_run_5
     name: "Routine Run 5"
     on_press:
-      - lambda: |-
-          id(routine_run_slot) = 4;
-          id(routine_run_step) = 0;
-          id(routine_run_wait) = 0;
-          id(routine_pub_counter) = 0;
-          id(publish_routine_state).execute();
+      - lambda: 'id(routine_req_slot) = 4;'
+      - script.execute: routine_request
   - platform: template
     id: routine_run_6
     name: "Routine Run 6"
     on_press:
-      - lambda: |-
-          id(routine_run_slot) = 5;
-          id(routine_run_step) = 0;
-          id(routine_run_wait) = 0;
-          id(routine_pub_counter) = 0;
-          id(publish_routine_state).execute();
+      - lambda: 'id(routine_req_slot) = 5;'
+      - script.execute: routine_request
   - platform: template
     id: routine_stop
     name: "Routine Stop"
@@ -970,6 +1038,8 @@ button:
       - lambda: |-
           id(routine_run_slot) = -1;
           id(routine_run_wait) = 0;
+          id(routine_q_head) = 0;
+          id(routine_q_len) = 0;
           id(routine_pub_counter) = 0;
           id(publish_routine_state).execute();
 
@@ -1111,11 +1181,10 @@ interval:
               if (sched[5 + mask_bit] != '1') continue;
               if (hh * 60 + mm == now_min_of_day) {
                 id(routine_sched_fired)[s] = emin;
-                id(routine_run_slot) = s;
-                id(routine_run_step) = 0;
-                id(routine_run_wait) = 0;
-                id(routine_pub_counter) = 0;
-                id(publish_routine_state).execute();
+                // B10: request through the queue; a running routine is
+                // never preempted by a scheduled one.
+                id(routine_req_slot) = s;
+                id(routine_request).execute();
               }
             }
           }
@@ -1185,6 +1254,15 @@ interval:
                 id(routine_run_slot) = -1;
                 id(routine_run_wait) = 0;
                 changed = true;
+                // B10: start the next queued routine, if any.
+                if (id(routine_q_len) > 0) {
+                  int s = id(routine_q)[id(routine_q_head)];
+                  id(routine_q_head) = (id(routine_q_head) + 1) % 8;
+                  id(routine_q_len)--;
+                  id(routine_run_slot) = s;
+                  id(routine_run_step) = 0;
+                  id(routine_run_wait) = 0;
+                }
               }
             }
             if (changed) {

@@ -2057,6 +2057,7 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     routineSlots: Array(6).fill(""),
     routines: Array(6).fill(null),
     routineRunning: null,
+    routineQueued: 0,
     timeSynced: null,
     nodeClock: "",
     routineStateAt: 0,
@@ -2955,10 +2956,13 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     const rl = $("rtRunLine");
     if (rl) {
       const run = state.routineRunning;
-      rl.classList.toggle("show", !!run);
+      const showLine = !!run || state.routineQueued > 0;
+      rl.classList.toggle("show", showLine);
       if (run) {
         const nm = (state.routines[run.slot] && state.routines[run.slot].name) || run.name || "Routine";
-        $("rtRunText").textContent = `Running "${nm}" — step ${Math.min(run.step + 1, run.of || run.step + 1)} of ${run.of || "?"}${run.wait > 0 ? `, ${fmtClock(run.wait)} left` : ""}`;
+        $("rtRunText").textContent = `Running "${nm}" — step ${Math.min(run.step + 1, run.of || run.step + 1)} of ${run.of || "?"}${run.wait > 0 ? `, ${fmtClock(run.wait)} left` : ""}${state.routineQueued > 0 ? ` · ${state.routineQueued} queued` : ""}`;
+      } else if (showLine) {
+        $("rtRunText").textContent = state.routineQueued === 1 ? "1 routine queued" : `${state.routineQueued} routines queued`;
       }
     }
     list.textContent = "";
@@ -3560,6 +3564,7 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
           state.timeSynced = parsed.sync === 1 ? true : parsed.sync === 0 ? false : null;
           state.nodeClock = typeof parsed.clk === "string" ? parsed.clk : "";
           state.routineStateAt = Date.now();
+          state.routineQueued = Number.isFinite(Number(parsed.q)) ? Math.max(0, Math.min(8, Number(parsed.q) || 0)) : 0;
           state.routineRunning = parsed.run && typeof parsed.run === "object" && Number.isFinite(parsed.run.slot) && parsed.run.slot >= 0 && parsed.run.slot < 6
             ? { slot: parsed.run.slot, name: String(parsed.run.name || ""), step: Number(parsed.run.step) || 0, of: Number(parsed.run.of) || 0, wait: Number(parsed.run.wait) || 0 }
             : null;

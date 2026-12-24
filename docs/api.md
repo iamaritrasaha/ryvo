@@ -113,14 +113,14 @@ Example: `curl -u "$RYVO_USER:$RYVO_PASS" -X POST -H "Content-Length: 0" "http:/
 
 ### Routines (ESP32, Authenticated)
 
-Routines are saved and executed entirely on the ESP32 (`interval: 1s` engine), so they survive restarts and keep running with the phone page closed. Only switch actions, all-off, and delays are representable — the wire format has **no encoding for "turn everything on"**, so no routine can bypass the on-screen all-on confirmation. Malformed or oversized slots are ignored (the run finishes without touching any relay). A restart never switches anything on by itself: all relays stay `ALWAYS_OFF` at boot, the run state is non-restoring, and missed schedule minutes are never replayed (per-slot fired-minute dedup uses non-restoring globals, and schedules only fire once SNTP time is valid and the node has been up for at least 65 s).
+Routines are saved and executed entirely on the ESP32 (`interval: 1s` engine), so they survive restarts and keep running with the phone page closed. Only switch actions, all-off, and delays are representable — the wire format has **no encoding for "turn everything on"**, so no routine can bypass the on-screen all-on confirmation. Malformed or oversized slots are ignored (the run finishes without touching any relay). A restart never switches anything on by itself: all relays stay `ALWAYS_OFF` at boot, the run state and the queue are non-restoring, and missed schedule minutes are never replayed (per-slot fired-minute dedup uses non-restoring globals, and schedules only fire once SNTP time is valid and the node has been up for at least 65 s). Run requests that arrive while another routine is running are queued (up to 8) and executed in order when the current one finishes; `Routine Stop`, **all-off** (all 8 relays off from any source) and a restart cancel the queue.
 
 | Domain & Entity Name | Values | Purpose |
 | --- | --- | --- |
 | `text` `Routine Slot 1` … `Routine Slot 6` | `max_length: 255`, NVS-restored (`sync_nvs_soon`) | Routine definition wire string (format below); empty string = free slot |
-| `button` `Routine Run 1` … `Routine Run 6` | `POST .../press` | Requests that slot's routine; the 1 s engine validates it before acting |
-| `button` `Routine Stop` | `POST .../press` | Stops the running routine and clears its pending delay |
-| `text_sensor` `Routine State` | JSON, pushed on change, every `5 s` while running and once a minute while idle | `{"sync":1,"clk":"22:31:05","run":null}` or `{"sync":1,"clk":"22:31:05","run":{"slot":0,"name":"good night","step":1,"of":4,"wait":3599}}` (`sync` = SNTP clock valid; the idle minute publish keeps the UI's copy of the node clock fresh) |
+| `button` `Routine Run 1` … `Routine Run 6` | `POST .../press` | Requests that slot's routine; the 1 s engine validates it before acting. A request while another routine is running is **queued** (up to 8) instead of preempting — the running routine always finishes. `Routine State` reports the queue depth in `q` |
+| `button` `Routine Stop` | `POST .../press` | Stops the running routine, clears its pending delay and **cancels the whole queue** |
+| `text_sensor` `Routine State` | JSON, pushed on change, every `5 s` while running and once a minute while idle | `{"sync":1,"clk":"22:31:05","q":0,"run":null}` or `{"sync":1,"clk":"22:31:05","q":2,"run":{"slot":0,"name":"good night","step":1,"of":4,"wait":3599}}` (`sync` = SNTP clock valid, `q` = queued routines; the idle minute publish keeps the UI's copy of the node clock fresh) |
 
 Wire format: `name|sched|steps`
 
