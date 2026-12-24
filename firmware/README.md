@@ -4,14 +4,17 @@ One ESPHome configuration per room or module.
 
 ```text
 firmware/
-├── common/     shared base, included by every node (board, Wi-Fi, OTA, API, safe mode)
-├── modules/    reusable blocks, included by nodes that need them (sensors, relays, switches)
-└── nodes/      one file per ESP32; secrets.yaml lives here too (never committed)
+├── boards/     MCU profiles: platform block, framework, physical pins, ADC, I2C bus
+├── common/     shared board-agnostic base (Wi-Fi, OTA, API, safe mode) for every node
+├── modules/    shared feature files (relays, sensors, timers, routines, ...), zero MCU pins
+├── nodes/       one file per device; secrets.yaml lives here too (never committed)
+└── web/        the custom UI served from the board (src/ split by concern)
 ```
 
 - `nodes/ryvo-room1.yaml` — Room 1, Step 1 minimal baseline (Wi-Fi + OTA only)
-- `nodes/ryvo-room1-full.yaml` — Room 1, full config (`common/base.yaml` + `modules/all.yaml`)
-- `modules/all.yaml` — custom offline `web_server` (port 80, Basic Auth, `/0.css` + `/0.js`, in-browser JUNE), BME280, motion, MQ-2 indicator, 8 relays, MCP23017 wall switches, auto mode
+- `nodes/ryvo-room1-full.yaml` — Room 1, full config: board profile + shared base + one package per feature
+- `nodes/ryvo-esp8266-example.yaml` — schema-checked portability template, never flashed
+- `boards/` + `modules/` + `common/` — see `boards/README.md` (board contract) and `modules/README.md` (module table)
 - `web/ryvo.css`, `web/ryvo.js` — custom mobile-first Room Plate + browser-side JUNE chat UI (gzipped into flash, zero external CDNs/PC required)
 - `nodes/secrets.yaml` — Wi-Fi, OTA password, fallback hotspot password, API key, `web_username`, `web_password`. Gitignored.
 

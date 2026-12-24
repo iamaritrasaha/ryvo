@@ -215,31 +215,62 @@ Ryvo applies conservative defaults to prevent unexpected switching:
 ryvo/
 ├── docs/
 │   ├── api.md
+│   ├── two-board-plan.md        # Approved design for a second board (not started)
 │   └── images/
 │       └── ryvo-architecture.svg
 ├── firmware/
+│   ├── boards/                  # MCU profiles: platform, framework, pins, ADC
+│   │   ├── README.md            # Board contract + how to add a board
+│   │   ├── esp32-room1.yaml     # Live board (ESP32 DevKit WROOM-32, esp-idf)
+│   │   └── esp8266-example.yaml # Schema-checked template, never flashed
 │   ├── common/
-│   │   └── base.yaml              # Board, Wi-Fi, OTA, API and recovery
-│   ├── modules/
-│   │   └── all.yaml               # Web server, entities and automation
+│   │   └── base.yaml            # Board-agnostic services: Wi-Fi, OTA, API, recovery
+│   ├── modules/                 # Shared, board-agnostic feature files
+│   │   ├── README.md            # Module table + how to add a module
+│   │   ├── relays.yaml          # 8 relay switches (pins from the board file)
+│   │   ├── wall_switches.yaml   # MCP23017 inputs + expander health
+│   │   ├── sensors.yaml         # BME280, RSSI, freshness bookkeeping
+│   │   ├── auto_mode.yaml       # Motion->light, temperature->fan
+│   │   ├── timers.yaml          # Countdown timer engine + Timer Command
+│   │   ├── routines.yaml        # Routine engine, queue, schedules, SNTP
+│   │   ├── room_config.yaml    # NVS: switch names + hidden mask
+│   │   └── web_ui.yaml          # Local web server + embedded UI (auth)
 │   ├── nodes/
-│   │   ├── ryvo-room1-full.yaml   # Active Room 1 configuration
-│   │   └── ryvo-room1.yaml       # Minimal recovery baseline
+│   │   ├── ryvo-room1-full.yaml  # Active Room 1: identity + room config + packages
+│   │   ├── ryvo-room1.yaml       # Minimal recovery baseline
+│   │   └── ryvo-esp8266-example.yaml # Portability proof, never flashed
 │   └── web/
 │       ├── src/
-│       │   ├── june_nlu.js        # Local command understanding
-│       │   ├── june_lang.js       # Language detection and localized replies
+│       │   ├── june_nlu.js       # Local command understanding
+│       │   ├── june_lang.js      # Language detection and localized replies
 │       │   ├── ryvo_memory.js     # Browser-local memory
 │       │   ├── ryvo_voice.js      # Speech preferences and output
 │       │   ├── ryvo_gemini.js     # Optional Gemini client and tool validation
-│       │   └── ryvo_app.js        # Room Plate, June and Settings
+│       │   └── ryvo_app/          # The app, split by concern:
+│       │       ├── 00_open.js     #   IIFE open + the app's single config block
+│       │       ├── …               #   storage, state, DOM, UI, API, live SSE, June
+│       │       └── 99_boot.js     #   boot + IIFE close
 │       ├── ryvo.css
-│       └── ryvo.js                # Generated browser bundle
+│       └── ryvo.js                # Generated browser bundle (committed)
 └── june/
-    ├── build_web.mjs              # Builds the browser bundle
-    ├── test_*.mjs                 # JavaScript test suites
-    └── june.py                    # Optional legacy PC bridge
+    ├── build_web.mjs             # Builds the browser bundle
+    ├── test_*.mjs                # JavaScript test suites
+    └── june.py                   # Optional legacy PC bridge
 ```
+
+### Where configuration lives (one place per concern)
+
+| Concern | Place |
+| --- | --- |
+| MCU, framework, physical pins, ADC, I2C bus | `firmware/boards/*.yaml` |
+| Room identity, wiring, tunable defaults, engine limits (counts, timezone, queue depth, default names) | `firmware/nodes/ryvo-room1-full.yaml` `substitutions:` |
+| App entity names, button endpoints, timing knobs | `firmware/web/src/ryvo_app/00_open.js` |
+| Languages and localized replies | `firmware/web/src/june_lang.js` |
+| Shared service behaviour (Wi-Fi, OTA, API, recovery) | `firmware/common/base.yaml` |
+
+Entity names and storage keys are API surface shared between firmware
+and the app; `june/test_entity_contract.mjs` fails if the two sides
+drift apart.
 
 ## Getting started
 
@@ -365,6 +396,8 @@ These are recorded build figures, not a guarantee for every future firmware buil
 - [ESPHome REST, SSE, timers, routines and NVS API](docs/api.md)
 - [Firmware configuration notes](firmware/README.md)
 - [Module configuration notes](firmware/modules/README.md)
+- [Board contract and how to add a board](firmware/boards/README.md)
+- [Two-board system plan (approved, not started)](docs/two-board-plan.md)
 
 ---
 
