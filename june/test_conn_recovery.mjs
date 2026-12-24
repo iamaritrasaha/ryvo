@@ -5,12 +5,9 @@
 // fix depends on must stay wired. The actual revival behaviour must be
 // verified on a phone (lock 2+ minutes, return, watch the pill go Live).
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { appSrc } from "./app_src.mjs";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const src = fs.readFileSync(path.resolve(__dirname, "../firmware/web/src/ryvo_app.js"), "utf8");
+const src = appSrc;
 
 let passed = 0;
 function test(name, fn) {

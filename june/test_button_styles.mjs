@@ -11,12 +11,12 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { appSrc } from "./app_src.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const read = (p) => fs.readFileSync(path.resolve(__dirname, "..", p), "utf8");
 
 const css = read("firmware/web/ryvo.css");
-const appSrc = read("firmware/web/src/ryvo_app.js");
 const bundle = read("firmware/web/ryvo.js");
 
 let passed = 0;
