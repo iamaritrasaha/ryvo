@@ -24,7 +24,8 @@ substitutions:
   board_comment: ESP32 DevKit WROOM-32
 
   # Relay output pins (Relay 1-8). All safe general-purpose outputs on a
-  # WROOM-32; none are the strapping/input-only pins.
+  # WROOM-32; none are the strapping/input-only pins. The pin NUMBER is
+  # board property; active-low polarity is room wiring (node file).
   relay_1_pin: GPIO16
   relay_2_pin: GPIO17
   relay_3_pin: GPIO18

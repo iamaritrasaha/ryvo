@@ -61,6 +61,28 @@ test("both nodes include the board profile", () => {
   }
 });
 
+test("ESP8266 example proves the shared modules are board-agnostic", () => {
+  const board = read("firmware/boards/esp8266-example.yaml");
+  const node = read("firmware/nodes/ryvo-esp8266-example.yaml");
+  // Different MCU, same contract: platform block, framework implied
+  // (Arduino-only on ESP8266), pin numbers, and its own ADC (no
+  // attenuation schema on ESP8266).
+  assert.match(board, /esp8266:\s*\n\s*board: nodemcuv2/);
+  assert.ok(!board.includes("attenuation:"), "ESP8266 adc has no attenuation option");
+  assert.match(board, /pin: A0/);
+  assert.ok(!board.includes("esp32:"), "board files must not mix platforms");
+  // The example node includes the shared modules that make sense with
+  // no I2C / motion pins left (all GPIOs drive relays).
+  for (const m of ["relays", "timers", "routines", "room_config", "web_ui"]) {
+    assert.match(node, new RegExp(`${m}: !include \\.\\./modules/${m}\\.yaml`), `example node must include ${m}`);
+  }
+  for (const m of ["wall_switches", "sensors", "auto_mode"]) {
+    assert.ok(!node.includes(`modules/${m}.yaml`), `example node must not include ${m} (no I2C pins free)`);
+  }
+  assert.match(node, /board: !include \.\.\/boards\/esp8266-example\.yaml/);
+  assert.ok(node.includes("TEMPLATE, never flash"), "the example must be clearly marked as never-flashed");
+});
+
 // --- MQ-2 divider ------------------------------------------------------
 // Room 1 uses a 10k/20k divider (5V module output -> 3.33V at GPIO34),
 // so the displayed voltage must be scaled back up by 30/20 = 1.5.

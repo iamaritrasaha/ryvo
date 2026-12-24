@@ -1,0 +1,62 @@
+# =====================================================================
+# Ryvo board profile - ESP8266 (EXAMPLE / TEMPLATE, never flashed)
+# =====================================================================
+# Schema-checked proof that the shared modules carry no ESP32-isms.
+# This has never run on hardware; before ever trusting it verify:
+#   - RAM: 80 KB total vs the ESP32's 320 KB. web_server + the embedded
+#     UI bundle fit in flash, but heap headroom is far smaller.
+#   - GPIO0/GPIO2 are boot-strap pins: relays on them must never pull
+#     the rail at boot (relay boards are inputs to the MCU here, fine,
+#     but double-check your wiring).
+#   - The ADC (A0) reads 0-1 V with no attenuation option: the MQ-2
+#     divider ratio must be recomputed for that range.
+#
+# With all 8 relays on the ESP8266's usable GPIOs there are no pins
+# left for I2C, so this board does NOT provide bus_a, and the node
+# excludes wall_switches / sensors / auto_mode. A real ESP8266 room
+# wanting those should drop spare relay channels or put the relays on
+# an MCP23017 with a small board-local relay module (the shared logic -
+# timers, routines, queue, room config, web UI - is untouched either
+# way).
+# =====================================================================
+
+substitutions:
+  board_comment: ESP8266 example (schema-checked template, never flashed)
+
+  # All 8 usable outputs. GPIO16 has no pull-up/pull-down (outputs
+  # don't care); GPIO0/GPIO2 are strap pins - see the header caveats.
+  relay_1_pin: GPIO4
+  relay_2_pin: GPIO5
+  relay_3_pin: GPIO12
+  relay_4_pin: GPIO13
+  relay_5_pin: GPIO14
+  relay_6_pin: GPIO16
+  relay_7_pin: GPIO0
+  relay_8_pin: GPIO2
+
+  # EXAMPLE ONLY: ESP8266 A0 is 0-1 V, so this ratio is not the ESP32
+  # room value. Recompute for the actual divider before any real use.
+  mq2_divider_ratio: "5.0"
+
+esp8266:
+  board: nodemcuv2
+  # Framework: Arduino is the only option on ESP8266 (the `type:` key
+  # exists only on esp32); no explicit framework block is needed.
+
+# ---------------------------------------------------------------------
+# MQ-2 indicator on A0. The adc platform is board-specific: there is no
+# attenuation option on ESP8266 (fixed 0-1 V range). Entity name is
+# API surface - do not rename.
+# ---------------------------------------------------------------------
+sensor:
+  - platform: adc
+    id: mq2_voltage
+    name: "MQ-2 Voltage"
+    icon: "mdi:molecule"
+    pin: A0
+    samples: 5
+    update_interval: 5s
+    unit_of_measurement: "V"
+    accuracy_decimals: 2
+    filters:
+      - multiply: ${mq2_divider_ratio}

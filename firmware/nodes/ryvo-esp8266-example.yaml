@@ -1,0 +1,43 @@
+# =====================================================================
+# Ryvo ESP8266 - EXAMPLE NODE (TEMPLATE, never flash this)
+# =====================================================================
+# Schema-checked proof that the core shared modules validate unchanged
+# for an ESP8266: relays, the timer engine, the routine engine (queue,
+# schedules, SNTP), NVS room config and the web UI + June bundle.
+#
+# Excluded on this board, and why (see boards/esp8266-example.yaml):
+# with all 8 usable GPIOs driving relays there is no I2C and no motion
+# input, so wall_switches, sensors and auto_mode do not apply.
+#
+#   .\.venv\Scripts\python.exe -m esphome config firmware\nodes\ryvo-esp8266-example.yaml
+#
+# Never run on hardware. Before ever flashing an ESP8266: recompute the
+# MQ-2 divider ratio (A0 is 0-1 V), check web_server RAM headroom on the
+# actual board, and run the full test suite.
+# =====================================================================
+
+substitutions:
+  node_name: ryvo-esp8266-example
+  friendly_name: Ryvo ESP8266 Example
+
+  # Room wiring (same relay-board family as Room 1).
+  relay_active_low: "true"
+
+  # User-facing tunables.
+  timezone: "Asia/Kolkata"
+  default_switch_names: "Light|Fan|Spare 3|Spare 4|Spare 5|Spare 6|Spare 7|Spare 8"
+
+  # Engine limits (identical to Room 1).
+  switch_count: "8"
+  routine_slots: "6"
+  routine_max_steps: "16"
+  routine_queue_depth: "8"
+
+packages:
+  board: !include ../boards/esp8266-example.yaml
+  common: !include ../common/base.yaml
+  relays: !include ../modules/relays.yaml
+  timers: !include ../modules/timers.yaml
+  routines: !include ../modules/routines.yaml
+  room_config: !include ../modules/room_config.yaml
+  web_ui: !include ../modules/web_ui.yaml
