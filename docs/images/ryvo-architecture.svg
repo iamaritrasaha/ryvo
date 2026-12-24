@@ -1,0 +1,142 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1120" viewBox="0 0 1500 1120" role="img" aria-labelledby="title desc">
+<title id="title">Ryvo system architecture</title>
+<desc id="desc">Browser devices use the self-hosted Room Plate and June assistant served from the ESP32. Authenticated HTTP requests and server-sent events connect them to ESPHome. The ESP32 controls relay outputs and reads sensors and wall switches. Timers, routines, and room settings are stored or executed locally. Optional Gemini connects directly from the browser. A legacy PC bridge is optional.</desc>
+<defs>
+  <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#101827"/><stop offset="1" stop-color="#17263a"/></linearGradient>
+  <linearGradient id="esp" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#164e63"/><stop offset="1" stop-color="#0f766e"/></linearGradient>
+  <linearGradient id="browser" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#26364d"/><stop offset="1" stop-color="#1d2b40"/></linearGradient>
+  <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#000" flood-opacity=".24"/></filter>
+  <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#8fb5d2"/></marker>
+  <marker id="greenArrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5eead4"/></marker>
+  <style>
+    text{font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;fill:#e5edf6}
+    .title{font-size:38px;font-weight:750;letter-spacing:-.8px}
+    .sub{font-size:17px;fill:#9fb3c8}
+    .section{font-size:15px;font-weight:700;letter-spacing:2px;fill:#9fb3c8}
+    .head{font-size:22px;font-weight:700}
+    .body{font-size:16px;fill:#d3dfeb}
+    .small{font-size:13px;fill:#a8bbce}
+    .tiny{font-size:12px;fill:#92a8bd}
+    .box{stroke:#40546b;stroke-width:1.4;rx:18;filter:url(#shadow)}
+    .line{fill:none;stroke:#8fb5d2;stroke-width:3;marker-end:url(#arrow)}
+    .data{fill:none;stroke:#5eead4;stroke-width:3;marker-end:url(#greenArrow)}
+    .dashed{stroke-dasharray:9 8}
+  </style>
+</defs>
+<rect width="1500" height="1120" rx="28" fill="url(#bg)"/>
+<text x="72" y="78" class="title">RYVO / SYSTEM ARCHITECTURE</text>
+<text x="72" y="110" class="sub">Who connects to what — and where each responsibility runs</text>
+<text x="72" y="166" class="section">CLIENT LAYER · YOUR PHONE OR COMPUTER</text>
+
+<!-- Browser -->
+<rect x="72" y="190" width="520" height="250" class="box" fill="url(#browser)"/>
+<text x="104" y="231" class="head">Browser</text>
+<text x="104" y="258" class="small">Served by the ESP32 · no external web host</text>
+<rect x="104" y="282" width="210" height="112" rx="12" fill="#344a63" stroke="#58718d"/>
+<text x="124" y="314" class="head" font-size="18">Room Plate</text>
+<text x="124" y="342" class="body">Manual switches</text>
+<text x="124" y="365" class="body">Status · settings · live UI</text>
+<rect x="334" y="282" width="226" height="112" rx="12" fill="#244f58" stroke="#3b8884"/>
+<text x="354" y="314" class="head" font-size="18">June assistant</text>
+<text x="354" y="342" class="body">Local NLU · language · voice</text>
+<text x="354" y="365" class="body">Memory · optional Gemini</text>
+
+<!-- Optional browser data -->
+<rect x="72" y="474" width="250" height="108" rx="16" class="box" fill="#26364d"/>
+<text x="96" y="510" class="head" font-size="18">Browser localStorage</text>
+<text x="96" y="538" class="small">June memory · chat history</text>
+<text x="96" y="559" class="small">Theme · voice · API settings</text>
+<path d="M447 440 V458 H196 V474" class="line dashed"/>
+<text x="344" y="462" class="tiny">browser-local persistence</text>
+
+<!-- Optional Gemini -->
+<rect x="370" y="474" width="222" height="108" rx="16" class="box" fill="#322d4b"/>
+<text x="394" y="510" class="head" font-size="18">Google Gemini</text>
+<text x="394" y="538" class="small">Optional HTTPS request</text>
+<text x="394" y="559" class="small">Browser → API directly</text>
+<path d="M450 394 V452 H481 V474" class="line dashed"/>
+<text x="492" y="456" class="tiny">optional</text>
+
+<!-- Connection labels -->
+<text x="680" y="166" class="section">LOCAL NETWORK · AUTHENTICATED HTTP</text>
+<path d="M592 310 H820" class="line"/>
+<text x="628" y="288" class="small">REST commands</text>
+<path d="M820 370 H592" class="data"/>
+<text x="646" y="397" class="small">SSE /events · live state</text>
+
+<!-- ESP32 -->
+<rect x="820" y="190" width="604" height="392" rx="22" fill="url(#esp)" stroke="#36a69b" stroke-width="2" filter="url(#shadow)"/>
+<text x="858" y="238" class="head" font-size="26">ESP32 · Ryvo Room 1</text>
+<text x="858" y="266" class="small">WROOM-32 · ESPHome 2026.6.5 · ESP-IDF</text>
+<rect x="858" y="292" width="250" height="96" rx="12" fill="#123b4b" stroke="#4c99a3"/>
+<text x="880" y="325" class="head" font-size="18">ESPHome web server</text>
+<text x="880" y="352" class="body">Port 80 · Basic Auth</text>
+<text x="880" y="374" class="small">UI assets · REST · SSE</text>
+<rect x="1130" y="292" width="256" height="96" rx="12" fill="#123b4b" stroke="#4c99a3"/>
+<text x="1152" y="325" class="head" font-size="18">Control logic</text>
+<text x="1152" y="352" class="body">Relay entities · Auto Mode</text>
+<text x="1152" y="374" class="small">Motion · temperature rules</text>
+<rect x="858" y="414" width="250" height="116" rx="12" fill="#183d4a" stroke="#4c99a3"/>
+<text x="880" y="449" class="head" font-size="18">Native automation</text>
+<text x="880" y="477" class="body">Countdown timers</text>
+<text x="880" y="502" class="body">Routine engine · SNTP</text>
+<rect x="1130" y="414" width="256" height="116" rx="12" fill="#183d4a" stroke="#4c99a3"/>
+<text x="1152" y="449" class="head" font-size="18">ESP32 NVS flash</text>
+<text x="1152" y="477" class="body">Switch names · hidden flags</text>
+<text x="1152" y="502" class="body">Routine definitions</text>
+<path d="M1108 340 H1130" class="data"/>
+<path d="M983 388 V414" class="data"/>
+<path d="M1108 470 H1130" class="data"/>
+
+<!-- Physical layer -->
+<text x="72" y="650" class="section">PHYSICAL LAYER · WIRED TO THE ESP32</text>
+<path d="M1000 582 V622 H332 V690" class="line"/>
+<path d="M1000 622 H1110 V690" class="line"/>
+<text x="510" y="614" class="tiny">GPIO outputs</text>
+<text x="1122" y="614" class="tiny">I²C / GPIO inputs</text>
+
+<rect x="72" y="690" width="520" height="250" rx="18" class="box" fill="#26364d"/>
+<text x="104" y="733" class="head">Relay output bank</text>
+<text x="104" y="760" class="small">Direct ESP32 GPIO outputs</text>
+<g fill="#344a63" stroke="#7189a5">
+<rect x="104" y="788" width="104" height="52" rx="10"/><rect x="224" y="788" width="104" height="52" rx="10"/><rect x="344" y="788" width="104" height="52" rx="10"/><rect x="464" y="788" width="96" height="52" rx="10"/>
+</g>
+<text x="156" y="820" text-anchor="middle" class="body">R1 · Light</text>
+<text x="276" y="820" text-anchor="middle" class="body">R2 · Fan</text>
+<text x="396" y="820" text-anchor="middle" class="body">R3–4</text>
+<text x="512" y="820" text-anchor="middle" class="body">R5–8</text>
+<text x="104" y="882" class="small">GPIO 16 · 17 · 18 · 19 · 23 · 25 · 26 · 33</text>
+<text x="104" y="908" class="tiny">All relay outputs force OFF after boot / restart / OTA.</text>
+
+<rect x="640" y="690" width="784" height="250" rx="18" class="box" fill="#26364d"/>
+<text x="672" y="733" class="head">Sensor and wall-switch inputs</text>
+<text x="672" y="760" class="small">Inputs are read by ESPHome; connected-device failures are handled independently.</text>
+<rect x="672" y="790" width="220" height="104" rx="12" fill="#344a63" stroke="#7189a5"/>
+<text x="692" y="823" class="head" font-size="18">I²C bus</text>
+<text x="692" y="850" class="body">SDA 21 · SCL 22</text>
+<text x="692" y="875" class="small">BME280 + MCP23017</text>
+<rect x="914" y="790" width="218" height="104" rx="12" fill="#344a63" stroke="#7189a5"/>
+<text x="934" y="823" class="head" font-size="18">PIR motion</text>
+<text x="934" y="850" class="body">GPIO27</text>
+<text x="934" y="875" class="small">Auto Mode → Light</text>
+<rect x="1154" y="790" width="238" height="104" rx="12" fill="#344a63" stroke="#7189a5"/>
+<text x="1174" y="823" class="head" font-size="18">MQ-2 indicator</text>
+<text x="1174" y="850" class="body">GPIO34 / ADC</text>
+<text x="1174" y="875" class="small">Voltage only · no control</text>
+
+<!-- I2C subdevices -->
+<path d="M782 894 V918 H760 V958" class="line dashed"/>
+<path d="M782 918 H982 V958" class="line dashed"/>
+<rect x="640" y="958" width="240" height="86" rx="14" fill="#1d3f4b" stroke="#4c99a3"/>
+<text x="664" y="991" class="head" font-size="18">BME280 · 0x76</text>
+<text x="664" y="1018" class="small">Temperature · humidity · pressure</text>
+<rect x="904" y="958" width="280" height="86" rx="14" fill="#1d3f4b" stroke="#4c99a3"/>
+<text x="928" y="991" class="head" font-size="18">MCP23017 · 0x20</text>
+<text x="928" y="1018" class="small">GPA0–GPA7 · 8 wall switches</text>
+
+<!-- Legend / optional bridge -->
+<rect x="1210" y="958" width="214" height="86" rx="14" fill="#322d4b" stroke="#8075b1"/>
+<text x="1232" y="991" class="head" font-size="17">Optional bridge</text>
+<text x="1232" y="1018" class="small">Legacy PC process only</text>
+<text x="72" y="1080" class="tiny">Solid arrow: primary control/data connection  ·  Dashed arrow: secondary, shared-bus or optional path  ·  Diagram is logical, not a wiring/safety schematic.</text>
+</svg>
