@@ -1042,6 +1042,17 @@ test("encodeRoutine strips control and invisible characters from names (R5)", ()
   assert.equal(NLU.encodeRoutine({ name: "a\u0000", steps: [{ ch: 1, act: 0 }] }), "a|-|1:0", "trailing control char trims away");
 });
 
+test("switch names byte limit: 200-byte NVS cap is measurable (B5)", () => {
+  assert.equal(NLU.byteLen("a"), 1);
+  assert.equal(NLU.byteLen("আ"), 3, "Bengali chars are 3 bytes in UTF-8");
+  const defaults = ["Light", "Fan", "Spare 3", "Spare 4", "Spare 5", "Spare 6", "Spare 7", "Spare 8"].join("|");
+  assert.ok(NLU.byteLen(defaults) <= 200, `defaults must fit: ${NLU.byteLen(defaults)}`);
+  // Eight long Bengali names (22 chars each, cleaned by cleanSwitchName)
+  // exceed the limit and must be caught before the HTTP POST.
+  const bnLong = Array.from({ length: 8 }, () => "পাখিচালুকরোবন্ধআমার").join("|");
+  assert.ok(NLU.byteLen(bnLong) > 200, `over-limit must be detectable: ${NLU.byteLen(bnLong)}`);
+});
+
 // Size report
 // ---------------------------------------------------------------------------
 const rawBytes = Buffer.byteLength(src, "utf8");

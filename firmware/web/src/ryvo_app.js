@@ -1440,6 +1440,15 @@
   async function saveSwitchesToEsp(namesDraft, hiddenDraft) {
     const cleanNames = namesDraft.map((s, i) => cleanSwitchName(s, i));
     const namesStr = namesToStr(cleanNames);
+    // ESPHome silently drops text values over max_length (200 BYTES) while
+    // still returning HTTP 200, so the limit must be enforced before saving
+    // (B5). Bengali/Hindi names take up to 3 bytes per character.
+    if (NLU.byteLen(namesStr) > 200) {
+      const msg = "Names are too long for Ryvo (200-byte limit; native-script names use up to 3 bytes per character). Shorten them.";
+      showToast(msg, "err");
+      showError(`Couldn't save switches: ${msg}`);
+      return { ok: false, error: msg };
+    }
     const mask = hiddenToMask(hiddenDraft);
     const btn = $("saveSwitchesBtn");
     if (btn) btn.disabled = true;
