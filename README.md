@@ -203,6 +203,12 @@ Ryvo applies conservative defaults to prevent unexpected switching:
 
 **Mains wiring requires appropriate isolation, enclosure, fusing and qualified electrical work.** Verify relay-board input compatibility and polarity on the bench before connecting mains loads.
 
+### Network security
+
+- **Never expose the node to the internet.** Port-forwarding, UPnP or DMZ placement of the ESP32 (or of the optional PC bridge) is not supported. The web login is HTTP Basic Auth sent base64 (not encrypted) on your LAN, and ESPHome's web server has no CSRF protection: another web page open in a browser that has cached your Ryvo login could auto-POST switch commands to the node. Keep Ryvo on a trusted home LAN, ideally on a separate IoT SSID/VLAN, and don't browse random sites in a browser that is signed in to Ryvo.
+- All control traffic stays on your LAN by design. The only optional outbound connections are SNTP (time sync) and June's optional Gemini calls made directly from your phone's browser.
+- With no MQ-2 module attached, GPIO34 floats and still shows a stray voltage; the MQ-2 reading is meaningful only with the divider wired as above.
+
 ## Repository layout
 
 ```text
