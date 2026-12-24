@@ -127,6 +127,30 @@ return null;
 if(!steps.length||steps.length>RT_STEPS)return null;
 return{name,steps,time,days};
 }
+// Editor draft <-> wire mappings. Waits are kept in exact SECONDS (B9):
+// rounding through minutes silently changed "wait 30 seconds" to a minute
+// when a routine was edited in Settings.
+function routineToDraftSteps(steps){
+const arr=A(steps)?steps:[];const out=[];
+for(const s of arr){
+if(s&&Number.isInteger(s.wait)&&s.wait>0){out.push({kind:"wait",sec:Math.min(RT_WAIT,Math.max(1,s.wait))});continue}
+if(s&&Number.isInteger(s.ch)&&s.ch===0&&(s.act===0||s.act===false)){out.push({kind:"alloff"});continue}
+const ch=Number(s&&s.ch),act=Number(s&&s.act);
+if(Number.isInteger(ch)&&ch>=1&&ch<=8&&(act===0||act===1)){out.push({kind:"switch",ch,act});continue}
+}
+if(!out.length)out.push({kind:"switch",ch:1,act:0});
+return out;
+}
+function draftStepsToWire(steps){
+const arr=A(steps)?steps:[];const out=[];
+for(const s of arr){
+if(s&&s.kind==="wait"){const sec=Math.round(Number(s.sec));if(sec>=1&&sec<=RT_WAIT){out.push({wait:sec});continue}return null}
+if(s&&s.kind==="alloff"){out.push({ch:0,act:0});continue}
+if(s&&s.kind==="switch"){const ch=Number(s.ch),act=s.act?1:0;if(Number.isInteger(ch)&&ch>=1&&ch<=8){out.push({ch,act});continue}return null}
+return null;
+}
+return out.length&&out.length<=RT_STEPS?out:null;
+}
 function parseSchedule(t){
 let days=0,dayHit=false,time=null;const phrases=[];
 const cut=(re,fn)=>{t=t.replace(re,(...a)=>{const r=fn(...a);if(r!==false){if(a[0]&&a[0].trim())phrases.push(a[0].toLowerCase());has=1}return" "})};
@@ -344,7 +368,7 @@ if(needsConfirmation){actions=[];const p=mem.pendingConfirm;rep=[p&&p.type==="ti
 return done(undefined,!(fbHit&&rep.length===1&&!actions.length&&!needsConfirmation));
 }
 const w=(rx)=>(t)=>rx.test(String(t??"").trim().toLowerCase().replace(/[.!?,;:।]+$/,""));
-G.RyvoNLU={process,createMemory,parseDuration,formatDuration,encodeRoutine,decodeRoutine,parseSchedule,parseRoutineSteps,describeSteps,describeRoutine,fmt12,daysDesc,byteLen,isConfirmWord:w(R_CFM),isCancelWord:w(R_CAN),ROUTINE_LIMITS:{steps:RT_STEPS,wait:RT_WAIT,len:RT_LEN,slots:RT_SLOTS}};
+G.RyvoNLU={process,createMemory,parseDuration,formatDuration,encodeRoutine,decodeRoutine,routineToDraftSteps,draftStepsToWire,parseSchedule,parseRoutineSteps,describeSteps,describeRoutine,fmt12,daysDesc,byteLen,isConfirmWord:w(R_CFM),isCancelWord:w(R_CAN),ROUTINE_LIMITS:{steps:RT_STEPS,wait:RT_WAIT,len:RT_LEN,slots:RT_SLOTS}};
 })(typeof globalThis!=="undefined"?globalThis:window);
 
 /* --- june_lang.js --- */
@@ -2995,11 +3019,7 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     state.rtEditSlot = slot;
     state.rtDraft = {
       name: r ? r.name : "",
-      steps: r
-        ? r.steps.map((s) => s.wait
-          ? { kind: "wait", min: Math.max(1, Math.round(s.wait / 60)) }
-          : s.ch === 0 ? { kind: "alloff" } : { kind: "switch", ch: s.ch, act: s.act })
-        : [{ kind: "switch", ch: 1, act: 0 }],
+      steps: NLU.routineToDraftSteps(r ? r.steps : null),
       sched: r && r.time
         ? { on: true, time: r.time, days: r.days == null ? 127 : r.days }
         : { on: false, time: "22:00", days: 127 },
@@ -3049,7 +3069,7 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     });
     kind.addEventListener("change", () => {
       const nv = kind.value;
-      d.steps[idx] = nv === "wait" ? { kind: "wait", min: 10 } : nv === "alloff" ? { kind: "alloff" } : { kind: "switch", ch: 1, act: 0 };
+      d.steps[idx] = nv === "wait" ? { kind: "wait", sec: 60 } : nv === "alloff" ? { kind: "alloff" } : { kind: "switch", ch: 1, act: 0 };
       renderRtForm();
     });
     const mid = el("div", "s-step-mid");
@@ -3076,15 +3096,15 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
       actSel.addEventListener("change", () => { st.act = Number(actSel.value); });
       mid.append(chSel, actSel);
     } else if (st.kind === "wait") {
-      const minIn = document.createElement("input");
-      minIn.type = "number";
-      minIn.className = "s-field s-step-min";
-      minIn.min = "1";
-      minIn.max = "1440";
-      minIn.value = String(st.min || 10);
-      minIn.setAttribute("aria-label", "Wait minutes");
-      minIn.addEventListener("input", () => { st.min = Math.max(1, Math.min(1440, Number(minIn.value) || 10)); });
-      mid.append(minIn, el("span", "s-step-note", "minutes"));
+      const secIn = document.createElement("input");
+      secIn.type = "number";
+      secIn.className = "s-field s-step-sec";
+      secIn.min = "1";
+      secIn.max = "86400";
+      secIn.value = String(st.sec || 60);
+      secIn.setAttribute("aria-label", "Wait seconds");
+      secIn.addEventListener("input", () => { st.sec = Math.max(1, Math.min(86400, Math.round(Number(secIn.value) || 60))); });
+      mid.append(secIn, el("span", "s-step-note", "seconds (exact, survives edit)"));
     } else {
       mid.appendChild(el("span", "s-step-note", "Turns all 8 switches off"));
     }
@@ -3107,11 +3127,8 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     const name = $("rtNameInput").value.replace(/[|"/\\]/g, " ").replace(/\s+/g, " ").trim().slice(0, 24);
     if (!name) { showToast("Give the routine a name", "err"); return; }
     if (!d.steps.length) { showToast("Add at least one step", "err"); return; }
-    const steps = d.steps.map((s) =>
-      s.kind === "wait" ? { wait: Math.min(86400, Math.max(60, Math.round((s.min || 10) * 60))) }
-        : s.kind === "alloff" ? { ch: 0, act: 0 }
-          : { ch: Math.min(8, Math.max(1, s.ch | 0)), act: s.act ? 1 : 0 });
-    if (steps.length > 16) { showToast("Keep it to 16 steps or fewer", "err"); return; }
+    const steps = NLU.draftStepsToWire(d.steps);
+    if (!steps) { showToast("Fix the steps first (waits are 1 to 86400 seconds, max 16 steps)", "err"); return; }
     const schedOn = d.sched.on && /^\d{2}:\d{2}$/.test(d.sched.time);
     if (schedOn && !(d.sched.days & 127)) {
       // A schedule with no days selected would save but never fire (R3).

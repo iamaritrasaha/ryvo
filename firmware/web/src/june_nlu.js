@@ -126,6 +126,30 @@ return null;
 if(!steps.length||steps.length>RT_STEPS)return null;
 return{name,steps,time,days};
 }
+// Editor draft <-> wire mappings. Waits are kept in exact SECONDS (B9):
+// rounding through minutes silently changed "wait 30 seconds" to a minute
+// when a routine was edited in Settings.
+function routineToDraftSteps(steps){
+const arr=A(steps)?steps:[];const out=[];
+for(const s of arr){
+if(s&&Number.isInteger(s.wait)&&s.wait>0){out.push({kind:"wait",sec:Math.min(RT_WAIT,Math.max(1,s.wait))});continue}
+if(s&&Number.isInteger(s.ch)&&s.ch===0&&(s.act===0||s.act===false)){out.push({kind:"alloff"});continue}
+const ch=Number(s&&s.ch),act=Number(s&&s.act);
+if(Number.isInteger(ch)&&ch>=1&&ch<=8&&(act===0||act===1)){out.push({kind:"switch",ch,act});continue}
+}
+if(!out.length)out.push({kind:"switch",ch:1,act:0});
+return out;
+}
+function draftStepsToWire(steps){
+const arr=A(steps)?steps:[];const out=[];
+for(const s of arr){
+if(s&&s.kind==="wait"){const sec=Math.round(Number(s.sec));if(sec>=1&&sec<=RT_WAIT){out.push({wait:sec});continue}return null}
+if(s&&s.kind==="alloff"){out.push({ch:0,act:0});continue}
+if(s&&s.kind==="switch"){const ch=Number(s.ch),act=s.act?1:0;if(Number.isInteger(ch)&&ch>=1&&ch<=8){out.push({ch,act});continue}return null}
+return null;
+}
+return out.length&&out.length<=RT_STEPS?out:null;
+}
 function parseSchedule(t){
 let days=0,dayHit=false,time=null;const phrases=[];
 const cut=(re,fn)=>{t=t.replace(re,(...a)=>{const r=fn(...a);if(r!==false){if(a[0]&&a[0].trim())phrases.push(a[0].toLowerCase());has=1}return" "})};
@@ -343,5 +367,5 @@ if(needsConfirmation){actions=[];const p=mem.pendingConfirm;rep=[p&&p.type==="ti
 return done(undefined,!(fbHit&&rep.length===1&&!actions.length&&!needsConfirmation));
 }
 const w=(rx)=>(t)=>rx.test(String(t??"").trim().toLowerCase().replace(/[.!?,;:।]+$/,""));
-G.RyvoNLU={process,createMemory,parseDuration,formatDuration,encodeRoutine,decodeRoutine,parseSchedule,parseRoutineSteps,describeSteps,describeRoutine,fmt12,daysDesc,byteLen,isConfirmWord:w(R_CFM),isCancelWord:w(R_CAN),ROUTINE_LIMITS:{steps:RT_STEPS,wait:RT_WAIT,len:RT_LEN,slots:RT_SLOTS}};
+G.RyvoNLU={process,createMemory,parseDuration,formatDuration,encodeRoutine,decodeRoutine,routineToDraftSteps,draftStepsToWire,parseSchedule,parseRoutineSteps,describeSteps,describeRoutine,fmt12,daysDesc,byteLen,isConfirmWord:w(R_CFM),isCancelWord:w(R_CAN),ROUTINE_LIMITS:{steps:RT_STEPS,wait:RT_WAIT,len:RT_LEN,slots:RT_SLOTS}};
 })(typeof globalThis!=="undefined"?globalThis:window);

@@ -1053,6 +1053,23 @@ test("switch names byte limit: 200-byte NVS cap is measurable (B5)", () => {
   assert.ok(NLU.byteLen(bnLong) > 200, `over-limit must be detectable: ${NLU.byteLen(bnLong)}`);
 });
 
+test("routine editor helpers keep exact seconds through edits (B9)", () => {
+  const wire = [{ ch: 1, act: 0 }, { wait: 30 }, { ch: 2, act: 1 }, { wait: 86400 }];
+  const draft = NLU.routineToDraftSteps(wire);
+  assert.deepEqual(draft, [
+    { kind: "switch", ch: 1, act: 0 },
+    { kind: "wait", sec: 30 },
+    { kind: "switch", ch: 2, act: 1 },
+    { kind: "wait", sec: 86400 },
+  ]);
+  assert.deepEqual(NLU.draftStepsToWire(draft), wire, "roundtrip must not change the waits");
+  assert.equal(NLU.draftStepsToWire([{ kind: "wait", sec: 0 }]), null);
+  assert.equal(NLU.draftStepsToWire([{ kind: "wait", sec: 86401 }]), null);
+  assert.equal(NLU.draftStepsToWire([{ kind: "bogus" }]), null);
+  assert.equal(NLU.draftStepsToWire(Array.from({ length: 17 }, () => ({ kind: "alloff" }))), null, "more than 16 steps rejected");
+  assert.deepEqual(NLU.routineToDraftSteps(null), [{ kind: "switch", ch: 1, act: 0 }], "new routine default draft");
+});
+
 // Size report
 // ---------------------------------------------------------------------------
 const rawBytes = Buffer.byteLength(src, "utf8");
