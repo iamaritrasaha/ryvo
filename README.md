@@ -142,7 +142,3 @@ $env:PLATFORMIO_CORE_DIR="D:\pio"
 ## Documentation
 
 See [docs/api.md](docs/api.md) for full ESPHome REST, SSE, timer, and NVS entity documentation.
-
-## License
-
-No license file is currently set. Add one before publishing if you want others to reuse or modify the project.
