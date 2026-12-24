@@ -1,93 +1,153 @@
 # Ryvo
 
-Ryvo is a local-first smart room controller built on ESP32 and ESPHome `2026.6.5` (`esp-idf`). It hosts its own offline web UI and built-in assistant (**June**) directly from the ESP32 flash, with no PC, cloud hub, CDN, or paid service required.
+<p align="center">
+  <strong>A local-first smart room controller, built around ESP32.</strong><br/>
+  Control your room, automate routines, and talk to June — without depending on a cloud hub.
+</p>
 
-## Highlights
+<p align="center">
+  <img src="docs/images/ryvo-architecture.svg" alt="Ryvo system architecture: browser UI and June connect to the ESP32, which connects to relays, sensors and persistent automation" width="100%"/>
+</p>
 
-- **ESP32-hosted custom UI:** Zero external CDNs or assets. Served gzipped from flash at `/0.css` and `/0.js`, protected by HTTP Basic Auth.
-- **Room Plate controls:** 8 relay channels (`relay_1` to `relay_8`) with live SSE updates (`/events`), light and dark themes, connection indicator, and hardware health diagnostics.
-- **June assistant (in-browser):**
-  - Runs local rule-based commands first so switching, status, timers, context follow-ups, and negations work offline with zero API quota.
-  - Understands **Bengali, Hindi, and English**, in native or Latin script, including mixed messages. Replies in the language you used, read aloud with a matching `bn-IN` / `hi-IN` voice when installed (she tells you in text when it is not). When unsure, she asks instead of switching.
-  - Supports natural phrasing, multiple actions in one message, context memory (`"turn it off"`), negations (`"don't turn on the light"`), and clarifications instead of guessing.
-  - **Memory:** stores facts only when you ask (`"remember that the fan is above my desk"`), uses them in replies, and forgets on command (`"forget that"`). View, edit, and delete in Settings. Saved in your browser's `localStorage` only; June refuses to store anything that looks like a password, key, or token (English, Hindi, or Bengali).
-  - Optional direct-browser **Gemini API (free tier)** integration using `gemini-3.1-flash-lite` by default. Your API key is stored only in your browser's `localStorage`, sent over HTTPS in the `x-goog-api-key` header, and never placed in firmware, logs, or Git.
-  - Strict validated tool allowlist for AI function calling: `set_switch` (1-8), `all_off`, `get_status`, `set_timer`, and `cancel_timer`. All-8-on (immediate or timed) always requires on-screen user confirmation.
-  - Built-in speech output (`speechSynthesis`) with a voice picker preferring natural Indian English (`en-IN`) voices, speed and pitch sliders, preview button, mute toggle, interrupt-on-send, and emoji/symbol sanitization.
-  - Knows her maker: **Aritra Saha, who goes by Hrik**.
-- **ESP32-native countdown timers:** Run directly on the ESP32 (`interval: 1s`), so scheduled actions keep counting down even when your phone page is closed.
-- **ESP32-native routines:** Create by chat (`"create a routine called good night: light off, fan on, fan off after 1 hour, every day at 10:30 pm"`) or in Settings. Only switch actions and delays are allowed; schedules use SNTP time (`Asia/Kolkata`) with an on-screen warning until the clock syncs. Routines are saved in ESP32 NVS and executed on the ESP32, so they survive restarts and keep running with the page closed. A restart never switches anything on by itself and never replays missed routines; no routine can bypass the all-on confirmation.
-- **Persistent settings:**
-  - Switch names, hidden spare switches, and routine definitions persist in ESP32 NVS flash (`sync_nvs_soon`) and sync live across every phone.
-  - Chat history (last 50 messages, with a Clear button), theme, voice settings, Gemini key/model, and June's memory list persist in browser `localStorage` with readback verification and on-screen save/error feedback.
-- **Hardware resilience:** The node keeps working normally even if the BME280, MCP23017, motion sensor, or MQ-2 is disconnected. Missing I2C sensors display as `not connected`.
+<p align="center">
+  <em>One ESP32. A self-hosted interface. Room automation that keeps working locally.</em>
+</p>
 
-## Safety and Recovery Rules
+---
 
-- All 8 relays and `Auto Mode` force `ALWAYS_OFF` on boot, restart, and OTA updates.
-- Routines can only switch channels on/off, all-off, or wait. The routine wire format has no encoding for "turn everything on", and the ESP32 engine ignores malformed slots. Routine run state is non-restoring, schedules only fire when SNTP time is valid (plus a 65 s boot guard and per-minute dedup), and missed schedule minutes are never replayed.
-- Relay polarity is controlled by a single `relay_active_low` substitution in `firmware/nodes/ryvo-room1-full.yaml`.
-- The MQ-2 gas sensor is an uncalibrated divider-voltage indicator only. It is **not** a safety alarm and controls nothing.
-- Wall-switch automations are guarded by `!id(mcp_hub).is_failed() && millis() > 5000` so a disconnected MCP23017 or boot read never toggles a relay.
-- OTA password, fallback hotspot (`ryvo-room1-fallback`, `192.168.4.1`), captive portal, `safe_mode`, and encrypted native API (port `6053`) remain enabled in `firmware/common/base.yaml`.
-- `wifi: reboot_timeout: 0s` and `api: reboot_timeout: 0s` ensure local switches keep running with no router or server.
-- HTTP Basic Auth protects `/`, `/0.css`, `/0.js`, `/events`, switch/auto-mode controls, timers, `Switch Names`, and `Hidden Switches`.
+## What is Ryvo?
 
-## Hardware Mapping (Room 1, ESP32 DevKit WROOM-32)
+Ryvo is an ESP32-based room automation system built with ESPHome and ESP-IDF. The ESP32 hosts its own authenticated web interface and serves the JavaScript and CSS directly from flash. Open the interface from a phone or computer on the local network; no separate web server, cloud hub, CDN, or PC process is required for normal operation.
 
-| Function | Pin / Address | Notes |
+Its built-in assistant, **June**, lives in the browser. She understands Bengali, Hindi, and English, handles natural-language switch commands, and can use ESP32-native timers and routines.
+
+## System architecture
+
+The diagram above shows the main connections. The important distinction is where each responsibility lives:
+
+| Component | Runs where | Responsibility |
 | --- | --- | --- |
-| Relay 1 (Light) to Relay 8 | GPIO `16, 17, 18, 19, 23, 25, 26, 33` | `ALWAYS_OFF` at boot; `relay_active_low` toggle |
-| I2C bus (`bus_a`) | SDA `GPIO21`, SCL `GPIO22` | `100 kHz`, `scan: true` |
-| BME280 sensor | I2C `0x76` (configurable to `0x77`) | Temperature, humidity, pressure |
-| MCP23017 wall switches | I2C `0x20`, `GPA0` to `GPA7` | Pull-up, inverted, 50 ms debounce |
-| Motion sensor (PIR) | `GPIO27` | Internal pulldown; drives Light only in Auto Mode |
-| MQ-2 analog indicator | `GPIO34` (ADC1_CH6, `12db`) | Via voltage divider; indicator only |
+| Room Plate UI | Browser, served by ESP32 | Switch controls, room status, settings and live updates |
+| June | Browser | Language understanding, chat, voice, browser-local memory and optional Gemini requests |
+| ESPHome web server | ESP32 | Authenticated UI delivery, entity REST endpoints and SSE state stream |
+| Relay and automation logic | ESP32 | GPIO relay outputs, motion/temperature automation, timers and routine execution |
+| Room configuration and routines | ESP32 NVS | Persistent switch names, hidden-switch configuration and routine definitions |
+| June preferences and memories | Browser localStorage | Chat history, voice/theme preferences, Gemini settings and user-approved memories |
 
-## Project Layout
+### Control and data flow
+
+- **Manual control:** The browser sends an authenticated request to the ESP32 web server. ESPHome changes the selected relay entity and the ESP32 drives its GPIO output.
+- **Live state:** The browser subscribes to the authenticated `/events` Server-Sent Events stream. ESPHome publishes entity changes to connected clients.
+- **June commands:** June parses supported commands locally first. Validated actions are sent to the ESP32 through the same authenticated entity interface. Unknown requests can optionally use Gemini.
+- **Automatic control:** Motion can control the light and room temperature can control the fan, but only while Auto Mode is enabled.
+- **Timers and routines:** These execute on the ESP32. They continue while the browser is closed.
+- **Persistence:** Room-wide settings and routine definitions are stored in ESP32 NVS. June's browser-specific data stays in that browser's localStorage.
+
+## Features
+
+### Room control
+
+- Eight relay channels, with the first two assigned to Light and Fan by default.
+- Live state updates through Server-Sent Events.
+- Switch naming and hidden spare channels.
+- Light and dark themes, connection status and hardware diagnostics.
+- Authenticated control endpoints and local asset hosting.
+
+### June — the room assistant
+
+- Bengali, Hindi and English, including native and Latin-script input and mixed-language messages.
+- Local-first command parsing for switches, status, timers, routines, follow-up context and negations.
+- Clarification instead of guessing when a command is ambiguous.
+- Browser speech output with voice selection, speed, pitch, preview and mute controls.
+- User-directed memory: June remembers facts only when asked and supports viewing, editing and deletion.
+- Optional Gemini API integration using `gemini-3.1-flash-lite` by default.
+- Strict tool allowlist: `set_switch`, `all_off`, `get_status`, `set_timer` and `cancel_timer`.
+- Turning all eight relays on requires explicit on-screen confirmation.
+
+### ESP32-native automation
+
+- **Countdown timers:** Run on the ESP32 at a one-second interval; they do not depend on an open browser page.
+- **Routines:** Up to six stored routines, with switch actions, all-off and delays. Daily schedules use SNTP time in `Asia/Kolkata`.
+- **Auto Mode:** Motion controls Relay 1 (Light); temperature controls Relay 2 (Fan).
+- **Offline resilience:** Loss of Wi-Fi or a disconnected optional sensor does not intentionally reboot the node or disable manual relay control.
+
+## Hardware — Room 1
+
+Target board: **ESP32 DevKit WROOM-32**.
+
+| Device / function | ESP32 connection | Notes |
+| --- | --- | --- |
+| Relay 1–8 | GPIO 16, 17, 18, 19, 23, 25, 26, 33 | Light, Fan and six spare channels |
+| I²C bus | SDA GPIO21 · SCL GPIO22 | 100 kHz; shared bus |
+| BME280 | I²C address `0x76` (or `0x77`) | Temperature, humidity and pressure |
+| MCP23017 | I²C address `0x20` | Eight wall-switch inputs on GPA0–GPA7 |
+| PIR motion sensor | GPIO27 | Controls Light only when Auto Mode is enabled |
+| MQ-2 analog output | GPIO34 / ADC1_CH6 | Voltage-divider indicator only; not a safety alarm |
+
+The BME280 and MCP23017 share the same I²C bus. The MQ-2 is informational and does not control any relay.
+
+## Safety and recovery
+
+Ryvo applies conservative defaults to prevent unexpected switching:
+
+- All eight relays and Auto Mode start **OFF** after boot, restart and OTA updates.
+- Timers and active routine execution state are non-restoring; a reboot does not resume an interrupted run.
+- Routines support individual switch actions, all-off and delays. Their format has no all-on operation.
+- Scheduled routines run only after SNTP time is valid. Missed schedule times are not replayed.
+- All-eight-on requests require explicit browser confirmation.
+- MCP23017 wall-switch automation checks that the device is available before acting.
+- The MQ-2 is an uncalibrated voltage indicator, not a gas alarm or safety device.
+- OTA, fallback access point, captive portal and ESPHome safe mode remain enabled for recovery.
+
+**Mains wiring requires appropriate isolation, enclosure, fusing and qualified electrical work.** Verify relay-board input compatibility and polarity on the bench before connecting mains loads.
+
+## Repository layout
 
 ```text
-Ryvo/
+ryvo/
 ├── docs/
-│   └── api.md                    # ESPHome REST, SSE, timer, routine, and NVS API reference
+│   ├── api.md
+│   └── images/
+│       └── ryvo-architecture.svg
 ├── firmware/
-│   ├── common/base.yaml          # Shared Wi-Fi, OTA, AP, captive portal, safe mode, API
-│   ├── modules/all.yaml          # Web server, sensors, relays, switches, timers, NVS config
+│   ├── common/
+│   │   └── base.yaml              # Board, Wi-Fi, OTA, API and recovery
+│   ├── modules/
+│   │   └── all.yaml               # Web server, entities and automation
 │   ├── nodes/
-│   │   ├── ryvo-room1.yaml       # Minimal Step 1 recovery baseline (Wi-Fi + OTA only)
-│   │   ├── ryvo-room1-full.yaml  # Active Room 1 full node configuration
-│   │   └── secrets.yaml          # Local credentials (gitignored, never commit)
+│   │   ├── ryvo-room1-full.yaml   # Active Room 1 configuration
+│   │   └── ryvo-room1.yaml       # Minimal recovery baseline
 │   └── web/
 │       ├── src/
-│       │   ├── june_nlu.js       # Local-first natural-language engine (memory, routines, codec)
-│       │   ├── june_lang.js      # Bengali/Hindi detection, translation, and localized replies
-│       │   ├── ryvo_memory.js    # Browser-local memory store with credential filter
-│       │   ├── ryvo_voice.js     # SpeechSynthesis ranking, prefs, and sanitizer
-│       │   ├── ryvo_gemini.js    # Optional Gemini API client and tool validator
-│       │   └── ryvo_app.js       # Room Plate UI, June chat, and unified Settings sheet
-│       ├── ryvo.css              # Stylesheet (gzipped into /0.css)
-│       └── ryvo.js               # Bundled script (gzipped into /0.js)
+│       │   ├── june_nlu.js        # Local command understanding
+│       │   ├── june_lang.js       # Language detection and localized replies
+│       │   ├── ryvo_memory.js     # Browser-local memory
+│       │   ├── ryvo_voice.js      # Speech preferences and output
+│       │   ├── ryvo_gemini.js     # Optional Gemini client and tool validation
+│       │   └── ryvo_app.js        # Room Plate, June and Settings
+│       ├── ryvo.css
+│       └── ryvo.js                # Generated browser bundle
 └── june/
-    ├── build_web.mjs             # Bundles firmware/web/src/*.js into firmware/web/ryvo.js
-    ├── test_june_nlu.mjs         # NLU unit tests (145 tests)
-    ├── test_june_lang.mjs        # Bengali/Hindi language layer tests (19 tests)
-    ├── test_june_memory.mjs      # Memory store tests (12 tests)
-    ├── test_voice.mjs            # Voice module tests (17 tests)
-    ├── test_gemini.mjs           # Gemini client & validator tests (10 tests)
-    └── june.py                   # Optional legacy PC bridge (not needed for normal use)
+    ├── build_web.mjs              # Builds the browser bundle
+    ├── test_*.mjs                 # JavaScript test suites
+    └── june.py                    # Optional legacy PC bridge
 ```
 
-## Setup and Flashing
+## Getting started
 
-### Prerequisites
+### Requirements
 
-- Python virtual environment at `.venv` with ESPHome `2026.6.5`
-- `PLATFORMIO_CORE_DIR=D:\pio`
-- Node.js (only needed when rebuilding `firmware/web/ryvo.js` or running JS tests)
+- ESP32 DevKit WROOM-32.
+- Python virtual environment with ESPHome **2026.6.5**.
+- Node.js for rebuilding browser assets and running JavaScript tests.
+- USB connection for the first flash; Wi-Fi/OTA can be used afterward.
+- A configured Wi-Fi network and the credentials listed below.
 
-### 1. Create `firmware/nodes/secrets.yaml`
+The commands below use PowerShell and the repository's existing Windows development setup.
 
-This file is gitignored. Never commit it or share its contents. Required keys:
+### 1. Configure secrets
+
+Create `firmware/nodes/secrets.yaml`. This file is gitignored. Never commit it or share its values.
 
 ```yaml
 wifi_ssid: "YOUR_WIFI_SSID"
@@ -99,11 +159,14 @@ web_username: "ryvo"
 web_password: "STRONG_WEB_PASSWORD"
 ```
 
-### 2. Rebuild Web Assets and Run Tests (after editing `firmware/web/src/`)
+### 2. Build browser assets and run tests
+
+Run these commands after changing files under `firmware/web/src/`:
 
 ```powershell
 node june/build_web.mjs
 node --check firmware/web/ryvo.js
+
 node june/test_june_nlu.mjs
 node june/test_june_lang.mjs
 node june/test_june_memory.mjs
@@ -111,47 +174,93 @@ node june/test_voice.mjs
 node june/test_gemini.mjs
 ```
 
-### 3. Validate, Compile, and Upload
+The build script concatenates the source modules into `firmware/web/ryvo.js`. ESPHome embeds the generated JavaScript and stylesheet in the firmware.
 
-Run from the repository root (`D:\Development\Ryvo`):
+### 3. Validate and compile firmware
+
+Run from the repository root:
 
 ```powershell
 $env:PLATFORMIO_CORE_DIR="D:\pio"
 
-# Validate config
 .\.venv\Scripts\python.exe -m esphome config firmware\nodes\ryvo-room1-full.yaml
-
-# Compile only
 .\.venv\Scripts\python.exe -m esphome compile firmware\nodes\ryvo-room1-full.yaml
+```
 
-# Upload over OTA (first flash on a new board uses USB: --device COM5)
+### 4. Flash the ESP32
+
+For the first installation, connect the board over USB and select its serial port:
+
+```powershell
+.\.venv\Scripts\python.exe -m esphome upload firmware\nodes\ryvo-room1-full.yaml --device COM5
+```
+
+After the node is connected to Wi-Fi, OTA can be used:
+
+```powershell
 .\.venv\Scripts\python.exe -m esphome upload firmware\nodes\ryvo-room1-full.yaml --device 192.168.0.225
-
-# Stream logs
 .\.venv\Scripts\python.exe -m esphome logs firmware\nodes\ryvo-room1-full.yaml
 ```
 
-### Firmware Size (Room 1)
+Replace the example IP and COM port with the values for your network and device.
 
-- Flash: `1,020,751 B` (`55.6%` of the `1,835,008 B` OTA partition, `814,257 B` free)
-- RAM: `52,988 B` (`16.2%` of `327,680 B`)
+## Using Ryvo
 
-## Using Ryvo and June
+1. Connect your phone or computer to the same local network as the ESP32.
+2. Open the node's IP address in a browser, for example `http://192.168.0.225/`.
+3. Sign in with `web_username` and `web_password` from `secrets.yaml`.
+4. Use **Room Plate** for manual switching, status and Auto Mode.
+5. Open **June** to issue commands, manage routines, and configure voice and memory settings.
 
-1. Open `http://192.168.0.225/` on your phone and sign in with `web_username` and `web_password` from `firmware/nodes/secrets.yaml`.
-2. Use the **Room Plate** tab to toggle switches, check sensor status, toggle `Auto Mode`, or run `All Off` / `All On` (with confirmation).
-3. Use the **June** tab for natural chat commands in **Bengali, Hindi, or English** (native or Latin script): multi-action requests, context follow-ups, negations, time/status queries, ESP32 timers (`"fan off in 10 minutes"`, `"cancel fan timer"`), memories (`"remember that the fan is above my desk"`, `"what do you remember"`, `"forget that"`), and routines (`"create a routine called good night: light off, fan on, fan off after 1 hour, every day at 10:30 pm"`, `"run good night"`, `"delete routine good night"`).
-4. Tap the **Settings** gear in June to:
-   - Rename switches and hide unused spares (saved to ESP32 NVS for all phones).
-   - Create, edit, run, or delete **routines** with optional daily schedules (day chips + time, saved to ESP32 NVS; shows a warning until SNTP time syncs).
-   - View, edit, add, or delete **June's memories** (saved in this browser only; never passwords or keys).
-   - Switch between Light and Dark themes.
-   - Choose June's voice, adjust speed and pitch, preview speech, or mute replies.
-   - Paste or remove a free-tier Gemini API key from Google AI Studio and select the Flash-Lite model ID.
-   - View or clear the saved 50-message chat history.
+Example requests:
 
-> **Note on microphone input:** On plain HTTP (`http://192.168.0.225/`), mobile browsers typically restrict the in-page Web Speech API mic button. Use your phone keyboard's built-in mic button for voice typing.
+```text
+Turn on the light.
+Fan off.
+Turn off relay 3 and relay 4.
+What's the temperature?
+Turn the fan off in 10 minutes.
+Remember that the fan is above my desk.
+Create a routine called good night: light off, fan off.
+```
+
+Routines and timers execute on the ESP32. June's remembered facts and chat preferences are browser-local.
+
+> **Microphone note:** Mobile browsers generally restrict the Web Speech API microphone on plain local HTTP. Use your keyboard's built-in voice typing, or the optional legacy PC bridge where HTTPS microphone access is needed.
+
+## Optional Gemini integration
+
+June works for supported local commands without Gemini. Gemini is an optional fallback for requests outside the local command set.
+
+- Configure the API key and model from June's Settings.
+- The key is stored in that browser's `localStorage`.
+- Requests are sent directly from the browser to Google's API over HTTPS.
+- The key is not embedded in the ESP32 firmware or committed to this repository.
+
+An internet connection and a valid Gemini API key are required for this optional feature.
+
+## Firmware footprint
+
+Recorded Room 1 build:
+
+| Resource | Usage |
+| --- | ---: |
+| Flash | 1,020,751 B |
+| OTA partition usage | 55.6% |
+| OTA partition free | 814,257 B |
+| RAM | 52,988 B (16.2%) |
+
+These are recorded build figures, not a guarantee for every future firmware build.
 
 ## Documentation
 
-See [docs/api.md](docs/api.md) for full ESPHome REST, SSE, timer, routine, and NVS entity documentation.
+- [ESPHome REST, SSE, timers, routines and NVS API](docs/api.md)
+- [Firmware configuration notes](firmware/README.md)
+- [Module configuration notes](firmware/modules/README.md)
+
+---
+
+<p align="center">
+  <strong>Ryvo</strong><br/>
+  Local control. Explicit automation. No cloud hub required.
+</p>
