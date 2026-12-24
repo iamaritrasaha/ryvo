@@ -191,6 +191,38 @@ install page displays. Spike/hardware test decides.
   live `esp_ota_end` refusal on device, and the rollback test — none of
   these are claimed until the board is on USB with your approval.
 
+## Implementation status (what now exists, compile/test-verified)
+
+- `firmware/modules/ota_update.yaml` — the real module: `http_request`
+  (2048 RX, TLS), `update: Firmware Update` (`update_interval: never`),
+  `button: Check for Updates` (→ `update.check`; the REST API has no
+  check action), `ota: http_request` (GitHub download) +
+  `ota: web_server` (manual upload), progress/status mirror entities
+  fed by the OTA triggers. Wired into `ryvo-room1-full.yaml` (project
+  name/version + manifest URL live in the node file).
+- Settings → Firmware section in the web UI (`55_update_ui.js`):
+  current/latest version, check with poll-until-definite, install with
+  an explicit confirm, download % from the local progress sensor,
+  manual .bin upload with byte progress; all behind the same Basic
+  Auth; contract-pinned by `june/test_update_ui.mjs` (which caught two
+  real wiring misses — a missing platform and a stale `ota: false`).
+- `tools/make_release.py` + `tools/test_make_release.py` — builds the
+  release folder (signed artifact + `manifest.json` in the exact
+  2026.6.5 parser shape: `name`, `version`, `builds[].chipFamily`,
+  `ota.{path,md5,summary?,release_url?}`); 12 checks green including
+  sign/verify/tamper with a throwaway key.
+- Real signing key pair (RSA-3072): private at
+  `D:\Development\Ryvo-signing\` (OUTSIDE the repo — back it up per
+  `firmware/keys/README.md`), public committed at
+  `firmware/keys/ryvo-release-pub.pem`. Chip-revision caveat applies
+  (see above) — regenerate with `ecdsa_v1` if the board is older.
+- `.github/workflows/release.yml` — tag-driven CI build+sign+release.
+  NOT yet tested in CI: needs the `RYVO_SIGNING_KEY` secret and this
+  branch on main. Until then the local path in the workflow header
+  works.
+- NOT done on purpose: no release published, no flash without
+  approval, ESP8266 update paths still plan-only.
+
 ## Security risks (updated)
 
 1. Signed OTA protects the network path, not USB — physical access remains
