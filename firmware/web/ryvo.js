@@ -1516,6 +1516,11 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     let history = [];
     let aiState = "off"; // off | saved | connected | error
     let lastStorageError = "";
+    // Serialized chat turns: two in-flight requests share this closure's
+    // history, so concurrent chats must not interleave (R4). Each caller
+    // still gets its own result. Local NLU commands never call chat() and
+    // are never blocked by this queue.
+    let chatQueue = Promise.resolve();
 
     function getKey() {
       if (!storage) return "";
@@ -1671,7 +1676,13 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
       }
     }
 
-    async function chat(userText, ctx, runTool) {
+    function chat(userText, ctx, runTool) {
+      const p = chatQueue.then(() => doChat(userText, ctx, runTool));
+      chatQueue = p.catch(() => {});
+      return p;
+    }
+
+    async function doChat(userText, ctx, runTool) {
       const msg = String(userText || "").trim().slice(0, 400);
       if (!msg) return { ok: false, error: "Say or type a message first.", reply: "", needsConfirmation: null };
       const key = getKey();

@@ -261,6 +261,41 @@ await test("clear error messages for bad key, rate limit, model 404, offline, ti
   }
 });
 
+await test("concurrent chats serialize: no interleaved history, per-caller results (R4)", async () => {
+  const st = memStorage();
+  st.setItem("ryvo_gemini_key", "FAKE-TEST-KEY-12345");
+  const calls = [];
+  let n = 0;
+  const fakeFetch = async () => {
+    // Simulate variable network latency; record active windows.
+    const id = ++n;
+    calls.push(`start-${id}`);
+    await new Promise((r) => setTimeout(r, id === 1 ? 30 : 5));
+    calls.push(`end-${id}`);
+    const letter = String.fromCharCode(96 + id + 1); // b, c
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ candidates: [{ content: { role: "model", parts: [{ text: `reply ${letter}` }] } }] }),
+    };
+  };
+  const client = G.create({ storage: st, fetchFn: fakeFetch });
+  const [r1, r2] = await Promise.all([
+    client.chat("message one", {}, async () => ({ ok: true })),
+    client.chat("message two", {}, async () => ({ ok: true })),
+  ]);
+  // Each caller gets its own reply.
+  assert.equal(r1.ok, true);
+  assert.equal(r2.ok, true);
+  assert.equal(r1.reply, "reply b");
+  assert.equal(r2.reply, "reply c");
+  // The second request must not start before the first finished.
+  assert.equal(calls.indexOf("start-2") > calls.indexOf("end-1"), true, JSON.stringify(calls));
+  // History ends in order: user one, reply b, user two, reply c.
+  const hist = client.getHistory().map((h) => h.text).join("|");
+  assert.equal(hist, "message one|reply b|message two|reply c", hist);
+});
+
 await test("hybrid routing: RyvoNLU sets handled=true for local commands, handled=false for general chat", () => {
   const ctx = {
     names: ["Light", "Fan", "Spare 3", "Spare 4", "Spare 5", "Spare 6", "Spare 7", "Spare 8"],
