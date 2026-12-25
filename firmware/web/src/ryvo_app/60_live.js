@@ -80,10 +80,13 @@
       state.autoMode = Boolean(val);
     } else if (id === "sensor/Room Temperature") {
       state.temp = Number.isFinite(num) ? num : null;
+      state.sensorAt.temperature = Number.isFinite(num) ? Date.now() : 0;
     } else if (id === "sensor/Room Humidity") {
       state.hum = Number.isFinite(num) ? num : null;
+      state.sensorAt.humidity = Number.isFinite(num) ? Date.now() : 0;
     } else if (id === "sensor/Room Pressure") {
       state.press = Number.isFinite(num) ? num : null;
+      state.sensorAt.pressure = Number.isFinite(num) ? Date.now() : 0;
     } else if (id === "sensor/MQ-2 Voltage") {
       state.mq2 = Number.isFinite(num) ? num : null;
     } else if (id === "sensor/WiFi Signal") {

@@ -16,6 +16,9 @@
       if (!state.gotAnyState) sequentialFallbackRefresh();
     }, FALLBACK_FIRST_WAIT_MS);
 
+    maybeRefreshWeather();
+    setInterval(maybeRefreshWeather, WEATHER_POLL_MS);
+
     setInterval(() => {
       if (state.timers.length > 0) renderTimers();
     }, TIMER_RENDER_MS);
@@ -37,6 +40,7 @@
       state.lastSeen = 0;
       kickConnection();
       sequentialFallbackRefresh();
+      maybeRefreshWeather();
     });
     // Page restored from the back/forward cache (typical lock-then-return).
     window.addEventListener("pageshow", (e) => {

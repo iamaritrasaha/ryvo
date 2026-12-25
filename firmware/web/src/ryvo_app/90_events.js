@@ -9,6 +9,10 @@
     renderRoutines();
     renderMemoryList();
     updateMemoryCount();
+    syncDataSourcesInputs();
+    renderDataSourcesSettings();
+    renderWifiSettings();
+    wifiMgr.refreshStatus();
     refreshUpdateStatus();
     $("settingsBackdrop").classList.add("open");
   }
@@ -197,6 +201,77 @@
       if (e.key === "Enter") {
         e.preventDefault();
         addMemoryFromInput();
+      }
+    });
+
+    // Data Sources controls (browser-local preferences + phone weather)
+    const saveManualLocation = async () => {
+      const res = sources.setLocation($("dsLat").value, $("dsLon").value, "manual");
+      if (!res.ok) {
+        showToast(res.error || "Invalid coordinates", "err");
+        renderDataSourcesSettings();
+        return;
+      }
+      syncDataSourcesInputs();
+      renderTelemetry();
+      renderDataSourcesSettings();
+      showToast("Location saved", "ok");
+      if (res.changed || !sources.getStatus().isFresh) {
+        await refreshWeatherNow(true);
+      }
+    };
+    $("dsLocSaveBtn").addEventListener("click", saveManualLocation);
+    $("dsLat").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); saveManualLocation(); }
+    });
+    $("dsLon").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); saveManualLocation(); }
+    });
+    $("dsGeoBtn").addEventListener("click", () => requestWeatherLocation());
+    $("dsRefreshBtn").addEventListener("click", () => refreshWeatherNow(true));
+    $("dsClearBtn").addEventListener("click", () => {
+      const res = sources.clearLocation();
+      syncDataSourcesInputs();
+      renderTelemetry();
+      renderDataSourcesSettings();
+      showToast(res.ok ? "Location cleared" : (res.error || "Couldn't clear location"), res.ok ? "ok" : "err");
+    });
+
+    // Connectivity -> Wi-Fi controls (never store password in localStorage or state)
+    $("connToggle").addEventListener("click", () => {
+      const open = $("wifiPanel").classList.toggle("open");
+      $("connToggle").setAttribute("aria-expanded", String(open));
+      $("connArrow").textContent = open ? "−" : "+";
+      if (open) {
+        renderWifiSettings();
+        wifiMgr.refreshStatus();
+      }
+    });
+    $("wifiScanBtn").addEventListener("click", () => wifiMgr.startScan());
+    $("wifiRefreshBtn").addEventListener("click", () => wifiMgr.refreshStatus());
+    $("wifiCancelBtn").addEventListener("click", () => wifiMgr.cancel());
+    $("wifiPwToggle").addEventListener("click", () => {
+      const inp = $("wifiPassInput");
+      const show = inp.type === "password";
+      inp.type = show ? "text" : "password";
+      $("wifiPwToggle").textContent = show ? "Hide" : "Show";
+    });
+    $("wifiSsidInput").addEventListener("input", () => {
+      wifiSelectedLock = false;
+    });
+    $("wifiConnectBtn").addEventListener("click", async () => {
+      const ssid = $("wifiSsidInput").value;
+      const password = $("wifiPassInput").value;
+      const hidden = $("wifiHiddenChk").checked;
+      // Clear password field immediately after reading so credentials do not linger in the DOM.
+      $("wifiPassInput").value = "";
+      $("wifiPassInput").type = "password";
+      $("wifiPwToggle").textContent = "Show";
+      const res = await wifiMgr.connect({ ssid, password, hidden, lock: wifiSelectedLock });
+      if (res && res.ok) {
+        showToast("Wi-Fi connected & saved", "ok");
+      } else if (res && res.error && !res.recoveryHint) {
+        showToast(res.message || "Wi-Fi connection failed", "err");
       }
     });
 

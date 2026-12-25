@@ -1878,6 +1878,1459 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
   };
 })(typeof globalThis !== "undefined" ? globalThis : window);
 
+/* --- ryvo_sources.js --- */
+((G) => {
+  "use strict";
+
+  const PREFS_KEY = "ryvo_data_sources_prefs";
+  const CACHE_KEY = "ryvo_weather_cache";
+  const OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast";
+  const REFRESH_INTERVAL_MS = 15 * 60 * 1000;
+  const WEATHER_FRESH_MS = 30 * 60 * 1000;
+  const PHYSICAL_FRESH_MS = 90 * 1000;
+  const FETCH_TIMEOUT_MS = 10 * 1000;
+  const MIN_MANUAL_GAP_MS = 10 * 1000;
+  const MAX_FUTURE_SKEW_MS = 10 * 60 * 1000;
+
+  const BME_MODES = Object.freeze([
+    "bme280",
+    "phone_weather",
+    "auto",
+    "prefer_bme280",
+    "prefer_phone",
+  ]);
+  const WEATHER_ONLY_MODES = Object.freeze(["phone_weather", "off"]);
+
+  const MODE_LABELS = Object.freeze({
+    bme280: "BME280 (only)",
+    phone_weather: "Phone · Weather API (only)",
+    auto: "Automatic (BME280 first)",
+    prefer_bme280: "Prefer BME280 (fallback)",
+    prefer_phone: "Prefer Weather API (fallback)",
+    off: "Off",
+  });
+
+  const PARAMS = Object.freeze([
+    Object.freeze({
+      key: "temperature",
+      label: "Temperature",
+      shortLabel: "Temp",
+      unit: "°C",
+      decimals: 1,
+      min: -60,
+      max: 65,
+      hasPhysical: true,
+      apiField: "temperature_2m",
+      expectedUnits: Object.freeze(["°C", "C"]),
+      defaultMode: "bme280",
+      allowedModes: BME_MODES,
+    }),
+    Object.freeze({
+      key: "humidity",
+      label: "Humidity",
+      shortLabel: "Humidity",
+      unit: "%",
+      decimals: 0,
+      min: 0,
+      max: 100,
+      hasPhysical: true,
+      apiField: "relative_humidity_2m",
+      expectedUnits: Object.freeze(["%"]),
+      defaultMode: "bme280",
+      allowedModes: BME_MODES,
+    }),
+    Object.freeze({
+      key: "pressure",
+      label: "Pressure",
+      shortLabel: "Pressure",
+      unit: "hPa",
+      decimals: 0,
+      min: 300,
+      max: 1150,
+      hasPhysical: true,
+      apiField: "surface_pressure",
+      expectedUnits: Object.freeze(["hPa"]),
+      defaultMode: "bme280",
+      allowedModes: BME_MODES,
+    }),
+    Object.freeze({
+      key: "wind_speed",
+      label: "Wind Speed",
+      shortLabel: "Wind Speed",
+      unit: "km/h",
+      decimals: 1,
+      min: 0,
+      max: 410,
+      hasPhysical: false,
+      apiField: "wind_speed_10m",
+      expectedUnits: Object.freeze(["km/h"]),
+      defaultMode: "phone_weather",
+      allowedModes: WEATHER_ONLY_MODES,
+    }),
+    Object.freeze({
+      key: "wind_direction",
+      label: "Wind Direction",
+      shortLabel: "Wind Dir",
+      unit: "°",
+      decimals: 0,
+      min: 0,
+      max: 360,
+      hasPhysical: false,
+      apiField: "wind_direction_10m",
+      expectedUnits: Object.freeze(["°"]),
+      defaultMode: "phone_weather",
+      allowedModes: WEATHER_ONLY_MODES,
+    }),
+    Object.freeze({
+      key: "uv_index",
+      label: "UV Index",
+      shortLabel: "UV Index",
+      unit: "",
+      decimals: 1,
+      min: 0,
+      max: 20,
+      hasPhysical: false,
+      apiField: "uv_index",
+      expectedUnits: Object.freeze([""]),
+      defaultMode: "phone_weather",
+      allowedModes: WEATHER_ONLY_MODES,
+    }),
+    Object.freeze({
+      key: "rain_probability",
+      label: "Rain Probability",
+      shortLabel: "Rain Prob",
+      unit: "%",
+      decimals: 0,
+      min: 0,
+      max: 100,
+      hasPhysical: false,
+      apiField: "precipitation_probability",
+      expectedUnits: Object.freeze(["%"]),
+      defaultMode: "phone_weather",
+      allowedModes: WEATHER_ONLY_MODES,
+    }),
+  ]);
+
+  const PARAM_BY_KEY = Object.freeze(
+    PARAMS.reduce((acc, p) => {
+      acc[p.key] = p;
+      return acc;
+    }, Object.create(null))
+  );
+
+  const COMPASS = Object.freeze(["N", "NE", "E", "SE", "S", "SW", "W", "NW"]);
+
+  function isValidNum(v) {
+    return typeof v === "number" && Number.isFinite(v);
+  }
+
+  function isValidReadingValue(paramKey, v) {
+    const def = PARAM_BY_KEY[paramKey];
+    if (!def || !isValidNum(v)) return false;
+    return v >= def.min && v <= def.max;
+  }
+
+  function isValidTimestamp(ts, nowMs) {
+    if (!isValidNum(ts) || ts <= 0) return false;
+    const now = isValidNum(nowMs) ? nowMs : Date.now();
+    return ts <= now + MAX_FUTURE_SKEW_MS;
+  }
+
+  function parseCoord(raw, lo, hi) {
+    if (typeof raw === "number") {
+      return Number.isFinite(raw) && raw >= lo && raw <= hi ? raw : null;
+    }
+    if (typeof raw !== "string") return null;
+    const s = raw.trim();
+    if (!s) return null;
+    const n = Number(s);
+    return Number.isFinite(n) && n >= lo && n <= hi ? n : null;
+  }
+
+  function normalizeCoords(latRaw, lonRaw) {
+    const lat = parseCoord(latRaw, -90, 90);
+    const lon = parseCoord(lonRaw, -180, 180);
+    if (lat === null || lon === null) return null;
+    return {
+      lat: Math.round(lat * 10000) / 10000,
+      lon: Math.round(lon * 10000) / 10000,
+    };
+  }
+
+  function coordsMatch(a, b) {
+    if (!a || !b) return false;
+    return Math.abs(a.lat - b.lat) < 0.001 && Math.abs(a.lon - b.lon) < 0.001;
+  }
+
+  function defaultModes() {
+    const modes = {};
+    for (const p of PARAMS) modes[p.key] = p.defaultMode;
+    return modes;
+  }
+
+  function sanitizeModes(rawModes) {
+    const out = defaultModes();
+    if (!rawModes || typeof rawModes !== "object" || Array.isArray(rawModes)) return out;
+    for (const p of PARAMS) {
+      const m = rawModes[p.key];
+      if (typeof m === "string" && p.allowedModes.includes(m)) {
+        out[p.key] = m;
+      }
+    }
+    return out;
+  }
+
+  function buildOpenMeteoUrl(coords) {
+    const fields = PARAMS.map((p) => p.apiField).join(",");
+    const q = [
+      `latitude=${encodeURIComponent(String(coords.lat))}`,
+      `longitude=${encodeURIComponent(String(coords.lon))}`,
+      `current=${encodeURIComponent(fields)}`,
+      "temperature_unit=celsius",
+      "wind_speed_unit=kmh",
+      "timeformat=unixtime",
+      "timezone=auto",
+    ].join("&");
+    return `${OPEN_METEO_URL}?${q}`;
+  }
+
+  function parseOpenMeteoResponse(data, nowMs) {
+    const now = isValidNum(nowMs) ? nowMs : Date.now();
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      return { ok: false, error: "Malformed weather response." };
+    }
+    if (data.error) {
+      const reason = typeof data.reason === "string" && data.reason.trim()
+        ? data.reason.trim().slice(0, 120)
+        : "Weather provider returned an error.";
+      return { ok: false, error: reason };
+    }
+    const cur = data.current;
+    if (!cur || typeof cur !== "object" || Array.isArray(cur)) {
+      return { ok: false, error: "Weather response missing current measurements." };
+    }
+    const units = data.current_units && typeof data.current_units === "object" ? data.current_units : null;
+
+    let obsTs = now;
+    if (isValidNum(cur.time) && cur.time > 0) {
+      const candidateMs = cur.time * 1000;
+      if (isValidTimestamp(candidateMs, now)) obsTs = candidateMs;
+    }
+
+    const readings = {};
+    const rejected = [];
+    for (const p of PARAMS) {
+      if (units && Object.prototype.hasOwnProperty.call(units, p.apiField)) {
+        const u = typeof units[p.apiField] === "string" ? units[p.apiField].trim() : "";
+        if (u && !p.expectedUnits.includes(u)) {
+          readings[p.key] = null;
+          rejected.push(p.key);
+          continue;
+        }
+      }
+      const rawVal = cur[p.apiField];
+      if (!isValidReadingValue(p.key, rawVal)) {
+        readings[p.key] = null;
+        if (rawVal !== undefined && rawVal !== null) rejected.push(p.key);
+        continue;
+      }
+      readings[p.key] = {
+        value: rawVal,
+        unit: p.unit,
+        timestamp: obsTs,
+        fetchedAt: now,
+      };
+    }
+
+    const validCount = PARAMS.reduce((n, p) => n + (readings[p.key] ? 1 : 0), 0);
+    if (validCount === 0) {
+      return { ok: false, error: "No valid weather readings in response.", readings, rejected };
+    }
+    return { ok: true, fetchedAt: now, timestamp: obsTs, readings, rejected, validCount };
+  }
+
+  function makeUnavailable(paramKey, reason, opts) {
+    const def = PARAM_BY_KEY[paramKey];
+    const o = opts || {};
+    return {
+      parameter: paramKey,
+      value: null,
+      unit: def ? def.unit : "",
+      source: "none",
+      sourceLabel: reason === "disabled" ? "Off" : "Unavailable",
+      environment: "none",
+      timestamp: 0,
+      fetchedAt: 0,
+      isEstimated: false,
+      isStale: Boolean(o.isStale),
+      isCached: Boolean(o.isCached),
+      isFallback: Boolean(o.isFallback),
+      available: false,
+      reason: reason || "unavailable",
+      lastKnown: o.lastKnown || null,
+    };
+  }
+
+  function makeReading(paramKey, props) {
+    const def = PARAM_BY_KEY[paramKey];
+    return {
+      parameter: paramKey,
+      value: props.value,
+      unit: def ? def.unit : (props.unit || ""),
+      source: props.source,
+      sourceLabel: props.sourceLabel,
+      environment: props.environment,
+      timestamp: props.timestamp || 0,
+      fetchedAt: props.fetchedAt || 0,
+      isEstimated: Boolean(props.isEstimated),
+      isStale: Boolean(props.isStale),
+      isCached: Boolean(props.isCached),
+      isFallback: Boolean(props.isFallback),
+      available: Boolean(props.available),
+      reason: props.reason || "",
+      lastKnown: props.lastKnown || null,
+    };
+  }
+
+  function compassDir(deg) {
+    if (!isValidNum(deg)) return "";
+    const norm = ((deg % 360) + 360) % 360;
+    return COMPASS[Math.round(norm / 45) % 8];
+  }
+
+  function formatValue(reading) {
+    if (!reading || !reading.available || !isValidNum(reading.value)) return "—";
+    const def = PARAM_BY_KEY[reading.parameter];
+    if (!def) return String(reading.value);
+    const num = def.decimals === 0 ? String(Math.round(reading.value)) : reading.value.toFixed(def.decimals);
+    if (reading.parameter === "wind_direction") {
+      return `${num}° ${compassDir(reading.value)}`.trim();
+    }
+    if (def.unit === "°C" || def.unit === "%") return `${num}${def.unit}`;
+    return def.unit ? `${num} ${def.unit}` : num;
+  }
+
+  function formatAge(tsMs, nowMs) {
+    if (!isValidNum(tsMs) || tsMs <= 0) return "";
+    const now = isValidNum(nowMs) ? nowMs : Date.now();
+    const sec = Math.max(0, Math.floor((now - tsMs) / 1000));
+    if (sec < 60) return "just now";
+    const min = Math.floor(sec / 60);
+    if (min < 60) return `${min}m ago`;
+    const hr = Math.floor(min / 60);
+    return `${hr}h ${min % 60}m ago`;
+  }
+
+  function describeSource(reading) {
+    if (!reading) return "Unavailable";
+    if (!reading.available) {
+      if (reading.reason === "disabled") return "Off";
+      if (reading.reason === "stale" && reading.isCached) return "Cached · Stale";
+      return "Unavailable";
+    }
+    const env = reading.environment === "indoor" ? "Indoor" : (reading.environment === "outdoor" ? "Outdoor" : "");
+    const parts = [reading.sourceLabel];
+    if (env) parts.push(env);
+    if (reading.isCached) parts.push("Cached");
+    return parts.join(" · ");
+  }
+
+  function create(opts) {
+    const o = opts && typeof opts === "object" ? opts : {};
+    const storage = "storage" in o ? o.storage : (typeof G.localStorage !== "undefined" ? G.localStorage : null);
+    const fetchFn = "fetchFn" in o ? o.fetchFn : (typeof G.fetch === "function" ? G.fetch.bind(G) : null);
+    const nowFn = typeof o.nowFn === "function" ? o.nowFn : () => Date.now();
+    const isOnlineFn = typeof o.isOnlineFn === "function"
+      ? o.isOnlineFn
+      : () => (typeof G.navigator !== "undefined" && typeof G.navigator.onLine === "boolean" ? G.navigator.onLine : true);
+    const isSecureFn = typeof o.isSecureFn === "function"
+      ? o.isSecureFn
+      : () => (typeof G.isSecureContext === "boolean" ? G.isSecureContext : false);
+    const geoObj = "geolocation" in o
+      ? o.geolocation
+      : (typeof G.navigator !== "undefined" ? G.navigator.geolocation : null);
+
+    let lastStorageError = "";
+    let inFlight = false;
+    let lastAttemptAt = 0;
+    let lastError = "";
+    let lastErrorKind = "";
+    let liveWeather = null;   // { fetchedAt, coords, readings }
+    let cachedWeather = null; // { fetchedAt, coords, readings }
+
+    function safeRead(key) {
+      if (!storage || typeof storage.getItem !== "function") return "";
+      try {
+        return String(storage.getItem(key) || "");
+      } catch {
+        return "";
+      }
+    }
+
+    function safeWrite(key, val) {
+      lastStorageError = "";
+      if (!storage || typeof storage.setItem !== "function") {
+        lastStorageError = "Browser storage is unavailable.";
+        return { ok: false, error: lastStorageError };
+      }
+      try {
+        storage.setItem(key, val);
+        if (storage.getItem(key) !== val) {
+          lastStorageError = "Browser did not keep this setting.";
+          return { ok: false, error: lastStorageError };
+        }
+        return { ok: true };
+      } catch (err) {
+        lastStorageError = err && err.name === "QuotaExceededError"
+          ? "Browser storage is full."
+          : "Browser blocked saving settings.";
+        return { ok: false, error: lastStorageError };
+      }
+    }
+
+    function safeRemove(key) {
+      if (!storage || typeof storage.removeItem !== "function") return;
+      try { storage.removeItem(key); } catch {}
+    }
+
+    function loadPrefs() {
+      const raw = safeRead(PREFS_KEY);
+      if (!raw) {
+        return { modes: defaultModes(), location: null, locationSource: "none" };
+      }
+      try {
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return { modes: defaultModes(), location: null, locationSource: "none" };
+        }
+        const modes = sanitizeModes(parsed.modes);
+        const loc = parsed.location && typeof parsed.location === "object"
+          ? normalizeCoords(parsed.location.lat, parsed.location.lon)
+          : null;
+        const locSrc = loc && (parsed.locationSource === "geolocation" || parsed.locationSource === "manual")
+          ? parsed.locationSource
+          : (loc ? "manual" : "none");
+        return { modes, location: loc, locationSource: locSrc };
+      } catch {
+        return { modes: defaultModes(), location: null, locationSource: "none" };
+      }
+    }
+
+    function loadCache(activeLocation) {
+      if (!activeLocation) return null;
+      const raw = safeRead(CACHE_KEY);
+      if (!raw) return null;
+      try {
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+        const coords = parsed.coords ? normalizeCoords(parsed.coords.lat, parsed.coords.lon) : null;
+        if (!coordsMatch(coords, activeLocation)) return null;
+        if (!parsed.readings || typeof parsed.readings !== "object") return null;
+        const now = nowFn();
+        const fetchedAt = isValidTimestamp(parsed.fetchedAt, now) ? parsed.fetchedAt : 0;
+        const readings = {};
+        let count = 0;
+        for (const p of PARAMS) {
+          const item = parsed.readings[p.key];
+          if (!item || typeof item !== "object") {
+            readings[p.key] = null;
+            continue;
+          }
+          if (!isValidReadingValue(p.key, item.value)) {
+            readings[p.key] = null;
+            continue;
+          }
+          const ts = isValidTimestamp(item.timestamp, now) ? item.timestamp : fetchedAt;
+          const fa = isValidTimestamp(item.fetchedAt, now) ? item.fetchedAt : fetchedAt;
+          if (!ts || !fa) {
+            readings[p.key] = null;
+            continue;
+          }
+          readings[p.key] = { value: item.value, unit: p.unit, timestamp: ts, fetchedAt: fa };
+          count++;
+        }
+        return count > 0 ? { coords, fetchedAt, readings } : null;
+      } catch {
+        return null;
+      }
+    }
+
+    const prefs = loadPrefs();
+    cachedWeather = loadCache(prefs.location);
+
+    function savePrefs() {
+      return safeWrite(PREFS_KEY, JSON.stringify(prefs));
+    }
+
+    function saveCache(payload) {
+      if (!payload) {
+        safeRemove(CACHE_KEY);
+        return;
+      }
+      safeWrite(CACHE_KEY, JSON.stringify(payload));
+    }
+
+    function getPrefs() {
+      return {
+        modes: { ...prefs.modes },
+        location: prefs.location ? { ...prefs.location } : null,
+        locationSource: prefs.locationSource,
+      };
+    }
+
+    function setMode(paramKey, mode) {
+      const def = PARAM_BY_KEY[paramKey];
+      if (!def) return { ok: false, error: `Unknown parameter: ${paramKey}` };
+      if (!def.allowedModes.includes(mode)) {
+        return { ok: false, error: `Unsupported source "${mode}" for ${def.label}.` };
+      }
+      prefs.modes[paramKey] = mode;
+      const res = savePrefs();
+      return res.ok ? { ok: true, mode } : res;
+    }
+
+    function setLocation(latRaw, lonRaw, sourceLabel) {
+      const coords = normalizeCoords(latRaw, lonRaw);
+      if (!coords) {
+        return { ok: false, error: "Enter valid latitude (-90 to 90) and longitude (-180 to 180)." };
+      }
+      const changed = !coordsMatch(prefs.location, coords);
+      prefs.location = coords;
+      prefs.locationSource = sourceLabel === "geolocation" ? "geolocation" : "manual";
+      if (changed) {
+        liveWeather = null;
+        cachedWeather = null;
+        lastError = "";
+        lastErrorKind = "";
+        lastAttemptAt = 0;
+        saveCache(null);
+      }
+      const res = savePrefs();
+      return res.ok ? { ok: true, location: { ...coords }, changed } : res;
+    }
+
+    function clearLocation() {
+      prefs.location = null;
+      prefs.locationSource = "none";
+      liveWeather = null;
+      cachedWeather = null;
+      lastError = "";
+      lastErrorKind = "";
+      lastAttemptAt = 0;
+      saveCache(null);
+      return savePrefs();
+    }
+
+    function needsWeather() {
+      return PARAMS.some((p) => {
+        const m = prefs.modes[p.key];
+        return m === "phone_weather" || m === "auto" || m === "prefer_bme280" || m === "prefer_phone";
+      });
+    }
+
+    function shouldAutoRefresh() {
+      if (!prefs.location || !needsWeather()) return false;
+      if (inFlight || !isOnlineFn()) return false;
+      const now = nowFn();
+      const last = liveWeather ? liveWeather.fetchedAt : (cachedWeather ? cachedWeather.fetchedAt : 0);
+      if (lastAttemptAt && now - lastAttemptAt < REFRESH_INTERVAL_MS) return false;
+      if (last && now - last < REFRESH_INTERVAL_MS) return false;
+      return true;
+    }
+
+    function getPhysicalCandidate(paramKey, physicalSnap, now) {
+      const def = PARAM_BY_KEY[paramKey];
+      if (!def || !def.hasPhysical) {
+        return makeUnavailable(paramKey, "unsupported");
+      }
+      const snap = physicalSnap && typeof physicalSnap === "object" ? physicalSnap : {};
+      const connected = snap.bmeConnected;
+      if (connected === null || connected === undefined) {
+        return makeUnavailable(paramKey, "connecting");
+      }
+      if (connected !== true) {
+        return makeUnavailable(paramKey, "disconnected");
+      }
+      const rawVal = snap[paramKey];
+      if (rawVal === null || rawVal === undefined) {
+        return makeUnavailable(paramKey, "missing");
+      }
+      if (!isValidReadingValue(paramKey, rawVal)) {
+        return makeUnavailable(paramKey, "invalid");
+      }
+      const ts = snap.timestamps && isValidNum(snap.timestamps[paramKey]) ? snap.timestamps[paramKey] : 0;
+      if (!isValidTimestamp(ts, now)) {
+        return makeUnavailable(paramKey, "missing");
+      }
+      const isStale = now - ts > PHYSICAL_FRESH_MS;
+      if (isStale) {
+        const staleObj = makeReading(paramKey, {
+          value: rawVal,
+          source: "bme280",
+          sourceLabel: "BME280",
+          environment: "indoor",
+          timestamp: ts,
+          fetchedAt: 0,
+          isEstimated: false,
+          isStale: true,
+          isCached: false,
+          available: false,
+          reason: "stale",
+        });
+        return makeUnavailable(paramKey, "stale", { isStale: true, lastKnown: staleObj });
+      }
+      return makeReading(paramKey, {
+        value: rawVal,
+        source: "bme280",
+        sourceLabel: "BME280",
+        environment: "indoor",
+        timestamp: ts,
+        fetchedAt: 0,
+        isEstimated: false,
+        isStale: false,
+        isCached: false,
+        available: true,
+        reason: "",
+      });
+    }
+
+    function getWeatherCandidate(paramKey, now) {
+      if (!prefs.location) {
+        return makeUnavailable(paramKey, "no_location");
+      }
+      const liveItem = liveWeather && liveWeather.readings ? liveWeather.readings[paramKey] : null;
+      const cacheItem = cachedWeather && cachedWeather.readings ? cachedWeather.readings[paramKey] : null;
+      const chosen = liveItem
+        ? { item: liveItem, isCached: false }
+        : (cacheItem ? { item: cacheItem, isCached: true } : null);
+
+      if (!chosen) {
+        const reason = !isOnlineFn() ? "offline" : (lastError ? "error" : "missing");
+        return makeUnavailable(paramKey, reason);
+      }
+
+      const { item, isCached } = chosen;
+      if (!isValidReadingValue(paramKey, item.value)) {
+        return makeUnavailable(paramKey, "invalid");
+      }
+      const ts = item.timestamp;
+      const fa = item.fetchedAt;
+      const fresh = isValidTimestamp(ts, now)
+        && isValidTimestamp(fa, now)
+        && (now - ts) <= WEATHER_FRESH_MS
+        && (now - fa) <= WEATHER_FRESH_MS;
+
+      if (!fresh) {
+        const staleObj = makeReading(paramKey, {
+          value: item.value,
+          source: "phone_weather",
+          sourceLabel: "Phone · Weather API",
+          environment: "outdoor",
+          timestamp: ts,
+          fetchedAt: fa,
+          isEstimated: true,
+          isStale: true,
+          isCached: true,
+          available: false,
+          reason: "stale",
+        });
+        return makeUnavailable(paramKey, "stale", { isStale: true, isCached: true, lastKnown: staleObj });
+      }
+
+      return makeReading(paramKey, {
+        value: item.value,
+        source: "phone_weather",
+        sourceLabel: "Phone · Weather API",
+        environment: "outdoor",
+        timestamp: ts,
+        fetchedAt: fa,
+        isEstimated: true,
+        isStale: false,
+        isCached,
+        available: true,
+        reason: "",
+      });
+    }
+
+    function resolveReading(paramKey, physicalSnap, nowMs) {
+      const def = PARAM_BY_KEY[paramKey];
+      if (!def) return makeUnavailable(paramKey, "unsupported");
+      const now = isValidNum(nowMs) ? nowMs : nowFn();
+      const mode = prefs.modes[paramKey] || def.defaultMode;
+
+      if (mode === "off") {
+        return makeUnavailable(paramKey, "disabled");
+      }
+
+      if (!def.hasPhysical) {
+        return getWeatherCandidate(paramKey, now);
+      }
+
+      const phys = getPhysicalCandidate(paramKey, physicalSnap, now);
+      const wx = getWeatherCandidate(paramKey, now);
+
+      if (mode === "bme280") {
+        return phys;
+      }
+      if (mode === "phone_weather") {
+        return wx;
+      }
+      if (mode === "auto") {
+        // Explicit Automatic policy: fresh physical indoor reading first;
+        // otherwise fresh outdoor weather (live, then fresh cached); else unavailable.
+        if (phys.available) return phys;
+        if (wx.available) return { ...wx, isFallback: true };
+        return makeUnavailable(paramKey, phys.reason || wx.reason, {
+          isStale: Boolean(phys.isStale || wx.isStale),
+          isCached: Boolean(wx.isCached),
+          lastKnown: phys.lastKnown || wx.lastKnown || null,
+        });
+      }
+      if (mode === "prefer_bme280") {
+        if (phys.available) return phys;
+        if (wx.available) return { ...wx, isFallback: true };
+        return { ...phys, lastKnown: phys.lastKnown || wx.lastKnown || null };
+      }
+      if (mode === "prefer_phone") {
+        if (wx.available) return wx;
+        if (phys.available) return { ...phys, isFallback: true };
+        return { ...wx, lastKnown: wx.lastKnown || phys.lastKnown || null };
+      }
+      return phys;
+    }
+
+    function resolveAll(physicalSnap, nowMs) {
+      const now = isValidNum(nowMs) ? nowMs : nowFn();
+      const out = {};
+      for (const p of PARAMS) {
+        out[p.key] = resolveReading(p.key, physicalSnap, now);
+      }
+      return out;
+    }
+
+    async function fetchWeather(options) {
+      const manual = Boolean(options && options.manual);
+      if (!prefs.location) {
+        lastError = "Set location to load outdoor weather.";
+        lastErrorKind = "no_location";
+        return { ok: false, reason: "no_location", error: lastError };
+      }
+      if (inFlight) {
+        return { ok: false, skipped: true, reason: "in_flight" };
+      }
+      const now = nowFn();
+      if (!isOnlineFn()) {
+        lastError = "Offline. Showing cached data if still fresh.";
+        lastErrorKind = "offline";
+        return { ok: false, reason: "offline", error: lastError };
+      }
+      if (manual && lastAttemptAt && now - lastAttemptAt < MIN_MANUAL_GAP_MS) {
+        return { ok: false, skipped: true, reason: "cooldown" };
+      }
+      if (!fetchFn) {
+        lastError = "Network requests are not available in this browser.";
+        lastErrorKind = "unsupported";
+        return { ok: false, reason: "unsupported", error: lastError };
+      }
+
+      const targetCoords = { ...prefs.location };
+      inFlight = true;
+      lastAttemptAt = now;
+      const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS) : null;
+      try {
+        const res = await fetchFn(buildOpenMeteoUrl(targetCoords), {
+          method: "GET",
+          signal: ctrl ? ctrl.signal : undefined,
+        });
+        if (!res || !res.ok) {
+          const code = res && res.status ? res.status : 0;
+          lastError = code ? `Weather API returned HTTP ${code}.` : "Weather API request failed.";
+          lastErrorKind = "http_error";
+          return { ok: false, reason: "http_error", error: lastError };
+        }
+        let json;
+        try {
+          json = await res.json();
+        } catch {
+          lastError = "Received an unreadable weather response.";
+          lastErrorKind = "parse_error";
+          return { ok: false, reason: "parse_error", error: lastError };
+        }
+        const parsed = parseOpenMeteoResponse(json, nowFn());
+        if (!parsed.ok) {
+          lastError = parsed.error || "Weather response was invalid.";
+          lastErrorKind = "invalid_response";
+          return { ok: false, reason: "invalid_response", error: lastError };
+        }
+        // Discard response if user changed or cleared location while in flight.
+        if (!coordsMatch(prefs.location, targetCoords)) {
+          return { ok: false, skipped: true, reason: "location_changed" };
+        }
+
+        // Keep previous valid reading per parameter as stale fallback rather than wiping.
+        const merged = {};
+        for (const p of PARAMS) {
+          merged[p.key] = parsed.readings[p.key]
+            || (liveWeather && liveWeather.readings && liveWeather.readings[p.key])
+            || (cachedWeather && cachedWeather.readings && cachedWeather.readings[p.key])
+            || null;
+        }
+        liveWeather = { coords: targetCoords, fetchedAt: parsed.fetchedAt, readings: parsed.readings };
+        cachedWeather = { coords: targetCoords, fetchedAt: parsed.fetchedAt, readings: merged };
+        saveCache(cachedWeather);
+        lastError = "";
+        lastErrorKind = "";
+        return {
+          ok: true,
+          fetchedAt: parsed.fetchedAt,
+          timestamp: parsed.timestamp,
+          validCount: parsed.validCount,
+          rejected: parsed.rejected,
+        };
+      } catch (err) {
+        if (err && err.name === "AbortError") {
+          lastError = "Weather request timed out.";
+          lastErrorKind = "timeout";
+          return { ok: false, reason: "timeout", error: lastError };
+        }
+        lastError = "Could not reach weather API.";
+        lastErrorKind = "network_error";
+        return { ok: false, reason: "network_error", error: lastError };
+      } finally {
+        if (timer) clearTimeout(timer);
+        inFlight = false;
+      }
+    }
+
+    function requestLocation() {
+      return new Promise((resolve) => {
+        if (!isSecureFn()) {
+          const msg = "Browser location requires HTTPS. Enter latitude and longitude manually.";
+          lastError = msg;
+          lastErrorKind = "insecure_context";
+          resolve({ ok: false, reason: "insecure_context", error: msg });
+          return;
+        }
+        if (!geoObj || typeof geoObj.getCurrentPosition !== "function") {
+          const msg = "Geolocation isn't supported in this browser. Enter coordinates manually.";
+          lastError = msg;
+          lastErrorKind = "unsupported";
+          resolve({ ok: false, reason: "unsupported", error: msg });
+          return;
+        }
+        try {
+          geoObj.getCurrentPosition(
+            (pos) => {
+              const c = pos && pos.coords;
+              const saved = setLocation(c && c.latitude, c && c.longitude, "geolocation");
+              if (!saved.ok) {
+                resolve({ ok: false, reason: "invalid_coords", error: saved.error });
+                return;
+              }
+              resolve({ ok: true, location: saved.location });
+            },
+            (err) => {
+              const code = err && err.code;
+              if (code === 1) {
+                resolve({ ok: false, reason: "denied", error: "Location permission denied. Enter coordinates manually." });
+              } else if (code === 2) {
+                resolve({ ok: false, reason: "unavailable", error: "Location unavailable. Enter coordinates manually." });
+              } else if (code === 3) {
+                resolve({ ok: false, reason: "timeout", error: "Location request timed out. Try again or enter coordinates." });
+              } else {
+                resolve({ ok: false, reason: "error", error: "Could not read location. Enter coordinates manually." });
+              }
+            },
+            { enableHighAccuracy: false, timeout: 10000, maximumAge: 600000 }
+          );
+        } catch {
+          resolve({ ok: false, reason: "error", error: "Could not request location. Enter coordinates manually." });
+        }
+      });
+    }
+
+    function getStatus() {
+      const now = nowFn();
+      const src = liveWeather || cachedWeather;
+      const isCached = !liveWeather && Boolean(cachedWeather);
+      const fetchedAt = src ? src.fetchedAt : 0;
+      const isFresh = Boolean(fetchedAt && isValidTimestamp(fetchedAt, now) && (now - fetchedAt) <= WEATHER_FRESH_MS);
+      return {
+        hasLocation: Boolean(prefs.location),
+        location: prefs.location ? { ...prefs.location } : null,
+        locationSource: prefs.locationSource,
+        needsWeather: needsWeather(),
+        inFlight,
+        online: Boolean(isOnlineFn()),
+        fetchedAt,
+        isCached,
+        isFresh,
+        isStale: Boolean(fetchedAt && !isFresh),
+        lastError,
+        lastErrorKind,
+        lastStorageError,
+      };
+    }
+
+    return {
+      PARAMS,
+      MODE_LABELS,
+      getPrefs,
+      setMode,
+      setLocation,
+      clearLocation,
+      needsWeather,
+      shouldAutoRefresh,
+      resolveReading,
+      resolveAll,
+      fetchWeather,
+      requestLocation,
+      getStatus,
+      formatValue,
+      formatAge,
+      describeSource,
+    };
+  }
+
+  G.RyvoSources = {
+    create,
+    PARAMS,
+    PARAM_BY_KEY,
+    MODE_LABELS,
+    PREFS_KEY,
+    CACHE_KEY,
+    OPEN_METEO_URL,
+    REFRESH_INTERVAL_MS,
+    WEATHER_FRESH_MS,
+    PHYSICAL_FRESH_MS,
+    isValidReadingValue,
+    isValidTimestamp,
+    normalizeCoords,
+    buildOpenMeteoUrl,
+    parseOpenMeteoResponse,
+    compassDir,
+    formatValue,
+    formatAge,
+    describeSource,
+  };
+})(typeof globalThis !== "undefined" ? globalThis : window);
+
+/* --- ryvo_wifi.js --- */
+((G) => {
+  "use strict";
+
+  const STATUS_URL = "/ryvo/wifi/status";
+  const SCAN_URL = "/ryvo/wifi/scan";
+  const CONNECT_URL = "/ryvo/wifi/connect";
+  const CANCEL_URL = "/ryvo/wifi/cancel";
+  const REQUEST_TIMEOUT_MS = 6000;
+  const SCAN_POLL_MS = 1200;
+  const SCAN_MAX_WAIT_MS = 20000;
+  const CONNECT_POLL_MS = 1500;
+  const CONNECT_MAX_WAIT_MS = 55000;
+  const UNREACHABLE_HINT_AFTER = 3;
+
+  const ERROR_MESSAGES = Object.freeze({
+    wrong_password: "Password rejected by the network. Previous Wi-Fi credentials were kept.",
+    network_not_found: "Network not found. It may be out of range or hidden. Previous Wi-Fi credentials were kept.",
+    timeout: "Timed out waiting for a connection and IP address. Previous Wi-Fi credentials were kept.",
+    connect_failed: "Could not connect to the selected network. Previous Wi-Fi credentials were kept.",
+    cancelled: "Connection attempt cancelled. Restoring previous network.",
+    scan_failed: "Could not start Wi-Fi scan on Ryvo.",
+    scan_timeout: "Wi-Fi scan timed out. Try again.",
+    scan_busy: "A Wi-Fi scan is already running.",
+    busy: "Ryvo is already switching Wi-Fi networks.",
+    unavailable: "Wi-Fi provisioning is unavailable on this firmware.",
+    invalid_ssid: "Enter a valid network name (1 to 32 bytes, no control characters).",
+    invalid_password_length: "Password must be 8 to 64 characters, or empty for an open network.",
+    password_required: "This network is secured. Enter its password.",
+    unauthorized: "Login required. Refresh the page and sign in again.",
+    not_found: "Wi-Fi management endpoint not found. Update ESP32 firmware first.",
+    network_unreachable: "Ryvo stopped responding at this address.",
+    invalid_response: "Received an unreadable response from Ryvo.",
+  });
+
+  function utf8Len(str) {
+    const s = String(str || "");
+    if (typeof TextEncoder === "function") {
+      return new TextEncoder().encode(s).length;
+    }
+    try {
+      return unescape(encodeURIComponent(s)).length;
+    } catch {
+      return s.length;
+    }
+  }
+
+  function hasControlChars(str) {
+    return /[\u0000-\u001f\u007f]/.test(String(str || ""));
+  }
+
+  function signalQuality(rssi) {
+    if (typeof rssi !== "number" || !Number.isFinite(rssi) || rssi <= -127) {
+      return { label: "—", bars: 0 };
+    }
+    if (rssi >= -55) return { label: "Strong", bars: 4 };
+    if (rssi >= -67) return { label: "Good", bars: 3 };
+    if (rssi >= -78) return { label: "Fair", bars: 2 };
+    return { label: "Weak", bars: 1 };
+  }
+
+  function mapWifiError(code) {
+    const key = String(code || "").trim();
+    return ERROR_MESSAGES[key] || (key ? `Wi-Fi error: ${key.replace(/[^a-z0-9_ -]/gi, "").slice(0, 60)}` : "Wi-Fi operation failed.");
+  }
+
+  function validateCredentials(input) {
+    const o = input && typeof input === "object" ? input : {};
+    const ssid = String(o.ssid || "").trim();
+    const password = typeof o.password === "string" ? o.password : "";
+    const hidden = Boolean(o.hidden);
+    const lock = o.lock === true;
+
+    if (!ssid || utf8Len(ssid) > 32 || hasControlChars(ssid)) {
+      return { ok: false, error: "invalid_ssid", message: mapWifiError("invalid_ssid") };
+    }
+    if (hasControlChars(password) || utf8Len(password) > 64 || (password.length > 0 && password.length < 8)) {
+      return { ok: false, error: "invalid_password_length", message: mapWifiError("invalid_password_length") };
+    }
+    if (lock && !hidden && password.length === 0) {
+      return { ok: false, error: "password_required", message: mapWifiError("password_required") };
+    }
+    return { ok: true, ssid, password, hidden };
+  }
+
+  function buildFormBody(creds) {
+    const params = new URLSearchParams();
+    params.set("ssid", String(creds.ssid || ""));
+    params.set("password", String(creds.password || ""));
+    params.set("hidden", creds.hidden ? "1" : "0");
+    return params.toString();
+  }
+
+  function cleanText(v, maxLen) {
+    if (typeof v !== "string") return "";
+    return v.replace(/[\u0000-\u001f\u007f]/g, "").slice(0, maxLen);
+  }
+
+  // Never keep any password field even if a modified endpoint returned one.
+  function parseStatusResponse(data) {
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      return { ok: false, error: "invalid_response" };
+    }
+    const rssi = typeof data.rssi === "number" && Number.isFinite(data.rssi) && data.rssi > -127 && data.rssi <= 0
+      ? Math.round(data.rssi)
+      : null;
+    const allowedStates = ["idle", "scanning", "connecting", "connected", "restoring", "failed"];
+    const state = allowedStates.includes(data.state) ? data.state : "idle";
+    const allowedCreds = ["saved", "default", "none"];
+    const credSource = allowedCreds.includes(data.cred_source) ? data.cred_source : "none";
+    const ip = cleanText(data.ip, 45);
+    const mdns = cleanText(data.mdns, 64);
+    const apSsid = cleanText(data.ap_ssid, 32);
+    return {
+      ok: true,
+      status: {
+        connected: data.connected === true,
+        ssid: cleanText(data.ssid, 32),
+        rssi,
+        ip,
+        mdns,
+        apActive: data.ap_active === true,
+        apSsid,
+        credSource,
+        savedSsid: cleanText(data.saved_ssid, 32),
+        hasSaved: data.has_saved === true,
+        state,
+        scanning: data.scanning === true,
+        scanCount: typeof data.scan_count === "number" && Number.isFinite(data.scan_count) ? Math.max(0, Math.round(data.scan_count)) : 0,
+        targetSsid: cleanText(data.target_ssid, 32),
+        error: cleanText(data.error, 40),
+        lastResult: cleanText(data.last_result, 24),
+        elapsedMs: typeof data.elapsed_ms === "number" && Number.isFinite(data.elapsed_ms) ? Math.max(0, Math.round(data.elapsed_ms)) : 0,
+      },
+    };
+  }
+
+  function parseScanResponse(data) {
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      return { ok: false, error: "invalid_response", networks: [], scanning: false, hiddenCount: 0 };
+    }
+    const rawList = Array.isArray(data.networks) ? data.networks : [];
+    const bySsid = new Map();
+    for (const item of rawList) {
+      if (!item || typeof item !== "object") continue;
+      const ssid = cleanText(item.ssid, 32).trim();
+      if (!ssid) continue;
+      const rssi = typeof item.rssi === "number" && Number.isFinite(item.rssi) && item.rssi > -127 && item.rssi <= 0
+        ? Math.round(item.rssi)
+        : null;
+      const lock = item.lock === true || item.lock === 1;
+      const channel = typeof item.channel === "number" && Number.isFinite(item.channel) && item.channel >= 0 && item.channel <= 196
+        ? Math.round(item.channel)
+        : 0;
+      const prev = bySsid.get(ssid);
+      if (!prev || ((rssi ?? -999) > (prev.rssi ?? -999))) {
+        bySsid.set(ssid, { ssid, rssi, lock, channel, quality: signalQuality(rssi) });
+      }
+    }
+    const networks = [...bySsid.values()].sort((a, b) => {
+      const ra = a.rssi ?? -999;
+      const rb = b.rssi ?? -999;
+      if (ra !== rb) return rb - ra;
+      return a.ssid.localeCompare(b.ssid);
+    });
+    return {
+      ok: true,
+      scanning: data.scanning === true,
+      error: cleanText(data.error, 40),
+      hiddenCount: typeof data.hidden_count === "number" && Number.isFinite(data.hidden_count) ? Math.max(0, Math.round(data.hidden_count)) : 0,
+      networks,
+    };
+  }
+
+  function buildRecoveryUrls(info) {
+    const o = info && typeof info === "object" ? info : {};
+    const mdnsHost = cleanText(o.mdns, 64).replace(/[^a-zA-Z0-9.-]/g, "");
+    return {
+      mdnsUrl: mdnsHost ? `http://${mdnsHost}/` : "",
+      apUrl: "http://192.168.4.1/",
+      apSsid: cleanText(o.apSsid, 32) || "ryvo-room1-fallback",
+    };
+  }
+
+  function create(opts) {
+    const o = opts && typeof opts === "object" ? opts : {};
+    const fetchFn = "fetchFn" in o ? o.fetchFn : (typeof G.fetch === "function" ? G.fetch.bind(G) : null);
+    const nowFn = typeof o.nowFn === "function" ? o.nowFn : () => Date.now();
+    const sleepFn = typeof o.sleepFn === "function" ? o.sleepFn : (ms) => new Promise((r) => setTimeout(r, ms));
+    const onUpdate = typeof o.onUpdate === "function" ? o.onUpdate : () => {};
+    const scanPollMs = typeof o.scanPollMs === "number" ? o.scanPollMs : SCAN_POLL_MS;
+    const connectPollMs = typeof o.connectPollMs === "number" ? o.connectPollMs : CONNECT_POLL_MS;
+
+    // Transient UI state only — NEVER stored in localStorage, NEVER holds passwords.
+    let status = null;
+    let networks = [];
+    let hiddenCount = 0;
+    let scanning = false;
+    let connecting = false;
+    let unreachableCount = 0;
+    let message = "";
+    let messageKind = ""; // "" | "ok" | "warn" | "err"
+    let recoveryHint = false;
+    let scanToken = 0;
+    let connectToken = 0;
+    let lastKnownMdns = "";
+    let lastKnownApSsid = "";
+
+    function emit() {
+      onUpdate(getSnapshot());
+    }
+
+    function getSnapshot() {
+      const recovery = buildRecoveryUrls({
+        mdns: (status && status.mdns) || lastKnownMdns,
+        apSsid: (status && status.apSsid) || lastKnownApSsid,
+      });
+      return {
+        status: status ? { ...status } : null,
+        networks: networks.map((n) => ({ ...n, quality: { ...n.quality } })),
+        hiddenCount,
+        scanning,
+        connecting,
+        unreachableCount,
+        recoveryHint,
+        recovery,
+        message,
+        messageKind,
+      };
+    }
+
+    async function requestJson(url, options) {
+      if (!fetchFn) {
+        return { ok: false, error: "unavailable", message: mapWifiError("unavailable") };
+      }
+      const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS) : null;
+      try {
+        const res = await fetchFn(url, {
+          ...(options || {}),
+          credentials: "same-origin",
+          signal: ctrl ? ctrl.signal : undefined,
+        });
+        if (!res) {
+          return { ok: false, error: "network_unreachable", message: mapWifiError("network_unreachable") };
+        }
+        if (res.status === 401) {
+          return { ok: false, status: 401, error: "unauthorized", message: mapWifiError("unauthorized") };
+        }
+        if (res.status === 404) {
+          return { ok: false, status: 404, error: "not_found", message: mapWifiError("not_found") };
+        }
+        let data = null;
+        try {
+          data = await res.json();
+        } catch {
+          return { ok: false, status: res.status, error: "invalid_response", message: mapWifiError("invalid_response") };
+        }
+        if (!res.ok) {
+          const code = data && typeof data.error === "string" ? data.error : "connect_failed";
+          return { ok: false, status: res.status, error: code, message: mapWifiError(code), data };
+        }
+        return { ok: true, status: res.status, data };
+      } catch {
+        return { ok: false, error: "network_unreachable", message: mapWifiError("network_unreachable") };
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+
+    async function refreshStatus() {
+      const r = await requestJson(STATUS_URL, { method: "GET" });
+      if (!r.ok) {
+        if (r.error === "not_found" || r.error === "unauthorized") {
+          message = r.message;
+          messageKind = "err";
+        }
+        emit();
+        return r;
+      }
+      const parsed = parseStatusResponse(r.data);
+      if (!parsed.ok) {
+        message = mapWifiError(parsed.error);
+        messageKind = "err";
+        emit();
+        return { ok: false, error: parsed.error, message };
+      }
+      status = parsed.status;
+      if (status.mdns) lastKnownMdns = status.mdns;
+      if (status.apSsid) lastKnownApSsid = status.apSsid;
+      unreachableCount = 0;
+      emit();
+      return { ok: true, status: { ...status } };
+    }
+
+    async function startScan() {
+      if (connecting) {
+        return { ok: false, error: "busy", message: mapWifiError("busy") };
+      }
+      const tok = ++scanToken;
+      scanning = true;
+      message = "Scanning nearby networks…";
+      messageKind = "warn";
+      emit();
+
+      const startRes = await requestJson(SCAN_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: "",
+      });
+      if (tok !== scanToken) return { ok: false, skipped: true };
+      if (!startRes.ok) {
+        scanning = false;
+        message = startRes.message || mapWifiError(startRes.error);
+        messageKind = "err";
+        emit();
+        return startRes;
+      }
+
+      const deadline = nowFn() + SCAN_MAX_WAIT_MS;
+      while (nowFn() < deadline && tok === scanToken) {
+        await sleepFn(scanPollMs);
+        if (tok !== scanToken) return { ok: false, skipped: true };
+        const pollRes = await requestJson(SCAN_URL, { method: "GET" });
+        if (!pollRes.ok) {
+          scanning = false;
+          message = pollRes.message || mapWifiError(pollRes.error);
+          messageKind = "err";
+          emit();
+          return pollRes;
+        }
+        const parsed = parseScanResponse(pollRes.data);
+        if (!parsed.ok) {
+          scanning = false;
+          message = mapWifiError(parsed.error);
+          messageKind = "err";
+          emit();
+          return { ok: false, error: parsed.error, message };
+        }
+        networks = parsed.networks;
+        hiddenCount = parsed.hiddenCount;
+        if (!parsed.scanning) {
+          scanning = false;
+          if (parsed.error) {
+            message = mapWifiError(parsed.error);
+            messageKind = "err";
+          } else {
+            message = networks.length
+              ? `Found ${networks.length} network${networks.length === 1 ? "" : "s"}.`
+              : "No visible networks found.";
+            messageKind = networks.length ? "ok" : "warn";
+          }
+          emit();
+          return { ok: !parsed.error, networks: [...networks], hiddenCount, error: parsed.error || "" };
+        }
+        emit();
+      }
+      if (tok === scanToken) {
+        scanning = false;
+        message = mapWifiError("scan_timeout");
+        messageKind = "err";
+        emit();
+      }
+      return { ok: false, error: "scan_timeout", message: mapWifiError("scan_timeout") };
+    }
+
+    async function connect(input) {
+      const check = validateCredentials(input);
+      if (!check.ok) {
+        message = check.message;
+        messageKind = "err";
+        emit();
+        return check;
+      }
+      if (connecting) {
+        return { ok: false, error: "busy", message: mapWifiError("busy") };
+      }
+
+      const tok = ++connectToken;
+      connecting = true;
+      unreachableCount = 0;
+      recoveryHint = false;
+      message = `Connecting Ryvo to "${check.ssid}"…`;
+      messageKind = "warn";
+      emit();
+
+      // Send credentials once in transient form body; never store them.
+      const body = buildFormBody(check);
+      const startRes = await requestJson(CONNECT_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body,
+      });
+      if (tok !== connectToken) return { ok: false, skipped: true };
+      if (!startRes.ok) {
+        connecting = false;
+        message = startRes.message || mapWifiError(startRes.error);
+        messageKind = "err";
+        emit();
+        return startRes;
+      }
+
+      const targetSsid = check.ssid;
+      const deadline = nowFn() + CONNECT_MAX_WAIT_MS;
+      while (nowFn() < deadline && tok === connectToken) {
+        await sleepFn(connectPollMs);
+        if (tok !== connectToken) return { ok: false, skipped: true };
+        const pollRes = await requestJson(STATUS_URL, { method: "GET" });
+        if (!pollRes.ok) {
+          if (pollRes.error === "unauthorized" || pollRes.error === "not_found") {
+            connecting = false;
+            message = pollRes.message;
+            messageKind = "err";
+            emit();
+            return pollRes;
+          }
+          unreachableCount++;
+          if (unreachableCount >= UNREACHABLE_HINT_AFTER) {
+            recoveryHint = true;
+            message = `Ryvo disconnected from this address while joining "${targetSsid}". It may now be at a new IP address.`;
+            messageKind = "warn";
+          }
+          emit();
+          continue;
+        }
+
+        const parsed = parseStatusResponse(pollRes.data);
+        if (!parsed.ok) continue;
+        status = parsed.status;
+        if (status.mdns) lastKnownMdns = status.mdns;
+        if (status.apSsid) lastKnownApSsid = status.apSsid;
+        unreachableCount = 0;
+        recoveryHint = false;
+
+        if (status.state === "connecting") {
+          message = `Connecting Ryvo to "${targetSsid}"…`;
+          messageKind = "warn";
+          emit();
+          continue;
+        }
+        if (status.state === "restoring") {
+          message = status.error
+            ? `${mapWifiError(status.error)} Reconnecting to previous network…`
+            : "Restoring previous Wi-Fi network…";
+          messageKind = "warn";
+          emit();
+          continue;
+        }
+        if (status.lastResult === "connected" && status.connected && status.ssid === targetSsid && status.ip) {
+          connecting = false;
+          message = `Connected to "${status.ssid}" (${status.ip}). Saved on Ryvo.`;
+          messageKind = "ok";
+          emit();
+          return { ok: true, status: { ...status } };
+        }
+        if (status.lastResult === "failed") {
+          connecting = false;
+          const errCode = status.error || "connect_failed";
+          message = mapWifiError(errCode);
+          messageKind = "err";
+          emit();
+          return { ok: false, error: errCode, message, status: { ...status } };
+        }
+        emit();
+      }
+
+      if (tok === connectToken) {
+        connecting = false;
+        recoveryHint = true;
+        message = `Stopped waiting for "${targetSsid}" at this address. Check the new address below or retry.`;
+        messageKind = "warn";
+        emit();
+      }
+      return { ok: false, error: "timeout", message, recoveryHint: true };
+    }
+
+    async function cancel() {
+      const res = await requestJson(CANCEL_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: "",
+      });
+      if (res.ok) {
+        message = "Cancelling connection attempt. Restoring previous network…";
+        messageKind = "warn";
+        emit();
+      }
+      return res;
+    }
+
+    return {
+      getSnapshot,
+      refreshStatus,
+      startScan,
+      connect,
+      cancel,
+    };
+  }
+
+  G.RyvoWifi = {
+    create,
+    STATUS_URL,
+    SCAN_URL,
+    CONNECT_URL,
+    CANCEL_URL,
+    validateCredentials,
+    buildFormBody,
+    parseStatusResponse,
+    parseScanResponse,
+    signalQuality,
+    mapWifiError,
+    buildRecoveryUrls,
+  };
+})(typeof globalThis !== "undefined" ? globalThis : window);
+
 /* --- ryvo_app.js --- */
 (() => {
   "use strict";
@@ -1887,6 +3340,8 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
   const Gemini = globalThis.RyvoGemini;
   const Lang = globalThis.RyvoLang;
   const Memory = globalThis.RyvoMemory;
+  const Sources = globalThis.RyvoSources;
+  const Wifi = globalThis.RyvoWifi;
 
   // ---- The app's single config place ----------------------------------
   // Everything contractual or tunable lives here. ENTITY names and the
@@ -1953,6 +3408,8 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
   const STALE_POLL_MS = 5000;
   // Active-timer countdown repaint rate.
   const TIMER_RENDER_MS = 1000;
+  // How often to check whether outdoor weather is due for a refresh.
+  const WEATHER_POLL_MS = 60000;
   const CHAT_KEY = "ryvo_chat_history";
   const MAX_CHAT_HISTORY = 50;
 // Verified localStorage + the name/hidden-mask codec. Writes are read back because a silent storage failure would look like a saved setting that isn't there.
@@ -2064,6 +3521,12 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
   const voice = Voice.create({ defaultRate: 0.98, defaultPitch: 1.02 });
   const gemini = Gemini.create();
   const memory = Memory.create({ storage: storageAvailable ? window.localStorage : null });
+  const sources = Sources.create({ storage: storageAvailable ? window.localStorage : null });
+  const wifiMgr = Wifi.create({
+    onUpdate: () => {
+      if (typeof renderWifiSettings === "function") renderWifiSettings();
+    },
+  });
 
   const state = {
     theme: savedTheme === "dark" || savedTheme === "light" ? savedTheme : (prefersDark ? "dark" : "light"),
@@ -2082,6 +3545,7 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     temp: null,
     hum: null,
     press: null,
+    sensorAt: { temperature: 0, humidity: 0, pressure: 0 },
     mq2: null,
     motion: null,
     rssi: null,
@@ -2244,21 +3708,28 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     roomPane.id = "roomPane";
 
     const telemetry = el("div", "telemetry");
-    const mkMetric = (label, src, id, noteText) => {
+    const mkMetric = (label, src, id, noteText, srcId, subId) => {
       const m = el("div", "metric");
       const lb = el("div", "metric-label");
-      lb.append(el("span", "", label), el("span", "", src));
+      const srcEl = el("span", "", src);
+      if (srcId) srcEl.id = srcId;
+      lb.append(el("span", "", label), srcEl);
       const val = el("div", "metric-val missing", "—");
       val.id = id;
       m.append(lb, val);
+      if (subId) {
+        const sub = el("div", "metric-sub", "");
+        sub.id = subId;
+        m.appendChild(sub);
+      }
       if (noteText !== undefined) {
         m.appendChild(el("div", "metric-note", noteText));
       }
       return m;
     };
     telemetry.append(
-      mkMetric("Temp", "BME280", "mTemp"),
-      mkMetric("Humidity", "BME280", "mHum"),
+      mkMetric("Temp", "BME280", "mTemp", undefined, "mTempSrc", "mTempSub"),
+      mkMetric("Humidity", "BME280", "mHum", undefined, "mHumSrc", "mHumSub"),
       mkMetric("Motion", "GPIO27", "mMotion"),
       mkMetric("Gas Voltage", "MQ-2", "mGas", "Not a safety alarm")
     );
@@ -2304,12 +3775,18 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
 
     const detailsBody = el("div", "details-body");
     detailsBody.id = "detailsBody";
-    const mkDetail = (label, id) => {
-      const box = el("div", "detail-kv");
+    const mkDetail = (label, id, subId, wrapId) => {
+      const box = el("div", "detail-kv" + (wrapId ? " hidden" : ""));
+      if (wrapId) box.id = wrapId;
       box.appendChild(el("span", "", label));
       const strong = el("strong", "", "—");
       strong.id = id;
       box.appendChild(strong);
+      if (subId) {
+        const sub = el("div", "detail-sub", "");
+        sub.id = subId;
+        box.appendChild(sub);
+      }
       return box;
     };
     const mkStepper = (label, id, onDelta) => {
@@ -2329,12 +3806,16 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
       return box;
     };
     detailsBody.append(
-      mkDetail("Pressure", "dPress"),
+      mkDetail("Pressure", "dPress", "dPressSub"),
       mkDetail("Wi-Fi Signal", "dWifi"),
       mkDetail("BME280 Sensor", "dBme"),
       mkDetail("MCP23017 Wall Switches", "dMcp"),
       mkStepper(ENTITY.fanThreshold, "dFanThresh", (d) => adjustNumber(ENTITY.fanThreshold, state.fanThresh, d * 0.5, 18, 40)),
-      mkStepper(ENTITY.motionTimeout, "dMotTimeout", (d) => adjustNumber(ENTITY.motionTimeout, state.motionTimeout, d * 10, 10, 600))
+      mkStepper(ENTITY.motionTimeout, "dMotTimeout", (d) => adjustNumber(ENTITY.motionTimeout, state.motionTimeout, d * 10, 10, 600)),
+      mkDetail("Wind Speed", "dWxWindSpeed", "dWxWindSpeedSub", "dWxWindSpeedWrap"),
+      mkDetail("Wind Direction", "dWxWindDir", "dWxWindDirSub", "dWxWindDirWrap"),
+      mkDetail("UV Index", "dWxUv", "dWxUvSub", "dWxUvWrap"),
+      mkDetail("Rain Prob", "dWxRain", "dWxRainSub", "dWxRainWrap")
     );
     detailsBar.append(detailsToggle, detailsBody);
 
@@ -2705,7 +4186,182 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     memCount.id = "memCount";
     memSec.append(memHead, memSub, memList, memAddRow, memCount);
 
-    sBody.append(swSec, themeSec, voiceSec, aiSec, rtSec, memSec, buildUpdateSection(), histSec, lockSec);
+    // Data Sources section (browser-local preferences; ESP32 Auto Mode stays on physical BME280)
+    const dsSec = el("div", "s-sec");
+    const dsHead = el("div", "s-head");
+    dsHead.appendChild(el("span", "s-title", "Data Sources"));
+    const dsBadge = el("span", "s-badge", "BME280");
+    dsBadge.id = "dsBadge";
+    dsHead.appendChild(dsBadge);
+    const dsSub = el(
+      "div",
+      "s-sub",
+      "Choose display sources per parameter for this browser. ESP32 Auto Mode always uses the physical BME280. Connection: Wi-Fi (REST/SSE); BLE is unavailable on plain HTTP."
+    );
+    const dsLocRow = el("div", "s-ds-loc");
+    const dsLat = document.createElement("input");
+    dsLat.type = "number";
+    dsLat.step = "any";
+    dsLat.min = "-90";
+    dsLat.max = "90";
+    dsLat.id = "dsLat";
+    dsLat.className = "s-field";
+    dsLat.placeholder = "Latitude";
+    dsLat.setAttribute("aria-label", "Weather latitude");
+    const dsLon = document.createElement("input");
+    dsLon.type = "number";
+    dsLon.step = "any";
+    dsLon.min = "-180";
+    dsLon.max = "180";
+    dsLon.id = "dsLon";
+    dsLon.className = "s-field";
+    dsLon.placeholder = "Longitude";
+    dsLon.setAttribute("aria-label", "Weather longitude");
+    const dsLocSaveBtn = el("button", "s-btn s-btn-primary", "Save");
+    dsLocSaveBtn.id = "dsLocSaveBtn";
+    dsLocSaveBtn.type = "button";
+    dsLocRow.append(dsLat, dsLon, dsLocSaveBtn);
+    const dsBtnRow = el("div", "s-btn-row");
+    const dsGeoBtn = el("button", "s-btn-secondary", "Use location");
+    dsGeoBtn.id = "dsGeoBtn";
+    dsGeoBtn.type = "button";
+    const dsRefreshBtn = el("button", "s-btn-secondary", "Refresh");
+    dsRefreshBtn.id = "dsRefreshBtn";
+    dsRefreshBtn.type = "button";
+    const dsClearBtn = el("button", "s-btn-secondary", "Clear");
+    dsClearBtn.id = "dsClearBtn";
+    dsClearBtn.type = "button";
+    dsBtnRow.append(dsGeoBtn, dsRefreshBtn, dsClearBtn);
+    const dsStatus = el("div", "s-sub", "");
+    dsStatus.id = "dsStatus";
+    const dsParamList = el("div", "s-ds-list");
+    dsParamList.id = "dsParamList";
+    const dsAttrib = el("div", "s-sub");
+    dsAttrib.append("Outdoor weather via ");
+    const dsLink = document.createElement("a");
+    dsLink.href = "https://open-meteo.com/";
+    dsLink.target = "_blank";
+    dsLink.rel = "noopener noreferrer";
+    dsLink.className = "s-ds-link";
+    dsLink.textContent = "Open-Meteo";
+    dsAttrib.append(dsLink, " (CC BY 4.0). Saved only in this browser.");
+    dsSec.append(dsHead, dsSub, dsLocRow, dsBtnRow, dsStatus, dsParamList, dsAttrib);
+
+    // Connectivity -> Wi-Fi section (ESP32-side scan + transactional provisioning; zero browser credential storage)
+    const connSec = el("div", "s-sec");
+    const connToggle = el("button", "s-wifi-toggle");
+    connToggle.id = "connToggle";
+    connToggle.type = "button";
+    connToggle.setAttribute("aria-expanded", "false");
+    const connLeft = el("span", "s-head");
+    connLeft.appendChild(el("span", "s-title", "Connectivity"));
+    const wifiBadge = el("span", "s-badge", "Wi-Fi");
+    wifiBadge.id = "wifiBadge";
+    connLeft.appendChild(wifiBadge);
+    const connArrow = el("span", "s-wifi-arrow", "+");
+    connArrow.id = "connArrow";
+    connToggle.append(connLeft, connArrow);
+
+    const wifiPanel = el("div", "s-wifi-panel");
+    wifiPanel.id = "wifiPanel";
+    wifiPanel.appendChild(el("div", "s-sub", "Wi-Fi · Scan and switch Ryvo's network. New credentials are saved on Ryvo only after a verified connection. Passwords are never shown or stored in this browser."));
+
+    const wifiKv = el("div", "s-wifi-kv");
+    wifiKv.id = "wifiKv";
+    const mkWifiKv = (label, id) => {
+      const box = el("div", "s-wifi-cell");
+      box.appendChild(el("span", "", label));
+      const strong = el("strong", "", "—");
+      strong.id = id;
+      box.appendChild(strong);
+      return box;
+    };
+    wifiKv.append(
+      mkWifiKv("Status", "wfState"),
+      mkWifiKv("SSID", "wfSsid"),
+      mkWifiKv("Signal", "wfRssi"),
+      mkWifiKv("IP Address", "wfIp"),
+      mkWifiKv("Hostname", "wfMdns"),
+      mkWifiKv("Credentials", "wfCred")
+    );
+
+    const wifiBtns = el("div", "s-btn-row");
+    const wifiScanBtn = el("button", "s-btn-secondary", "Scan Networks");
+    wifiScanBtn.id = "wifiScanBtn";
+    wifiScanBtn.type = "button";
+    const wifiRefreshBtn = el("button", "s-btn-secondary", "Refresh");
+    wifiRefreshBtn.id = "wifiRefreshBtn";
+    wifiRefreshBtn.type = "button";
+    const wifiCancelBtn = el("button", "s-btn-secondary hidden", "Cancel");
+    wifiCancelBtn.id = "wifiCancelBtn";
+    wifiCancelBtn.type = "button";
+    wifiBtns.append(wifiScanBtn, wifiRefreshBtn, wifiCancelBtn);
+
+    const wifiNetList = el("div", "s-wifi-list");
+    wifiNetList.id = "wifiNetList";
+
+    const wifiSsidInput = document.createElement("input");
+    wifiSsidInput.type = "text";
+    wifiSsidInput.id = "wifiSsidInput";
+    wifiSsidInput.className = "s-field";
+    wifiSsidInput.maxLength = 32;
+    wifiSsidInput.placeholder = "Network name (SSID)";
+    wifiSsidInput.setAttribute("autocomplete", "off");
+    wifiSsidInput.setAttribute("spellcheck", "false");
+    wifiSsidInput.setAttribute("aria-label", "Wi-Fi network name");
+
+    const wifiHiddenLabel = document.createElement("label");
+    wifiHiddenLabel.className = "s-wifi-chk";
+    const wifiHiddenChk = document.createElement("input");
+    wifiHiddenChk.type = "checkbox";
+    wifiHiddenChk.id = "wifiHiddenChk";
+    wifiHiddenLabel.append(wifiHiddenChk, el("span", "", "Hidden network"));
+
+    const wifiPwRow = el("div", "s-wifi-pwrow");
+    const wifiPassInput = document.createElement("input");
+    wifiPassInput.type = "password";
+    wifiPassInput.id = "wifiPassInput";
+    wifiPassInput.className = "s-field";
+    wifiPassInput.maxLength = 64;
+    wifiPassInput.placeholder = "Password (blank for open)";
+    wifiPassInput.setAttribute("autocomplete", "new-password");
+    wifiPassInput.setAttribute("spellcheck", "false");
+    wifiPassInput.setAttribute("aria-label", "Wi-Fi password");
+    const wifiPwToggle = el("button", "s-btn s-btn-secondary", "Show");
+    wifiPwToggle.id = "wifiPwToggle";
+    wifiPwToggle.type = "button";
+    wifiPwRow.append(wifiPassInput, wifiPwToggle);
+
+    const wifiConnectRow = el("div", "s-btn-row");
+    const wifiConnectBtn = el("button", "s-btn-primary", "Connect");
+    wifiConnectBtn.id = "wifiConnectBtn";
+    wifiConnectBtn.type = "button";
+    wifiConnectRow.appendChild(wifiConnectBtn);
+
+    const wifiMsg = el("div", "s-sub", "");
+    wifiMsg.id = "wifiMsg";
+
+    const wifiRecovery = el("div", "s-wifi-recovery");
+    wifiRecovery.id = "wifiRecovery";
+    const wifiRecText = el("div", "s-sub", "");
+    wifiRecText.id = "wifiRecText";
+    const wifiRecLinks = el("div", "s-wifi-links");
+    const wifiMdnsLink = document.createElement("a");
+    wifiMdnsLink.id = "wifiMdnsLink";
+    wifiMdnsLink.className = "s-ds-link";
+    wifiMdnsLink.textContent = "Open mDNS address";
+    const wifiApLink = document.createElement("a");
+    wifiApLink.id = "wifiApLink";
+    wifiApLink.className = "s-ds-link";
+    wifiApLink.href = "http://192.168.4.1/";
+    wifiApLink.textContent = "Fallback portal (192.168.4.1)";
+    wifiRecLinks.append(wifiMdnsLink, wifiApLink);
+    wifiRecovery.append(wifiRecText, wifiRecLinks);
+
+    wifiPanel.append(wifiKv, wifiBtns, wifiNetList, wifiSsidInput, wifiHiddenLabel, wifiPwRow, wifiConnectRow, wifiMsg, wifiRecovery);
+    connSec.append(connToggle, wifiPanel);
+
+    sBody.append(swSec, themeSec, voiceSec, aiSec, rtSec, memSec, dsSec, connSec, buildUpdateSection(), histSec, lockSec);
     sheet.append(sHead, sBody);
     backdrop.appendChild(sheet);
     document.body.appendChild(backdrop);
@@ -2774,33 +4430,98 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     return typeof v === "number" && Number.isFinite(v);
   }
 
+  function getPhysicalSnapshot() {
+    return {
+      bmeConnected: state.bmeConnected,
+      temperature: state.temp,
+      humidity: state.hum,
+      pressure: state.press,
+      timestamps: state.sensorAt,
+    };
+  }
+
+  function renderResolvedMetric(reading, valId, srcId, subId) {
+    const valEl = $(valId);
+    const srcEl = $(srcId);
+    const subEl = $(subId);
+    if (!valEl) return;
+    if (reading && reading.available) {
+      valEl.textContent = sources.formatValue(reading);
+      valEl.className = "metric-val";
+      if (srcEl) {
+        srcEl.textContent = reading.source === "phone_weather" ? "Weather" : "BME280";
+      }
+      if (subEl) {
+        subEl.textContent = sources.describeSource(reading);
+      }
+    } else {
+      const rsn = reading ? reading.reason : "unavailable";
+      valEl.textContent = rsn === "connecting" ? "connecting…" : (rsn === "disconnected" ? "not connected" : "Unavailable");
+      valEl.className = "metric-val missing";
+      if (srcEl) {
+        const mode = sources.getPrefs().modes[reading && reading.parameter];
+        srcEl.textContent = mode === "phone_weather" ? "Weather" : (mode === "bme280" ? "BME280" : "Auto");
+      }
+      if (subEl) {
+        if (rsn === "stale" && reading.lastKnown) {
+          const age = sources.formatAge(reading.lastKnown.timestamp);
+          subEl.textContent = `${reading.isCached ? "Cached · " : ""}Stale${age ? " · " + age : ""}`;
+        } else if (rsn === "no_location") {
+          subEl.textContent = "Set location in Settings";
+        } else if (rsn === "disconnected") {
+          subEl.textContent = "BME280 · Indoor";
+        } else {
+          subEl.textContent = rsn === "connecting" ? "Indoor" : "Unavailable";
+        }
+      }
+    }
+  }
+
+  function renderResolvedDetail(reading, valId, subId, wrapId, showWhenWx) {
+    const wrap = wrapId ? $(wrapId) : null;
+    if (wrap) wrap.classList.toggle("hidden", !showWhenWx);
+    const valEl = $(valId);
+    const subEl = $(subId);
+    if (!valEl) return;
+    if (reading && reading.available) {
+      valEl.textContent = sources.formatValue(reading);
+      valEl.className = "";
+      if (subEl) subEl.textContent = sources.describeSource(reading);
+    } else {
+      const rsn = reading ? reading.reason : "unavailable";
+      valEl.textContent = rsn === "connecting" ? "—" : (rsn === "disconnected" ? "not connected" : "Unavailable");
+      valEl.className = rsn === "connecting" ? "" : "missing";
+      if (subEl) {
+        if (rsn === "stale" && reading.lastKnown) {
+          const age = sources.formatAge(reading.lastKnown.timestamp);
+          subEl.textContent = `${reading.isCached ? "Cached · " : ""}Stale${age ? " · " + age : ""}`;
+        } else if (rsn === "no_location") {
+          subEl.textContent = "Set location in Settings";
+        } else if (rsn === "disconnected") {
+          subEl.textContent = "BME280 · Indoor";
+        } else if (rsn === "disabled") {
+          subEl.textContent = "Off";
+        } else {
+          subEl.textContent = rsn === "connecting" ? "" : "Unavailable";
+        }
+      }
+    }
+  }
+
   function renderTelemetry() {
-    const bmeOk = state.bmeConnected === true;
-    const bmeUnknown = state.bmeConnected === null;
+    const resolved = sources.resolveAll(getPhysicalSnapshot());
+    const dsStatus = sources.getStatus();
+    const wxActive = dsStatus.hasLocation || dsStatus.fetchedAt > 0;
+    const modes = sources.getPrefs().modes;
 
-    if (bmeOk && isValidNum(state.temp)) {
-      $("mTemp").textContent = state.temp.toFixed(1) + "°C";
-      $("mTemp").className = "metric-val";
-    } else {
-      $("mTemp").textContent = bmeUnknown ? "connecting…" : "not connected";
-      $("mTemp").className = "metric-val missing";
-    }
+    renderResolvedMetric(resolved.temperature, "mTemp", "mTempSrc", "mTempSub");
+    renderResolvedMetric(resolved.humidity, "mHum", "mHumSrc", "mHumSub");
+    renderResolvedDetail(resolved.pressure, "dPress", "dPressSub", null, true);
 
-    if (bmeOk && isValidNum(state.hum)) {
-      $("mHum").textContent = Math.round(state.hum) + "%";
-      $("mHum").className = "metric-val";
-    } else {
-      $("mHum").textContent = bmeUnknown ? "connecting…" : "not connected";
-      $("mHum").className = "metric-val missing";
-    }
-
-    if (bmeOk && isValidNum(state.press)) {
-      $("dPress").textContent = Math.round(state.press) + " hPa";
-      $("dPress").className = "";
-    } else {
-      $("dPress").textContent = bmeUnknown ? "—" : "not connected";
-      $("dPress").className = bmeUnknown ? "" : "missing";
-    }
+    renderResolvedDetail(resolved.wind_speed, "dWxWindSpeed", "dWxWindSpeedSub", "dWxWindSpeedWrap", wxActive && modes.wind_speed !== "off");
+    renderResolvedDetail(resolved.wind_direction, "dWxWindDir", "dWxWindDirSub", "dWxWindDirWrap", wxActive && modes.wind_direction !== "off");
+    renderResolvedDetail(resolved.uv_index, "dWxUv", "dWxUvSub", "dWxUvWrap", wxActive && modes.uv_index !== "off");
+    renderResolvedDetail(resolved.rain_probability, "dWxRain", "dWxRainSub", "dWxRainWrap", wxActive && modes.rain_probability !== "off");
 
     if (state.motion === true) {
       $("mMotion").textContent = "Motion";
@@ -2969,6 +4690,227 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
       });
       row.append(inp, vis);
       wrap.appendChild(row);
+    }
+  }
+
+  function syncDataSourcesInputs() {
+    const p = sources.getPrefs();
+    const latEl = $("dsLat");
+    const lonEl = $("dsLon");
+    if (latEl) latEl.value = p.location ? String(p.location.lat) : "";
+    if (lonEl) lonEl.value = p.location ? String(p.location.lon) : "";
+  }
+
+  function renderDataSourcesSettings() {
+    const list = $("dsParamList");
+    if (!list) return;
+    const st = sources.getStatus();
+    const prefs = sources.getPrefs();
+    const resolved = sources.resolveAll(getPhysicalSnapshot());
+
+    const badge = $("dsBadge");
+    if (badge) {
+      if (st.inFlight) {
+        badge.textContent = "Updating…";
+        badge.className = "s-badge warn";
+      } else if (!st.needsWeather) {
+        badge.textContent = "BME280";
+        badge.className = "s-badge ok";
+      } else if (!st.hasLocation) {
+        badge.textContent = "No location";
+        badge.className = "s-badge";
+      } else if (!st.online) {
+        badge.textContent = st.isFresh ? "Offline · Cached" : "Offline";
+        badge.className = "s-badge warn";
+      } else if (st.lastError && !st.isFresh) {
+        badge.textContent = "Weather error";
+        badge.className = "s-badge err";
+      } else if (st.isFresh) {
+        badge.textContent = st.isCached ? "Cached" : "Weather OK";
+        badge.className = st.isCached ? "s-badge warn" : "s-badge ok";
+      } else if (st.isStale) {
+        badge.textContent = "Stale";
+        badge.className = "s-badge warn";
+      } else {
+        badge.textContent = "Ready";
+        badge.className = "s-badge";
+      }
+    }
+
+    const statusEl = $("dsStatus");
+    if (statusEl) {
+      const parts = [];
+      if (st.location) {
+        const locLabel = st.locationSource === "geolocation" ? "Phone location" : "Manual location";
+        parts.push(`${locLabel} (${st.location.lat}, ${st.location.lon})`);
+      } else {
+        parts.push("No weather location set.");
+      }
+      if (st.fetchedAt) {
+        const age = sources.formatAge(st.fetchedAt);
+        parts.push(`${st.isCached ? "Cached" : "Updated"}${age ? " " + age : ""}`);
+      }
+      if (st.lastError) parts.push(st.lastError);
+      statusEl.textContent = parts.join(" · ");
+    }
+
+    const refreshBtn = $("dsRefreshBtn");
+    if (refreshBtn) refreshBtn.disabled = st.inFlight || !st.hasLocation;
+    const clearBtn = $("dsClearBtn");
+    if (clearBtn) clearBtn.disabled = !st.hasLocation;
+
+    list.textContent = "";
+    for (const def of sources.PARAMS) {
+      const r = resolved[def.key];
+      const row = el("div", "s-ds-row");
+      const meta = el("div", "s-ds-meta");
+      const top = el("div", "s-ds-top");
+      top.appendChild(el("span", "s-ds-name", def.label));
+      const valText = r && r.available ? sources.formatValue(r) : (r && r.reason === "disabled" ? "Off" : "Unavailable");
+      top.appendChild(el("span", "s-ds-val" + (r && r.available ? "" : " missing"), valText));
+      const subParts = [sources.describeSource(r)];
+      if (r && r.available && r.isFallback) subParts.push("Fallback");
+      if (r && !r.available && r.reason === "stale" && r.lastKnown) {
+        const age = sources.formatAge(r.lastKnown.timestamp);
+        subParts.push(`Last: ${sources.formatValue({ ...r.lastKnown, available: true })}${age ? " (" + age + ")" : ""}`);
+      }
+      meta.append(top, el("div", "s-sub", subParts.join(" · ")));
+
+      const sel = document.createElement("select");
+      sel.className = "s-field s-ds-sel";
+      sel.setAttribute("aria-label", `${def.label} data source`);
+      for (const m of def.allowedModes) {
+        const opt = document.createElement("option");
+        opt.value = m;
+        opt.textContent = sources.MODE_LABELS[m] || m;
+        if (prefs.modes[def.key] === m) opt.selected = true;
+        sel.appendChild(opt);
+      }
+      sel.addEventListener("change", () => {
+        const res = sources.setMode(def.key, sel.value);
+        if (!res.ok) {
+          showToast(res.error || "Couldn't save source", "err");
+        } else {
+          showToast("Saved in this browser", "ok");
+        }
+        renderTelemetry();
+        renderDataSourcesSettings();
+        maybeRefreshWeather();
+      });
+      row.append(meta, sel);
+      list.appendChild(row);
+    }
+  }
+
+  let wifiSelectedLock = false;
+
+  function renderWifiSettings() {
+    const panel = $("wifiPanel");
+    if (!panel) return;
+    const snap = wifiMgr.getSnapshot();
+    const st = snap.status;
+
+    const badge = $("wifiBadge");
+    if (badge) {
+      if (snap.connecting || (st && (st.state === "connecting" || st.state === "restoring"))) {
+        badge.textContent = st && st.state === "restoring" ? "Restoring…" : "Connecting…";
+        badge.className = "s-badge warn";
+      } else if (snap.scanning) {
+        badge.textContent = "Scanning…";
+        badge.className = "s-badge warn";
+      } else if (st && st.connected) {
+        badge.textContent = st.ssid || "Connected";
+        badge.className = "s-badge ok";
+      } else if (st && !st.connected) {
+        badge.textContent = st.apActive ? "Fallback AP" : "Disconnected";
+        badge.className = "s-badge err";
+      } else {
+        badge.textContent = "Wi-Fi";
+        badge.className = "s-badge";
+      }
+    }
+
+    if ($("wfState")) {
+      $("wfState").textContent = st
+        ? (st.state === "restoring" ? "Restoring…" : (snap.connecting || st.state === "connecting" ? "Connecting…" : (st.connected ? "Connected" : "Disconnected")))
+        : "—";
+      $("wfState").className = st && !st.connected ? "missing" : "";
+    }
+    if ($("wfSsid")) $("wfSsid").textContent = st && st.ssid ? st.ssid : "—";
+    if ($("wfRssi")) {
+      if (st && st.rssi !== null) {
+        const q = Wifi.signalQuality(st.rssi);
+        $("wfRssi").textContent = `${st.rssi} dBm (${q.label})`;
+      } else {
+        $("wfRssi").textContent = "—";
+      }
+    }
+    if ($("wfIp")) $("wfIp").textContent = st && st.ip ? st.ip : "—";
+    if ($("wfMdns")) $("wfMdns").textContent = st && st.mdns ? st.mdns : "—";
+    if ($("wfCred")) {
+      const c = st ? st.credSource : "none";
+      $("wfCred").textContent = c === "saved" ? "Saved on Ryvo" : (c === "default" ? "Factory default" : "Not set");
+    }
+
+    const busy = snap.connecting || snap.scanning;
+    if ($("wifiScanBtn")) $("wifiScanBtn").disabled = busy;
+    if ($("wifiRefreshBtn")) $("wifiRefreshBtn").disabled = snap.connecting;
+    if ($("wifiConnectBtn")) $("wifiConnectBtn").disabled = snap.connecting;
+    if ($("wifiCancelBtn")) $("wifiCancelBtn").classList.toggle("hidden", !snap.connecting);
+
+    const list = $("wifiNetList");
+    if (list) {
+      list.textContent = "";
+      if (snap.networks.length) {
+        for (const n of snap.networks) {
+          const item = el("button", "s-wifi-net");
+          item.type = "button";
+          const current = $("wifiSsidInput") && $("wifiSsidInput").value.trim() === n.ssid;
+          if (current) item.classList.add("selected");
+          const left = el("span", "s-wifi-ssid", n.ssid);
+          const right = el("span", "s-wifi-meta", `${n.rssi !== null ? n.rssi + " dBm · " : ""}${n.lock ? "Secured" : "Open"}`);
+          item.append(left, right);
+          item.addEventListener("click", () => {
+            if ($("wifiSsidInput")) $("wifiSsidInput").value = n.ssid;
+            if ($("wifiHiddenChk")) $("wifiHiddenChk").checked = false;
+            wifiSelectedLock = n.lock;
+            if ($("wifiPassInput")) {
+              $("wifiPassInput").placeholder = n.lock ? "Enter Wi-Fi password" : "Open network (no password)";
+              $("wifiPassInput").focus();
+            }
+            renderWifiSettings();
+          });
+          list.appendChild(item);
+        }
+        if (snap.hiddenCount > 0) {
+          list.appendChild(el("div", "s-sub", `${snap.hiddenCount} hidden network${snap.hiddenCount === 1 ? "" : "s"} detected — tick Hidden network to enter manually.`));
+        }
+      }
+    }
+
+    const msgEl = $("wifiMsg");
+    if (msgEl) {
+      msgEl.textContent = snap.message || (st && st.apSsid ? `Fallback hotspot: ${st.apSsid} (192.168.4.1)` : "");
+      msgEl.className = "s-sub" + (snap.messageKind === "err" ? " s-wifi-err" : (snap.messageKind === "ok" ? " s-wifi-ok" : ""));
+    }
+
+    const rec = $("wifiRecovery");
+    if (rec) {
+      const showRec = Boolean(snap.recoveryHint || (st && st.apActive));
+      rec.classList.toggle("show", showRec);
+      const mdnsUrl = snap.recovery.mdnsUrl;
+      if ($("wifiRecText")) {
+        $("wifiRecText").textContent = snap.recoveryHint
+          ? `If Ryvo moved to another router or IP, try ${mdnsUrl || "your router's DHCP client list"}. If connection failed, reconnect to "${snap.recovery.apSsid}".`
+          : `Fallback AP "${snap.recovery.apSsid}" is active for recovery.`;
+      }
+      if ($("wifiMdnsLink")) {
+        $("wifiMdnsLink").style.display = mdnsUrl ? "inline" : "none";
+        if (mdnsUrl) {
+          $("wifiMdnsLink").href = mdnsUrl;
+          $("wifiMdnsLink").textContent = mdnsUrl;
+        }
+      }
     }
   }
 
@@ -3461,6 +5403,46 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
         renderTimers(true);
       }
     });
+  }
+
+  async function refreshWeatherNow(manual = false) {
+    const p = sources.fetchWeather({ manual });
+    renderDataSourcesSettings();
+    const res = await p;
+    renderTelemetry();
+    renderDataSourcesSettings();
+    if (manual) {
+      if (res.ok) showToast("Weather updated", "ok");
+      else if (res.skipped && res.reason === "cooldown") showToast("Just updated — try again shortly", "ok");
+      else if (!res.skipped) showToast(res.error || "Weather unavailable", "err");
+    }
+    return res;
+  }
+
+  function maybeRefreshWeather() {
+    if (sources.shouldAutoRefresh()) {
+      refreshWeatherNow(false);
+    }
+  }
+
+  async function requestWeatherLocation() {
+    const btn = $("dsGeoBtn");
+    if (btn) btn.disabled = true;
+    try {
+      const res = await sources.requestLocation();
+      if (!res.ok) {
+        renderDataSourcesSettings();
+        showToast(res.error || "Location unavailable", "err");
+        return res;
+      }
+      syncDataSourcesInputs();
+      renderDataSourcesSettings();
+      showToast("Location saved", "ok");
+      await refreshWeatherNow(true);
+      return res;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   }
 
 // Switch actions. All Off cancels the routine queue explicitly (B10) and is idempotent per relay.
@@ -3959,10 +5941,13 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
       state.autoMode = Boolean(val);
     } else if (id === "sensor/Room Temperature") {
       state.temp = Number.isFinite(num) ? num : null;
+      state.sensorAt.temperature = Number.isFinite(num) ? Date.now() : 0;
     } else if (id === "sensor/Room Humidity") {
       state.hum = Number.isFinite(num) ? num : null;
+      state.sensorAt.humidity = Number.isFinite(num) ? Date.now() : 0;
     } else if (id === "sensor/Room Pressure") {
       state.press = Number.isFinite(num) ? num : null;
+      state.sensorAt.pressure = Number.isFinite(num) ? Date.now() : 0;
     } else if (id === "sensor/MQ-2 Voltage") {
       state.mq2 = Number.isFinite(num) ? num : null;
     } else if (id === "sensor/WiFi Signal") {
@@ -4618,6 +6603,10 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
     renderRoutines();
     renderMemoryList();
     updateMemoryCount();
+    syncDataSourcesInputs();
+    renderDataSourcesSettings();
+    renderWifiSettings();
+    wifiMgr.refreshStatus();
     refreshUpdateStatus();
     $("settingsBackdrop").classList.add("open");
   }
@@ -4809,6 +6798,77 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
       }
     });
 
+    // Data Sources controls (browser-local preferences + phone weather)
+    const saveManualLocation = async () => {
+      const res = sources.setLocation($("dsLat").value, $("dsLon").value, "manual");
+      if (!res.ok) {
+        showToast(res.error || "Invalid coordinates", "err");
+        renderDataSourcesSettings();
+        return;
+      }
+      syncDataSourcesInputs();
+      renderTelemetry();
+      renderDataSourcesSettings();
+      showToast("Location saved", "ok");
+      if (res.changed || !sources.getStatus().isFresh) {
+        await refreshWeatherNow(true);
+      }
+    };
+    $("dsLocSaveBtn").addEventListener("click", saveManualLocation);
+    $("dsLat").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); saveManualLocation(); }
+    });
+    $("dsLon").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); saveManualLocation(); }
+    });
+    $("dsGeoBtn").addEventListener("click", () => requestWeatherLocation());
+    $("dsRefreshBtn").addEventListener("click", () => refreshWeatherNow(true));
+    $("dsClearBtn").addEventListener("click", () => {
+      const res = sources.clearLocation();
+      syncDataSourcesInputs();
+      renderTelemetry();
+      renderDataSourcesSettings();
+      showToast(res.ok ? "Location cleared" : (res.error || "Couldn't clear location"), res.ok ? "ok" : "err");
+    });
+
+    // Connectivity -> Wi-Fi controls (never store password in localStorage or state)
+    $("connToggle").addEventListener("click", () => {
+      const open = $("wifiPanel").classList.toggle("open");
+      $("connToggle").setAttribute("aria-expanded", String(open));
+      $("connArrow").textContent = open ? "−" : "+";
+      if (open) {
+        renderWifiSettings();
+        wifiMgr.refreshStatus();
+      }
+    });
+    $("wifiScanBtn").addEventListener("click", () => wifiMgr.startScan());
+    $("wifiRefreshBtn").addEventListener("click", () => wifiMgr.refreshStatus());
+    $("wifiCancelBtn").addEventListener("click", () => wifiMgr.cancel());
+    $("wifiPwToggle").addEventListener("click", () => {
+      const inp = $("wifiPassInput");
+      const show = inp.type === "password";
+      inp.type = show ? "text" : "password";
+      $("wifiPwToggle").textContent = show ? "Hide" : "Show";
+    });
+    $("wifiSsidInput").addEventListener("input", () => {
+      wifiSelectedLock = false;
+    });
+    $("wifiConnectBtn").addEventListener("click", async () => {
+      const ssid = $("wifiSsidInput").value;
+      const password = $("wifiPassInput").value;
+      const hidden = $("wifiHiddenChk").checked;
+      // Clear password field immediately after reading so credentials do not linger in the DOM.
+      $("wifiPassInput").value = "";
+      $("wifiPassInput").type = "password";
+      $("wifiPwToggle").textContent = "Show";
+      const res = await wifiMgr.connect({ ssid, password, hidden, lock: wifiSelectedLock });
+      if (res && res.ok) {
+        showToast("Wi-Fi connected & saved", "ok");
+      } else if (res && res.error && !res.recoveryHint) {
+        showToast(res.message || "Wi-Fi connection failed", "err");
+      }
+    });
+
     // Clear chat history
     $("clearChatBtn").addEventListener("click", () => {
       state.chatHistory = [];
@@ -4871,6 +6931,9 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
       if (!state.gotAnyState) sequentialFallbackRefresh();
     }, FALLBACK_FIRST_WAIT_MS);
 
+    maybeRefreshWeather();
+    setInterval(maybeRefreshWeather, WEATHER_POLL_MS);
+
     setInterval(() => {
       if (state.timers.length > 0) renderTimers();
     }, TIMER_RENDER_MS);
@@ -4892,6 +6955,7 @@ globalThis.RyvoVoice = { create, rankVoices, sanitizeForSpeech, PREVIEW_TEXT };
       state.lastSeen = 0;
       kickConnection();
       sequentialFallbackRefresh();
+      maybeRefreshWeather();
     });
     // Page restored from the back/forward cache (typical lock-then-return).
     window.addEventListener("pageshow", (e) => {

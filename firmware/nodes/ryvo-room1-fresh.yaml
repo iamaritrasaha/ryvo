@@ -1,0 +1,33 @@
+# =====================================================================
+# Ryvo Room 1 - Factory-Fresh / Unprovisioned Node (for first-time setup)
+# =====================================================================
+# Identical to ryvo-room1-full.yaml EXCEPT it removes the compile-time
+# Wi-Fi SSID/password from common/base.yaml so a freshly erased device
+# boots straight into the fallback hotspot ("ryvo-room1-fallback") and
+# Ryvo's captive-portal onboarding UI at http://192.168.4.1/.
+#
+# Once the user connects through the onboarding portal, credentials are
+# verified and saved permanently to fixed-hash NVS (0x52595731), so
+# future reboots and firmware updates reconnect automatically without
+# entering setup mode again.
+#
+# Validate:
+#   $env:PLATFORMIO_CORE_DIR="D:\pio"
+#   .\.venv\Scripts\python.exe -m esphome config firmware\nodes\ryvo-room1-fresh.yaml
+# Flash (clean wipe + upload over USB):
+#   .\.venv\Scripts\python.exe -m esphome compile firmware\nodes\ryvo-room1-fresh.yaml
+#   .\.venv\Scripts\python.exe -m esphome upload firmware\nodes\ryvo-room1-fresh.yaml --device COM5
+# =====================================================================
+
+packages:
+  full: !include ryvo-room1-full.yaml
+
+wifi:
+  ssid: !remove
+  password: !remove
+  ap:
+    # Open AP for frictionless first-time onboarding (temporary/bench-verified;
+    # base.yaml and secrets.yaml remain untouched).
+    password: !remove
+    # Channel 11 avoids overlap with nearby routers on channels 1-6.
+    channel: 11

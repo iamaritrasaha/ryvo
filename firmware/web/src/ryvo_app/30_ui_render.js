@@ -61,33 +61,98 @@
     return typeof v === "number" && Number.isFinite(v);
   }
 
+  function getPhysicalSnapshot() {
+    return {
+      bmeConnected: state.bmeConnected,
+      temperature: state.temp,
+      humidity: state.hum,
+      pressure: state.press,
+      timestamps: state.sensorAt,
+    };
+  }
+
+  function renderResolvedMetric(reading, valId, srcId, subId) {
+    const valEl = $(valId);
+    const srcEl = $(srcId);
+    const subEl = $(subId);
+    if (!valEl) return;
+    if (reading && reading.available) {
+      valEl.textContent = sources.formatValue(reading);
+      valEl.className = "metric-val";
+      if (srcEl) {
+        srcEl.textContent = reading.source === "phone_weather" ? "Weather" : "BME280";
+      }
+      if (subEl) {
+        subEl.textContent = sources.describeSource(reading);
+      }
+    } else {
+      const rsn = reading ? reading.reason : "unavailable";
+      valEl.textContent = rsn === "connecting" ? "connecting…" : (rsn === "disconnected" ? "not connected" : "Unavailable");
+      valEl.className = "metric-val missing";
+      if (srcEl) {
+        const mode = sources.getPrefs().modes[reading && reading.parameter];
+        srcEl.textContent = mode === "phone_weather" ? "Weather" : (mode === "bme280" ? "BME280" : "Auto");
+      }
+      if (subEl) {
+        if (rsn === "stale" && reading.lastKnown) {
+          const age = sources.formatAge(reading.lastKnown.timestamp);
+          subEl.textContent = `${reading.isCached ? "Cached · " : ""}Stale${age ? " · " + age : ""}`;
+        } else if (rsn === "no_location") {
+          subEl.textContent = "Set location in Settings";
+        } else if (rsn === "disconnected") {
+          subEl.textContent = "BME280 · Indoor";
+        } else {
+          subEl.textContent = rsn === "connecting" ? "Indoor" : "Unavailable";
+        }
+      }
+    }
+  }
+
+  function renderResolvedDetail(reading, valId, subId, wrapId, showWhenWx) {
+    const wrap = wrapId ? $(wrapId) : null;
+    if (wrap) wrap.classList.toggle("hidden", !showWhenWx);
+    const valEl = $(valId);
+    const subEl = $(subId);
+    if (!valEl) return;
+    if (reading && reading.available) {
+      valEl.textContent = sources.formatValue(reading);
+      valEl.className = "";
+      if (subEl) subEl.textContent = sources.describeSource(reading);
+    } else {
+      const rsn = reading ? reading.reason : "unavailable";
+      valEl.textContent = rsn === "connecting" ? "—" : (rsn === "disconnected" ? "not connected" : "Unavailable");
+      valEl.className = rsn === "connecting" ? "" : "missing";
+      if (subEl) {
+        if (rsn === "stale" && reading.lastKnown) {
+          const age = sources.formatAge(reading.lastKnown.timestamp);
+          subEl.textContent = `${reading.isCached ? "Cached · " : ""}Stale${age ? " · " + age : ""}`;
+        } else if (rsn === "no_location") {
+          subEl.textContent = "Set location in Settings";
+        } else if (rsn === "disconnected") {
+          subEl.textContent = "BME280 · Indoor";
+        } else if (rsn === "disabled") {
+          subEl.textContent = "Off";
+        } else {
+          subEl.textContent = rsn === "connecting" ? "" : "Unavailable";
+        }
+      }
+    }
+  }
+
   function renderTelemetry() {
-    const bmeOk = state.bmeConnected === true;
-    const bmeUnknown = state.bmeConnected === null;
+    const resolved = sources.resolveAll(getPhysicalSnapshot());
+    const dsStatus = sources.getStatus();
+    const wxActive = dsStatus.hasLocation || dsStatus.fetchedAt > 0;
+    const modes = sources.getPrefs().modes;
 
-    if (bmeOk && isValidNum(state.temp)) {
-      $("mTemp").textContent = state.temp.toFixed(1) + "°C";
-      $("mTemp").className = "metric-val";
-    } else {
-      $("mTemp").textContent = bmeUnknown ? "connecting…" : "not connected";
-      $("mTemp").className = "metric-val missing";
-    }
+    renderResolvedMetric(resolved.temperature, "mTemp", "mTempSrc", "mTempSub");
+    renderResolvedMetric(resolved.humidity, "mHum", "mHumSrc", "mHumSub");
+    renderResolvedDetail(resolved.pressure, "dPress", "dPressSub", null, true);
 
-    if (bmeOk && isValidNum(state.hum)) {
-      $("mHum").textContent = Math.round(state.hum) + "%";
-      $("mHum").className = "metric-val";
-    } else {
-      $("mHum").textContent = bmeUnknown ? "connecting…" : "not connected";
-      $("mHum").className = "metric-val missing";
-    }
-
-    if (bmeOk && isValidNum(state.press)) {
-      $("dPress").textContent = Math.round(state.press) + " hPa";
-      $("dPress").className = "";
-    } else {
-      $("dPress").textContent = bmeUnknown ? "—" : "not connected";
-      $("dPress").className = bmeUnknown ? "" : "missing";
-    }
+    renderResolvedDetail(resolved.wind_speed, "dWxWindSpeed", "dWxWindSpeedSub", "dWxWindSpeedWrap", wxActive && modes.wind_speed !== "off");
+    renderResolvedDetail(resolved.wind_direction, "dWxWindDir", "dWxWindDirSub", "dWxWindDirWrap", wxActive && modes.wind_direction !== "off");
+    renderResolvedDetail(resolved.uv_index, "dWxUv", "dWxUvSub", "dWxUvWrap", wxActive && modes.uv_index !== "off");
+    renderResolvedDetail(resolved.rain_probability, "dWxRain", "dWxRainSub", "dWxRainWrap", wxActive && modes.rain_probability !== "off");
 
     if (state.motion === true) {
       $("mMotion").textContent = "Motion";
@@ -256,6 +321,227 @@
       });
       row.append(inp, vis);
       wrap.appendChild(row);
+    }
+  }
+
+  function syncDataSourcesInputs() {
+    const p = sources.getPrefs();
+    const latEl = $("dsLat");
+    const lonEl = $("dsLon");
+    if (latEl) latEl.value = p.location ? String(p.location.lat) : "";
+    if (lonEl) lonEl.value = p.location ? String(p.location.lon) : "";
+  }
+
+  function renderDataSourcesSettings() {
+    const list = $("dsParamList");
+    if (!list) return;
+    const st = sources.getStatus();
+    const prefs = sources.getPrefs();
+    const resolved = sources.resolveAll(getPhysicalSnapshot());
+
+    const badge = $("dsBadge");
+    if (badge) {
+      if (st.inFlight) {
+        badge.textContent = "Updating…";
+        badge.className = "s-badge warn";
+      } else if (!st.needsWeather) {
+        badge.textContent = "BME280";
+        badge.className = "s-badge ok";
+      } else if (!st.hasLocation) {
+        badge.textContent = "No location";
+        badge.className = "s-badge";
+      } else if (!st.online) {
+        badge.textContent = st.isFresh ? "Offline · Cached" : "Offline";
+        badge.className = "s-badge warn";
+      } else if (st.lastError && !st.isFresh) {
+        badge.textContent = "Weather error";
+        badge.className = "s-badge err";
+      } else if (st.isFresh) {
+        badge.textContent = st.isCached ? "Cached" : "Weather OK";
+        badge.className = st.isCached ? "s-badge warn" : "s-badge ok";
+      } else if (st.isStale) {
+        badge.textContent = "Stale";
+        badge.className = "s-badge warn";
+      } else {
+        badge.textContent = "Ready";
+        badge.className = "s-badge";
+      }
+    }
+
+    const statusEl = $("dsStatus");
+    if (statusEl) {
+      const parts = [];
+      if (st.location) {
+        const locLabel = st.locationSource === "geolocation" ? "Phone location" : "Manual location";
+        parts.push(`${locLabel} (${st.location.lat}, ${st.location.lon})`);
+      } else {
+        parts.push("No weather location set.");
+      }
+      if (st.fetchedAt) {
+        const age = sources.formatAge(st.fetchedAt);
+        parts.push(`${st.isCached ? "Cached" : "Updated"}${age ? " " + age : ""}`);
+      }
+      if (st.lastError) parts.push(st.lastError);
+      statusEl.textContent = parts.join(" · ");
+    }
+
+    const refreshBtn = $("dsRefreshBtn");
+    if (refreshBtn) refreshBtn.disabled = st.inFlight || !st.hasLocation;
+    const clearBtn = $("dsClearBtn");
+    if (clearBtn) clearBtn.disabled = !st.hasLocation;
+
+    list.textContent = "";
+    for (const def of sources.PARAMS) {
+      const r = resolved[def.key];
+      const row = el("div", "s-ds-row");
+      const meta = el("div", "s-ds-meta");
+      const top = el("div", "s-ds-top");
+      top.appendChild(el("span", "s-ds-name", def.label));
+      const valText = r && r.available ? sources.formatValue(r) : (r && r.reason === "disabled" ? "Off" : "Unavailable");
+      top.appendChild(el("span", "s-ds-val" + (r && r.available ? "" : " missing"), valText));
+      const subParts = [sources.describeSource(r)];
+      if (r && r.available && r.isFallback) subParts.push("Fallback");
+      if (r && !r.available && r.reason === "stale" && r.lastKnown) {
+        const age = sources.formatAge(r.lastKnown.timestamp);
+        subParts.push(`Last: ${sources.formatValue({ ...r.lastKnown, available: true })}${age ? " (" + age + ")" : ""}`);
+      }
+      meta.append(top, el("div", "s-sub", subParts.join(" · ")));
+
+      const sel = document.createElement("select");
+      sel.className = "s-field s-ds-sel";
+      sel.setAttribute("aria-label", `${def.label} data source`);
+      for (const m of def.allowedModes) {
+        const opt = document.createElement("option");
+        opt.value = m;
+        opt.textContent = sources.MODE_LABELS[m] || m;
+        if (prefs.modes[def.key] === m) opt.selected = true;
+        sel.appendChild(opt);
+      }
+      sel.addEventListener("change", () => {
+        const res = sources.setMode(def.key, sel.value);
+        if (!res.ok) {
+          showToast(res.error || "Couldn't save source", "err");
+        } else {
+          showToast("Saved in this browser", "ok");
+        }
+        renderTelemetry();
+        renderDataSourcesSettings();
+        maybeRefreshWeather();
+      });
+      row.append(meta, sel);
+      list.appendChild(row);
+    }
+  }
+
+  let wifiSelectedLock = false;
+
+  function renderWifiSettings() {
+    const panel = $("wifiPanel");
+    if (!panel) return;
+    const snap = wifiMgr.getSnapshot();
+    const st = snap.status;
+
+    const badge = $("wifiBadge");
+    if (badge) {
+      if (snap.connecting || (st && (st.state === "connecting" || st.state === "restoring"))) {
+        badge.textContent = st && st.state === "restoring" ? "Restoring…" : "Connecting…";
+        badge.className = "s-badge warn";
+      } else if (snap.scanning) {
+        badge.textContent = "Scanning…";
+        badge.className = "s-badge warn";
+      } else if (st && st.connected) {
+        badge.textContent = st.ssid || "Connected";
+        badge.className = "s-badge ok";
+      } else if (st && !st.connected) {
+        badge.textContent = st.apActive ? "Fallback AP" : "Disconnected";
+        badge.className = "s-badge err";
+      } else {
+        badge.textContent = "Wi-Fi";
+        badge.className = "s-badge";
+      }
+    }
+
+    if ($("wfState")) {
+      $("wfState").textContent = st
+        ? (st.state === "restoring" ? "Restoring…" : (snap.connecting || st.state === "connecting" ? "Connecting…" : (st.connected ? "Connected" : "Disconnected")))
+        : "—";
+      $("wfState").className = st && !st.connected ? "missing" : "";
+    }
+    if ($("wfSsid")) $("wfSsid").textContent = st && st.ssid ? st.ssid : "—";
+    if ($("wfRssi")) {
+      if (st && st.rssi !== null) {
+        const q = Wifi.signalQuality(st.rssi);
+        $("wfRssi").textContent = `${st.rssi} dBm (${q.label})`;
+      } else {
+        $("wfRssi").textContent = "—";
+      }
+    }
+    if ($("wfIp")) $("wfIp").textContent = st && st.ip ? st.ip : "—";
+    if ($("wfMdns")) $("wfMdns").textContent = st && st.mdns ? st.mdns : "—";
+    if ($("wfCred")) {
+      const c = st ? st.credSource : "none";
+      $("wfCred").textContent = c === "saved" ? "Saved on Ryvo" : (c === "default" ? "Factory default" : "Not set");
+    }
+
+    const busy = snap.connecting || snap.scanning;
+    if ($("wifiScanBtn")) $("wifiScanBtn").disabled = busy;
+    if ($("wifiRefreshBtn")) $("wifiRefreshBtn").disabled = snap.connecting;
+    if ($("wifiConnectBtn")) $("wifiConnectBtn").disabled = snap.connecting;
+    if ($("wifiCancelBtn")) $("wifiCancelBtn").classList.toggle("hidden", !snap.connecting);
+
+    const list = $("wifiNetList");
+    if (list) {
+      list.textContent = "";
+      if (snap.networks.length) {
+        for (const n of snap.networks) {
+          const item = el("button", "s-wifi-net");
+          item.type = "button";
+          const current = $("wifiSsidInput") && $("wifiSsidInput").value.trim() === n.ssid;
+          if (current) item.classList.add("selected");
+          const left = el("span", "s-wifi-ssid", n.ssid);
+          const right = el("span", "s-wifi-meta", `${n.rssi !== null ? n.rssi + " dBm · " : ""}${n.lock ? "Secured" : "Open"}`);
+          item.append(left, right);
+          item.addEventListener("click", () => {
+            if ($("wifiSsidInput")) $("wifiSsidInput").value = n.ssid;
+            if ($("wifiHiddenChk")) $("wifiHiddenChk").checked = false;
+            wifiSelectedLock = n.lock;
+            if ($("wifiPassInput")) {
+              $("wifiPassInput").placeholder = n.lock ? "Enter Wi-Fi password" : "Open network (no password)";
+              $("wifiPassInput").focus();
+            }
+            renderWifiSettings();
+          });
+          list.appendChild(item);
+        }
+        if (snap.hiddenCount > 0) {
+          list.appendChild(el("div", "s-sub", `${snap.hiddenCount} hidden network${snap.hiddenCount === 1 ? "" : "s"} detected — tick Hidden network to enter manually.`));
+        }
+      }
+    }
+
+    const msgEl = $("wifiMsg");
+    if (msgEl) {
+      msgEl.textContent = snap.message || (st && st.apSsid ? `Fallback hotspot: ${st.apSsid} (192.168.4.1)` : "");
+      msgEl.className = "s-sub" + (snap.messageKind === "err" ? " s-wifi-err" : (snap.messageKind === "ok" ? " s-wifi-ok" : ""));
+    }
+
+    const rec = $("wifiRecovery");
+    if (rec) {
+      const showRec = Boolean(snap.recoveryHint || (st && st.apActive));
+      rec.classList.toggle("show", showRec);
+      const mdnsUrl = snap.recovery.mdnsUrl;
+      if ($("wifiRecText")) {
+        $("wifiRecText").textContent = snap.recoveryHint
+          ? `If Ryvo moved to another router or IP, try ${mdnsUrl || "your router's DHCP client list"}. If connection failed, reconnect to "${snap.recovery.apSsid}".`
+          : `Fallback AP "${snap.recovery.apSsid}" is active for recovery.`;
+      }
+      if ($("wifiMdnsLink")) {
+        $("wifiMdnsLink").style.display = mdnsUrl ? "inline" : "none";
+        if (mdnsUrl) {
+          $("wifiMdnsLink").href = mdnsUrl;
+          $("wifiMdnsLink").textContent = mdnsUrl;
+        }
+      }
     }
   }
 

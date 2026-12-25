@@ -82,3 +82,56 @@ sensor:
     accuracy_decimals: 2
     filters:
       - multiply: ${mq2_divider_ratio}
+
+# ---------------------------------------------------------------------
+# Onboard blue status LED (GPIO2, ESP32 DevKit WROOM-32).
+# The red LED on standard DevKit boards is hardwired to the 3.3 V power
+# rail and cannot be controlled by software. Marked internal: true so it
+# never adds an entity to the Room Plate UI or REST contract.
+# Smooth PWM animation: fast pulse while connecting / setup AP active,
+# slow breathing glow once connected to Wi-Fi.
+# ---------------------------------------------------------------------
+output:
+  - platform: ledc
+    id: onboard_led_pwm
+    pin: GPIO2
+    frequency: 1000Hz
+
+light:
+  - platform: monochromatic
+    id: onboard_led
+    name: "Onboard LED"
+    internal: true
+    output: onboard_led_pwm
+    restore_mode: ALWAYS_OFF
+    default_transition_length: 0.4s
+    effects:
+      - pulse:
+          name: "Breathing"
+          transition_length: 1.5s
+          update_interval: 1.8s
+          min_brightness: 4%
+          max_brightness: 100%
+      - pulse:
+          name: "Setup"
+          transition_length: 0.35s
+          update_interval: 0.5s
+          min_brightness: 0%
+          max_brightness: 100%
+
+interval:
+  - interval: 2s
+    then:
+      - lambda: |-
+          #ifdef USE_WIFI
+          static int last_mode = -1;
+          const bool conn = esphome::wifi::global_wifi_component != nullptr &&
+                            esphome::wifi::global_wifi_component->is_connected();
+          const int mode = conn ? 1 : 0;
+          if (mode != last_mode) {
+            last_mode = mode;
+            auto call = id(onboard_led).turn_on();
+            call.set_effect(conn ? "Breathing" : "Setup");
+            call.perform();
+          }
+          #endif

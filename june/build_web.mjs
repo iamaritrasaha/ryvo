@@ -9,7 +9,7 @@ const outJs = path.join(repoRoot, "firmware", "web", "ryvo.js");
 const cssPath = path.join(repoRoot, "firmware", "web", "ryvo.css");
 
 // Standalone parts (order matters: each may use the previous ones).
-const parts = ["june_nlu.js", "june_lang.js", "ryvo_memory.js", "ryvo_voice.js", "ryvo_gemini.js"];
+const parts = ["june_nlu.js", "june_lang.js", "ryvo_memory.js", "ryvo_voice.js", "ryvo_gemini.js", "ryvo_sources.js", "ryvo_wifi.js"];
 // The app itself is split into src/ryvo_app/*.js and concatenated in
 // filename order - it is emitted as ONE bundle section (header kept
 // identical for cache-friendliness), so a pure move of app code leaves

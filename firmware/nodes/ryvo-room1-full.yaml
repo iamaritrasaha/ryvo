@@ -83,3 +83,4 @@ packages:
   room_config: !include ../modules/room_config.yaml
   web_ui: !include ../modules/web_ui.yaml
   ota_update: !include ../modules/ota_update.yaml
+  wifi_manager: !include ../modules/wifi_manager.yaml

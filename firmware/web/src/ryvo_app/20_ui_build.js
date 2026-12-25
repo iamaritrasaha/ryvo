@@ -76,21 +76,28 @@
     roomPane.id = "roomPane";
 
     const telemetry = el("div", "telemetry");
-    const mkMetric = (label, src, id, noteText) => {
+    const mkMetric = (label, src, id, noteText, srcId, subId) => {
       const m = el("div", "metric");
       const lb = el("div", "metric-label");
-      lb.append(el("span", "", label), el("span", "", src));
+      const srcEl = el("span", "", src);
+      if (srcId) srcEl.id = srcId;
+      lb.append(el("span", "", label), srcEl);
       const val = el("div", "metric-val missing", "—");
       val.id = id;
       m.append(lb, val);
+      if (subId) {
+        const sub = el("div", "metric-sub", "");
+        sub.id = subId;
+        m.appendChild(sub);
+      }
       if (noteText !== undefined) {
         m.appendChild(el("div", "metric-note", noteText));
       }
       return m;
     };
     telemetry.append(
-      mkMetric("Temp", "BME280", "mTemp"),
-      mkMetric("Humidity", "BME280", "mHum"),
+      mkMetric("Temp", "BME280", "mTemp", undefined, "mTempSrc", "mTempSub"),
+      mkMetric("Humidity", "BME280", "mHum", undefined, "mHumSrc", "mHumSub"),
       mkMetric("Motion", "GPIO27", "mMotion"),
       mkMetric("Gas Voltage", "MQ-2", "mGas", "Not a safety alarm")
     );
@@ -136,12 +143,18 @@
 
     const detailsBody = el("div", "details-body");
     detailsBody.id = "detailsBody";
-    const mkDetail = (label, id) => {
-      const box = el("div", "detail-kv");
+    const mkDetail = (label, id, subId, wrapId) => {
+      const box = el("div", "detail-kv" + (wrapId ? " hidden" : ""));
+      if (wrapId) box.id = wrapId;
       box.appendChild(el("span", "", label));
       const strong = el("strong", "", "—");
       strong.id = id;
       box.appendChild(strong);
+      if (subId) {
+        const sub = el("div", "detail-sub", "");
+        sub.id = subId;
+        box.appendChild(sub);
+      }
       return box;
     };
     const mkStepper = (label, id, onDelta) => {
@@ -161,12 +174,16 @@
       return box;
     };
     detailsBody.append(
-      mkDetail("Pressure", "dPress"),
+      mkDetail("Pressure", "dPress", "dPressSub"),
       mkDetail("Wi-Fi Signal", "dWifi"),
       mkDetail("BME280 Sensor", "dBme"),
       mkDetail("MCP23017 Wall Switches", "dMcp"),
       mkStepper(ENTITY.fanThreshold, "dFanThresh", (d) => adjustNumber(ENTITY.fanThreshold, state.fanThresh, d * 0.5, 18, 40)),
-      mkStepper(ENTITY.motionTimeout, "dMotTimeout", (d) => adjustNumber(ENTITY.motionTimeout, state.motionTimeout, d * 10, 10, 600))
+      mkStepper(ENTITY.motionTimeout, "dMotTimeout", (d) => adjustNumber(ENTITY.motionTimeout, state.motionTimeout, d * 10, 10, 600)),
+      mkDetail("Wind Speed", "dWxWindSpeed", "dWxWindSpeedSub", "dWxWindSpeedWrap"),
+      mkDetail("Wind Direction", "dWxWindDir", "dWxWindDirSub", "dWxWindDirWrap"),
+      mkDetail("UV Index", "dWxUv", "dWxUvSub", "dWxUvWrap"),
+      mkDetail("Rain Prob", "dWxRain", "dWxRainSub", "dWxRainWrap")
     );
     detailsBar.append(detailsToggle, detailsBody);
 
@@ -537,7 +554,182 @@
     memCount.id = "memCount";
     memSec.append(memHead, memSub, memList, memAddRow, memCount);
 
-    sBody.append(swSec, themeSec, voiceSec, aiSec, rtSec, memSec, buildUpdateSection(), histSec, lockSec);
+    // Data Sources section (browser-local preferences; ESP32 Auto Mode stays on physical BME280)
+    const dsSec = el("div", "s-sec");
+    const dsHead = el("div", "s-head");
+    dsHead.appendChild(el("span", "s-title", "Data Sources"));
+    const dsBadge = el("span", "s-badge", "BME280");
+    dsBadge.id = "dsBadge";
+    dsHead.appendChild(dsBadge);
+    const dsSub = el(
+      "div",
+      "s-sub",
+      "Choose display sources per parameter for this browser. ESP32 Auto Mode always uses the physical BME280. Connection: Wi-Fi (REST/SSE); BLE is unavailable on plain HTTP."
+    );
+    const dsLocRow = el("div", "s-ds-loc");
+    const dsLat = document.createElement("input");
+    dsLat.type = "number";
+    dsLat.step = "any";
+    dsLat.min = "-90";
+    dsLat.max = "90";
+    dsLat.id = "dsLat";
+    dsLat.className = "s-field";
+    dsLat.placeholder = "Latitude";
+    dsLat.setAttribute("aria-label", "Weather latitude");
+    const dsLon = document.createElement("input");
+    dsLon.type = "number";
+    dsLon.step = "any";
+    dsLon.min = "-180";
+    dsLon.max = "180";
+    dsLon.id = "dsLon";
+    dsLon.className = "s-field";
+    dsLon.placeholder = "Longitude";
+    dsLon.setAttribute("aria-label", "Weather longitude");
+    const dsLocSaveBtn = el("button", "s-btn s-btn-primary", "Save");
+    dsLocSaveBtn.id = "dsLocSaveBtn";
+    dsLocSaveBtn.type = "button";
+    dsLocRow.append(dsLat, dsLon, dsLocSaveBtn);
+    const dsBtnRow = el("div", "s-btn-row");
+    const dsGeoBtn = el("button", "s-btn-secondary", "Use location");
+    dsGeoBtn.id = "dsGeoBtn";
+    dsGeoBtn.type = "button";
+    const dsRefreshBtn = el("button", "s-btn-secondary", "Refresh");
+    dsRefreshBtn.id = "dsRefreshBtn";
+    dsRefreshBtn.type = "button";
+    const dsClearBtn = el("button", "s-btn-secondary", "Clear");
+    dsClearBtn.id = "dsClearBtn";
+    dsClearBtn.type = "button";
+    dsBtnRow.append(dsGeoBtn, dsRefreshBtn, dsClearBtn);
+    const dsStatus = el("div", "s-sub", "");
+    dsStatus.id = "dsStatus";
+    const dsParamList = el("div", "s-ds-list");
+    dsParamList.id = "dsParamList";
+    const dsAttrib = el("div", "s-sub");
+    dsAttrib.append("Outdoor weather via ");
+    const dsLink = document.createElement("a");
+    dsLink.href = "https://open-meteo.com/";
+    dsLink.target = "_blank";
+    dsLink.rel = "noopener noreferrer";
+    dsLink.className = "s-ds-link";
+    dsLink.textContent = "Open-Meteo";
+    dsAttrib.append(dsLink, " (CC BY 4.0). Saved only in this browser.");
+    dsSec.append(dsHead, dsSub, dsLocRow, dsBtnRow, dsStatus, dsParamList, dsAttrib);
+
+    // Connectivity -> Wi-Fi section (ESP32-side scan + transactional provisioning; zero browser credential storage)
+    const connSec = el("div", "s-sec");
+    const connToggle = el("button", "s-wifi-toggle");
+    connToggle.id = "connToggle";
+    connToggle.type = "button";
+    connToggle.setAttribute("aria-expanded", "false");
+    const connLeft = el("span", "s-head");
+    connLeft.appendChild(el("span", "s-title", "Connectivity"));
+    const wifiBadge = el("span", "s-badge", "Wi-Fi");
+    wifiBadge.id = "wifiBadge";
+    connLeft.appendChild(wifiBadge);
+    const connArrow = el("span", "s-wifi-arrow", "+");
+    connArrow.id = "connArrow";
+    connToggle.append(connLeft, connArrow);
+
+    const wifiPanel = el("div", "s-wifi-panel");
+    wifiPanel.id = "wifiPanel";
+    wifiPanel.appendChild(el("div", "s-sub", "Wi-Fi · Scan and switch Ryvo's network. New credentials are saved on Ryvo only after a verified connection. Passwords are never shown or stored in this browser."));
+
+    const wifiKv = el("div", "s-wifi-kv");
+    wifiKv.id = "wifiKv";
+    const mkWifiKv = (label, id) => {
+      const box = el("div", "s-wifi-cell");
+      box.appendChild(el("span", "", label));
+      const strong = el("strong", "", "—");
+      strong.id = id;
+      box.appendChild(strong);
+      return box;
+    };
+    wifiKv.append(
+      mkWifiKv("Status", "wfState"),
+      mkWifiKv("SSID", "wfSsid"),
+      mkWifiKv("Signal", "wfRssi"),
+      mkWifiKv("IP Address", "wfIp"),
+      mkWifiKv("Hostname", "wfMdns"),
+      mkWifiKv("Credentials", "wfCred")
+    );
+
+    const wifiBtns = el("div", "s-btn-row");
+    const wifiScanBtn = el("button", "s-btn-secondary", "Scan Networks");
+    wifiScanBtn.id = "wifiScanBtn";
+    wifiScanBtn.type = "button";
+    const wifiRefreshBtn = el("button", "s-btn-secondary", "Refresh");
+    wifiRefreshBtn.id = "wifiRefreshBtn";
+    wifiRefreshBtn.type = "button";
+    const wifiCancelBtn = el("button", "s-btn-secondary hidden", "Cancel");
+    wifiCancelBtn.id = "wifiCancelBtn";
+    wifiCancelBtn.type = "button";
+    wifiBtns.append(wifiScanBtn, wifiRefreshBtn, wifiCancelBtn);
+
+    const wifiNetList = el("div", "s-wifi-list");
+    wifiNetList.id = "wifiNetList";
+
+    const wifiSsidInput = document.createElement("input");
+    wifiSsidInput.type = "text";
+    wifiSsidInput.id = "wifiSsidInput";
+    wifiSsidInput.className = "s-field";
+    wifiSsidInput.maxLength = 32;
+    wifiSsidInput.placeholder = "Network name (SSID)";
+    wifiSsidInput.setAttribute("autocomplete", "off");
+    wifiSsidInput.setAttribute("spellcheck", "false");
+    wifiSsidInput.setAttribute("aria-label", "Wi-Fi network name");
+
+    const wifiHiddenLabel = document.createElement("label");
+    wifiHiddenLabel.className = "s-wifi-chk";
+    const wifiHiddenChk = document.createElement("input");
+    wifiHiddenChk.type = "checkbox";
+    wifiHiddenChk.id = "wifiHiddenChk";
+    wifiHiddenLabel.append(wifiHiddenChk, el("span", "", "Hidden network"));
+
+    const wifiPwRow = el("div", "s-wifi-pwrow");
+    const wifiPassInput = document.createElement("input");
+    wifiPassInput.type = "password";
+    wifiPassInput.id = "wifiPassInput";
+    wifiPassInput.className = "s-field";
+    wifiPassInput.maxLength = 64;
+    wifiPassInput.placeholder = "Password (blank for open)";
+    wifiPassInput.setAttribute("autocomplete", "new-password");
+    wifiPassInput.setAttribute("spellcheck", "false");
+    wifiPassInput.setAttribute("aria-label", "Wi-Fi password");
+    const wifiPwToggle = el("button", "s-btn s-btn-secondary", "Show");
+    wifiPwToggle.id = "wifiPwToggle";
+    wifiPwToggle.type = "button";
+    wifiPwRow.append(wifiPassInput, wifiPwToggle);
+
+    const wifiConnectRow = el("div", "s-btn-row");
+    const wifiConnectBtn = el("button", "s-btn-primary", "Connect");
+    wifiConnectBtn.id = "wifiConnectBtn";
+    wifiConnectBtn.type = "button";
+    wifiConnectRow.appendChild(wifiConnectBtn);
+
+    const wifiMsg = el("div", "s-sub", "");
+    wifiMsg.id = "wifiMsg";
+
+    const wifiRecovery = el("div", "s-wifi-recovery");
+    wifiRecovery.id = "wifiRecovery";
+    const wifiRecText = el("div", "s-sub", "");
+    wifiRecText.id = "wifiRecText";
+    const wifiRecLinks = el("div", "s-wifi-links");
+    const wifiMdnsLink = document.createElement("a");
+    wifiMdnsLink.id = "wifiMdnsLink";
+    wifiMdnsLink.className = "s-ds-link";
+    wifiMdnsLink.textContent = "Open mDNS address";
+    const wifiApLink = document.createElement("a");
+    wifiApLink.id = "wifiApLink";
+    wifiApLink.className = "s-ds-link";
+    wifiApLink.href = "http://192.168.4.1/";
+    wifiApLink.textContent = "Fallback portal (192.168.4.1)";
+    wifiRecLinks.append(wifiMdnsLink, wifiApLink);
+    wifiRecovery.append(wifiRecText, wifiRecLinks);
+
+    wifiPanel.append(wifiKv, wifiBtns, wifiNetList, wifiSsidInput, wifiHiddenLabel, wifiPwRow, wifiConnectRow, wifiMsg, wifiRecovery);
+    connSec.append(connToggle, wifiPanel);
+
+    sBody.append(swSec, themeSec, voiceSec, aiSec, rtSec, memSec, dsSec, connSec, buildUpdateSection(), histSec, lockSec);
     sheet.append(sHead, sBody);
     backdrop.appendChild(sheet);
     document.body.appendChild(backdrop);

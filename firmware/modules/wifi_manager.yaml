@@ -1,0 +1,27 @@
+# ---------------------------------------------------------------------
+# Dynamic Wi-Fi provisioning & scan endpoints (authenticated, ESP32).
+# ---------------------------------------------------------------------
+# Registers /ryvo/wifi/{status,scan,connect,cancel} through ESPHome's
+# WebServerBase::add_handler() (HTTP Basic Auth) and uses ESPHome's own
+# WiFiComponent with transactional verify-before-save + rollback.
+# Fallback AP, captive portal (192.168.4.1), OTA and reboot_timeout: 0s
+# in common/base.yaml remain unchanged.
+
+esphome:
+  includes:
+    - ../modules/ryvo_wifi_manager.h
+  on_boot:
+    - priority: 600
+      then:
+        - lambda: |-
+            ryvo_wifi::register_early();
+    - priority: -100
+      then:
+        - lambda: |-
+            ryvo_wifi::init();
+
+interval:
+  - interval: 200ms
+    then:
+      - lambda: |-
+          ryvo_wifi::tick();

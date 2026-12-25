@@ -148,3 +148,43 @@
     });
   }
 
+  async function refreshWeatherNow(manual = false) {
+    const p = sources.fetchWeather({ manual });
+    renderDataSourcesSettings();
+    const res = await p;
+    renderTelemetry();
+    renderDataSourcesSettings();
+    if (manual) {
+      if (res.ok) showToast("Weather updated", "ok");
+      else if (res.skipped && res.reason === "cooldown") showToast("Just updated — try again shortly", "ok");
+      else if (!res.skipped) showToast(res.error || "Weather unavailable", "err");
+    }
+    return res;
+  }
+
+  function maybeRefreshWeather() {
+    if (sources.shouldAutoRefresh()) {
+      refreshWeatherNow(false);
+    }
+  }
+
+  async function requestWeatherLocation() {
+    const btn = $("dsGeoBtn");
+    if (btn) btn.disabled = true;
+    try {
+      const res = await sources.requestLocation();
+      if (!res.ok) {
+        renderDataSourcesSettings();
+        showToast(res.error || "Location unavailable", "err");
+        return res;
+      }
+      syncDataSourcesInputs();
+      renderDataSourcesSettings();
+      showToast("Location saved", "ok");
+      await refreshWeatherNow(true);
+      return res;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+

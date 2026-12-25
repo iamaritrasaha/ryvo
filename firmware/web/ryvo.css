@@ -1516,3 +1516,194 @@ html, body {
   background: var(--accent);
   transition: width 0.3s ease;
 }
+
+/* ----- Data Sources (Settings + compact detail metadata) ----- */
+.detail-kv.hidden { display: none; }
+.detail-sub {
+  margin-top: 2px;
+  font-size: 10.5px;
+  color: var(--ink-3);
+  line-height: 1.3;
+}
+
+.s-ds-loc {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.s-ds-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.s-ds-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--bg-subtle);
+  border-radius: 12px;
+  background: var(--bg-subtle);
+}
+
+.s-ds-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.s-ds-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.s-ds-name {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.s-ds-val {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.s-ds-val.missing { color: var(--warn); }
+
+.s-ds-sel {
+  height: 36px;
+  font-size: 13px;
+}
+
+.s-ds-link {
+  color: inherit;
+  text-decoration: underline;
+}
+
+/* ----- Connectivity -> Wi-Fi (Settings) ----- */
+.s-wifi-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+.s-wifi-arrow {
+  font-family: var(--font-mono);
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink-3);
+}
+.s-wifi-panel {
+  display: none;
+  flex-direction: column;
+  gap: 9px;
+}
+.s-wifi-panel.open { display: flex; }
+.s-wifi-kv {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px 10px;
+  padding: 9px 10px;
+  border-radius: 12px;
+  background: var(--bg-subtle);
+}
+.s-wifi-cell span {
+  display: block;
+  font-size: 10.5px;
+  color: var(--ink-3);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.s-wifi-cell strong {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.s-wifi-cell strong.missing { color: var(--warn); }
+.s-wifi-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 184px;
+  overflow-y: auto;
+}
+.s-wifi-net {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.s-wifi-net.selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.s-wifi-ssid {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.s-wifi-meta {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+.s-wifi-chk {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.s-wifi-pwrow {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+  align-items: center;
+}
+.s-wifi-err { color: var(--danger); }
+.s-wifi-ok { color: var(--ok); }
+.s-wifi-recovery {
+  display: none;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+}
+.s-wifi-recovery.show { display: flex; }
+.s-wifi-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.s-btn-row .hidden { display: none; }

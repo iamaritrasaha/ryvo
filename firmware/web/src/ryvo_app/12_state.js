@@ -9,6 +9,12 @@
   const voice = Voice.create({ defaultRate: 0.98, defaultPitch: 1.02 });
   const gemini = Gemini.create();
   const memory = Memory.create({ storage: storageAvailable ? window.localStorage : null });
+  const sources = Sources.create({ storage: storageAvailable ? window.localStorage : null });
+  const wifiMgr = Wifi.create({
+    onUpdate: () => {
+      if (typeof renderWifiSettings === "function") renderWifiSettings();
+    },
+  });
 
   const state = {
     theme: savedTheme === "dark" || savedTheme === "light" ? savedTheme : (prefersDark ? "dark" : "light"),
@@ -27,6 +33,7 @@
     temp: null,
     hum: null,
     press: null,
+    sensorAt: { temperature: 0, humidity: 0, pressure: 0 },
     mq2: null,
     motion: null,
     rssi: null,

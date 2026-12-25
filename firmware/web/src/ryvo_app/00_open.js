@@ -6,6 +6,8 @@
   const Gemini = globalThis.RyvoGemini;
   const Lang = globalThis.RyvoLang;
   const Memory = globalThis.RyvoMemory;
+  const Sources = globalThis.RyvoSources;
+  const Wifi = globalThis.RyvoWifi;
 
   // ---- The app's single config place ----------------------------------
   // Everything contractual or tunable lives here. ENTITY names and the
@@ -72,5 +74,7 @@
   const STALE_POLL_MS = 5000;
   // Active-timer countdown repaint rate.
   const TIMER_RENDER_MS = 1000;
+  // How often to check whether outdoor weather is due for a refresh.
+  const WEATHER_POLL_MS = 60000;
   const CHAT_KEY = "ryvo_chat_history";
   const MAX_CHAT_HISTORY = 50;
