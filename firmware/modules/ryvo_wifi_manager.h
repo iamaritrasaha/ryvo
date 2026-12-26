@@ -421,8 +421,6 @@ class Manager {
                                         &this->ap_conn_evt_inst_);
     esp_event_handler_instance_register(WIFI_EVENT, WIFI_EVENT_AP_STADISCONNECTED, &Manager::event_trampoline_, this,
                                         &this->ap_disc_evt_inst_);
-    esp_event_handler_instance_register(WIFI_EVENT, WIFI_EVENT_AP_PROBEREQRECVED, &Manager::event_trampoline_, this,
-                                        &this->ap_probe_evt_inst_);
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
     esp_event_handler_instance_register(IP_EVENT, IP_EVENT_ASSIGNED_IP_TO_CLIENT, &Manager::event_trampoline_, this,
                                         &this->ap_ip_evt_inst_);
@@ -434,45 +432,31 @@ class Manager {
       // Maximize phone SoftAP compatibility: disable power-save, cap TX to 15 dBm
       // (avoids USB rail dips and close-range RX overload), use plain 802.11b/g
       // (avoids ESP32 HT/AMPDU interop quirks), and plain WPA2-PSK (PMF off).
-      esp_err_t ps_err = esp_wifi_set_ps(WIFI_PS_NONE);
-      esp_err_t tx_err = esp_wifi_set_max_tx_power(60);  // 60 * 0.25 dBm = 15 dBm
+      esp_wifi_set_ps(WIFI_PS_NONE);
+      esp_wifi_set_max_tx_power(60);  // 60 * 0.25 dBm = 15 dBm
       wifi_mode_t wmode = WIFI_MODE_NULL;
       esp_wifi_get_mode(&wmode);
-      esp_err_t bw_err = ESP_OK;
-      esp_err_t proto_err = ESP_OK;
-      esp_err_t cfg_err = ESP_OK;
       if (wmode == WIFI_MODE_AP || wmode == WIFI_MODE_APSTA) {
-        bw_err = esp_wifi_set_bandwidth(WIFI_IF_AP, WIFI_BW_HT20);
-        proto_err = esp_wifi_set_protocol(WIFI_IF_AP, WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G);
+        esp_wifi_set_bandwidth(WIFI_IF_AP, WIFI_BW_HT20);
+        esp_wifi_set_protocol(WIFI_IF_AP, WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G);
         wifi_config_t ap_cfg{};
         if (esp_wifi_get_config(WIFI_IF_AP, &ap_cfg) == ESP_OK && ap_cfg.ap.authmode != WIFI_AUTH_OPEN) {
           ap_cfg.ap.pmf_cfg.capable = false;
           ap_cfg.ap.pmf_cfg.required = false;
-          cfg_err = esp_wifi_set_config(WIFI_IF_AP, &ap_cfg);
+          esp_wifi_set_config(WIFI_IF_AP, &ap_cfg);
         }
       }
       int8_t tx_pwr = 0;
       esp_wifi_get_max_tx_power(&tx_pwr);
-      wifi_bandwidth_t bw = WIFI_BW_HT20;
-      esp_wifi_get_bandwidth(WIFI_IF_AP, &bw);
       uint8_t proto = 0;
       esp_wifi_get_protocol(WIFI_IF_AP, &proto);
-      wifi_country_t ctry{};
-      esp_wifi_get_country(&ctry);
       wifi_config_t ap_cfg{};
       esp_wifi_get_config(WIFI_IF_AP, &ap_cfg);
-      ESP_LOGI(TAG,
-               "Wi-Fi radio: mode=%d ap_ch=%u ap_auth=%d cipher=%d bw=%d(err=%d) proto=0x%x(err=%d) "
-               "pmf=%d/%d(err=%d) tx=%d(err=%d) ps_err=%d bcn=%u dtim=%u max=%u hid=%u ctry=%.2s(%u+%u)",
+      ESP_LOGI(TAG, "Wi-Fi radio: mode=%d ap_ch=%u ap_auth=%d proto=0x%x pmf=%d/%d tx=%d",
                static_cast<int>(wmode), static_cast<unsigned>(ap_cfg.ap.channel),
-               static_cast<int>(ap_cfg.ap.authmode), static_cast<int>(ap_cfg.ap.pairwise_cipher),
-               static_cast<int>(bw), static_cast<int>(bw_err), static_cast<unsigned>(proto),
-               static_cast<int>(proto_err), static_cast<int>(ap_cfg.ap.pmf_cfg.capable),
-               static_cast<int>(ap_cfg.ap.pmf_cfg.required), static_cast<int>(cfg_err), static_cast<int>(tx_pwr),
-               static_cast<int>(tx_err), static_cast<int>(ps_err), static_cast<unsigned>(ap_cfg.ap.beacon_interval),
-               static_cast<unsigned>(ap_cfg.ap.dtim_period), static_cast<unsigned>(ap_cfg.ap.max_connection),
-               static_cast<unsigned>(ap_cfg.ap.ssid_hidden), ctry.cc, static_cast<unsigned>(ctry.schan),
-               static_cast<unsigned>(ctry.nchan));
+               static_cast<int>(ap_cfg.ap.authmode), static_cast<unsigned>(proto),
+               static_cast<int>(ap_cfg.ap.pmf_cfg.capable), static_cast<int>(ap_cfg.ap.pmf_cfg.required),
+               static_cast<int>(tx_pwr));
     }
 
     if (esphome::web_server_base::global_web_server_base == nullptr) {
@@ -822,11 +806,14 @@ class Manager {
         std::string hidden_arg = request->arg("hidden");
         const bool hidden = hidden_arg == "1" || hidden_arg == "true";
 
+
         std::string err;
         const bool ok = this->mgr_->queue_connect(ssid, password, hidden, err);
         if (!password.empty()) {
           wipe_bytes(password.data(), password.size());
           password.clear();
+        }
+        if (!ok) {
         }
         if (ok) {
           std::string body = "{\"ok\":true,\"state\":\"connecting\",\"target_ssid\":\"";
@@ -963,35 +950,6 @@ class Manager {
       auto *it = static_cast<wifi_event_ap_stadisconnected_t *>(event_data);
       ESP_LOGW(TAG, "AP client disconnected MAC=%02X:%02X:%02X:%02X:%02X:%02X reason=%u", it->mac[0], it->mac[1],
                it->mac[2], it->mac[3], it->mac[4], it->mac[5], static_cast<unsigned>(it->reason));
-    } else if (base == WIFI_EVENT && event_id == WIFI_EVENT_AP_PROBEREQRECVED && event_data != nullptr) {
-      auto *it = static_cast<wifi_event_ap_probe_req_rx_t *>(event_data);
-      const uint32_t now = esphome::millis();
-      int slot = 0;
-      bool found = false;
-      uint32_t oldest_ms = UINT32_MAX;
-      for (int i = 0; i < 6; i++) {
-        if (self->probe_seen_[i].used && memcmp(self->probe_seen_[i].mac, it->mac, 6) == 0) {
-          slot = i;
-          found = true;
-          break;
-        }
-        if (!self->probe_seen_[i].used) {
-          slot = i;
-          oldest_ms = 0;
-          break;
-        }
-        if (self->probe_seen_[i].last_ms < oldest_ms) {
-          oldest_ms = self->probe_seen_[i].last_ms;
-          slot = i;
-        }
-      }
-      if (!found || (now - self->probe_seen_[slot].last_ms) >= 3000) {
-        self->probe_seen_[slot].used = true;
-        memcpy(self->probe_seen_[slot].mac, it->mac, 6);
-        self->probe_seen_[slot].last_ms = now;
-        ESP_LOGI(TAG, "AP probe MAC=%02X:%02X:%02X:%02X:%02X:%02X rssi=%d", it->mac[0], it->mac[1], it->mac[2],
-                 it->mac[3], it->mac[4], it->mac[5], it->rssi);
-      }
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
     } else if (base == IP_EVENT && event_id == IP_EVENT_ASSIGNED_IP_TO_CLIENT && event_data != nullptr) {
       auto *it = static_cast<ip_event_assigned_ip_to_client_t *>(event_data);
@@ -1316,14 +1274,7 @@ class Manager {
   esp_event_handler_instance_t disc_evt_inst_{nullptr};
   esp_event_handler_instance_t ap_conn_evt_inst_{nullptr};
   esp_event_handler_instance_t ap_disc_evt_inst_{nullptr};
-  esp_event_handler_instance_t ap_probe_evt_inst_{nullptr};
   esp_event_handler_instance_t ap_ip_evt_inst_{nullptr};
-  struct ProbeSlot {
-    bool used{false};
-    uint8_t mac[6]{};
-    uint32_t last_ms{0};
-  };
-  ProbeSlot probe_seen_[6]{};
   SetupHandler setup_handler_{this};
   HttpHandler http_handler_{this};
 
