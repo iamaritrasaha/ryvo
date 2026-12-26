@@ -1,0 +1,1039 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:ryvo/core/ryvo_constants.dart';
+import 'package:ryvo/core/ryvo_theme.dart';
+import 'package:ryvo/core/switch_config_codec.dart';
+import 'package:ryvo/data/ryvo_sources.dart';
+import 'package:ryvo/data/ryvo_wifi_client.dart';
+import 'package:ryvo/state/ryvo_room_controller.dart';
+import 'package:ryvo/state/ryvo_session_controller.dart';
+import 'package:ryvo/ui/widgets/ryvo_chrome.dart';
+
+/// Unified Settings modal sheet matching Ryvo's Light & Dark Room Plate theme.
+/// Stages 5 & 6 plug into `juneSections` and `firmwareSection`.
+class RyvoSettingsSheet extends StatefulWidget {
+  const RyvoSettingsSheet({
+    super.key,
+    required this.session,
+    required this.room,
+    required this.sources,
+    this.wifiClient,
+    this.juneSections = const <Widget>[],
+    this.firmwareSection,
+  });
+
+  final RyvoSessionController session;
+  final RyvoRoomController room;
+  final DataSourcesController sources;
+  final RyvoWifiClient? wifiClient;
+  final List<Widget> juneSections;
+  final Widget? firmwareSection;
+
+  @override
+  State<RyvoSettingsSheet> createState() => _RyvoSettingsSheetState();
+}
+
+class _RyvoSettingsSheetState extends State<RyvoSettingsSheet> {
+  late final RyvoWifiController _wifi;
+  late final List<TextEditingController> _nameCtrls;
+  late List<bool> _draftHidden;
+  bool _savingSwitches = false;
+  String? _switchFeedback;
+  bool _switchFeedbackErr = false;
+
+  late final TextEditingController _latCtrl;
+  late final TextEditingController _lonCtrl;
+  String? _sourceFeedback;
+  bool _sourceFeedbackErr = false;
+
+  late final TextEditingController _wifiSsidCtrl;
+  late final TextEditingController _wifiPassCtrl;
+  bool _wifiHidden = false;
+  bool _wifiLocked = false;
+  bool _obscureWifi = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _wifi = RyvoWifiController(
+      session: widget.session,
+      client: widget.wifiClient,
+    );
+    _wifi.refreshStatus();
+
+    final s = widget.room.state;
+    _nameCtrls = List<TextEditingController>.generate(
+      RyvoConstants.switchCount,
+      (i) => TextEditingController(text: s.names[i]),
+    );
+    _draftHidden = List<bool>.of(s.hidden);
+
+    final loc = widget.sources.location;
+    _latCtrl = TextEditingController(text: loc != null ? '${loc.lat}' : '');
+    _lonCtrl = TextEditingController(text: loc != null ? '${loc.lon}' : '');
+
+    _wifiSsidCtrl = TextEditingController();
+    _wifiPassCtrl = TextEditingController();
+  }
+
+  @override
+  void dispose() {
+    _wifiPassCtrl.clear();
+    _wifiPassCtrl.dispose();
+    _wifiSsidCtrl.dispose();
+    _latCtrl.dispose();
+    _lonCtrl.dispose();
+    for (final c in _nameCtrls) {
+      c.dispose();
+    }
+    _wifi.dispose();
+    super.dispose();
+  }
+
+  Future<void> _saveSwitches() async {
+    if (_savingSwitches) return;
+    setState(() {
+      _savingSwitches = true;
+      _switchFeedback = null;
+      _switchFeedbackErr = false;
+    });
+    final names = _nameCtrls.map((c) => c.text).toList();
+    final nameRes = await widget.room.saveSwitchNames(names);
+    if (!nameRes.ok) {
+      if (mounted) {
+        setState(() {
+          _savingSwitches = false;
+          _switchFeedback = nameRes.message ?? 'Could not save names.';
+          _switchFeedbackErr = true;
+        });
+      }
+      return;
+    }
+    final maskRes = await widget.room.saveHiddenSwitches(_draftHidden);
+    if (!mounted) return;
+    setState(() {
+      _savingSwitches = false;
+      _switchFeedback = maskRes.ok
+          ? 'Confirmed switch names & visibility on Ryvo.'
+          : (maskRes.message ?? 'Could not save visibility.');
+      _switchFeedbackErr = !maskRes.ok;
+    });
+  }
+
+  void _resetSwitchDefaults() {
+    setState(() {
+      for (var i = 0; i < RyvoConstants.switchCount; i++) {
+        _nameCtrls[i].text = RyvoConstants.defaultSwitchNames[i];
+        _draftHidden[i] = false;
+      }
+      _switchFeedback = null;
+    });
+  }
+
+  Future<void> _saveLocation() async {
+    final err = await widget.sources.setLocation(_latCtrl.text, _lonCtrl.text);
+    if (!mounted) return;
+    if (err != null) {
+      setState(() {
+        _sourceFeedback = err;
+        _sourceFeedbackErr = true;
+      });
+      return;
+    }
+    setState(() {
+      _sourceFeedback = 'Saved location. Refreshing outdoor weather…';
+      _sourceFeedbackErr = false;
+    });
+    final res = await widget.sources.fetchWeather(manual: true);
+    if (!mounted) return;
+    setState(() {
+      if (res.ok) {
+        _sourceFeedback = 'Weather updated (${res.validCount} readings).';
+        _sourceFeedbackErr = false;
+      } else if (res.skipped) {
+        _sourceFeedback = 'Location saved.';
+        _sourceFeedbackErr = false;
+      } else {
+        _sourceFeedback = res.error;
+        _sourceFeedbackErr = true;
+      }
+    });
+  }
+
+  Future<void> _refreshWeather() async {
+    final res = await widget.sources.fetchWeather(manual: true);
+    if (!mounted) return;
+    setState(() {
+      if (res.ok) {
+        _sourceFeedback = 'Weather updated (${res.validCount} readings).';
+        _sourceFeedbackErr = false;
+      } else if (res.reason == 'cooldown') {
+        _sourceFeedback = 'Please wait a few seconds before refreshing again.';
+        _sourceFeedbackErr = false;
+      } else {
+        _sourceFeedback = res.error.isNotEmpty ? res.error : 'Refresh skipped.';
+        _sourceFeedbackErr = !res.skipped;
+      }
+    });
+  }
+
+  Future<void> _connectWifi() async {
+    FocusScope.of(context).unfocus();
+    final pass = _wifiPassCtrl.text;
+    final ok = await _wifi.connect(
+      ssid: _wifiSsidCtrl.text,
+      wifiPassword: pass,
+      hidden: _wifiHidden,
+      locked: _wifiLocked,
+    );
+    if (ok && mounted) {
+      _wifiPassCtrl.clear();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = RyvoColors.of(context);
+    return ListenableBuilder(
+      listenable: Listenable.merge(<Listenable>[
+        widget.session,
+        widget.room,
+        widget.sources,
+        _wifi,
+      ]),
+      builder: (context, _) {
+        final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+        return Container(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.of(context).size.height * 0.92,
+          ),
+          decoration: BoxDecoration(
+            color: c.bg,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+            border: Border(top: BorderSide(color: c.line)),
+          ),
+          child: SafeArea(
+            top: false,
+            child: Column(
+              children: <Widget>[
+                // Sheet header
+                Container(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 12, 10),
+                  decoration: BoxDecoration(
+                    color: c.plate,
+                    borderRadius: const BorderRadius.vertical(
+                      top: Radius.circular(20),
+                    ),
+                    border: Border(bottom: BorderSide(color: c.line)),
+                  ),
+                  child: Column(
+                    children: <Widget>[
+                      Container(
+                        width: 40,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: c.lineStrong,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: Text(
+                              'Settings',
+                              style: TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.w700,
+                                color: c.ink,
+                              ),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () => Navigator.of(context).pop(),
+                            child: Text(
+                              'Done',
+                              style: TextStyle(
+                                color: c.accent,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+
+                Expanded(
+                  child: ListView(
+                    padding: EdgeInsets.fromLTRB(14, 14, 14, 24 + bottomInset),
+                    children: <Widget>[
+                      _buildAppearanceSection(c),
+                      const SizedBox(height: 14),
+                      _buildSwitchesSection(c),
+                      const SizedBox(height: 14),
+                      _buildDataSourcesSection(c),
+                      const SizedBox(height: 14),
+                      _buildWifiSection(c),
+                      for (final sec in widget.juneSections) ...<Widget>[
+                        const SizedBox(height: 14),
+                        sec,
+                      ],
+                      if (widget.firmwareSection != null) ...<Widget>[
+                        const SizedBox(height: 14),
+                        widget.firmwareSection!,
+                      ],
+                      const SizedBox(height: 14),
+                      _buildAccountSection(c),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildAppearanceSection(RyvoColors c) {
+    final mode = widget.session.themeMode;
+    return _SectionCard(
+      title: 'Appearance',
+      badge: switch (mode) {
+        ThemeMode.light => 'Light',
+        ThemeMode.dark => 'Dark',
+        ThemeMode.system => 'System',
+      },
+      child: Row(
+        children: <Widget>[
+          for (final entry in <(ThemeMode, String)>[
+            (ThemeMode.system, 'System'),
+            (ThemeMode.light, 'Light'),
+            (ThemeMode.dark, 'Dark'),
+          ]) ...<Widget>[
+            if (entry.$1 != ThemeMode.system) const SizedBox(width: 6),
+            Expanded(
+              child: OutlinedButton(
+                onPressed: () => widget.session.setThemeMode(entry.$1),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 40),
+                  backgroundColor: mode == entry.$1 ? c.accentSoft : c.tile,
+                  foregroundColor: mode == entry.$1 ? c.accent : c.ink2,
+                  side: BorderSide(
+                    color: mode == entry.$1 ? c.accent : c.line,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                ),
+                child: Text(
+                  entry.$2.toUpperCase(),
+                  style: RyvoTheme.monoBase.copyWith(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSwitchesSection(RyvoColors c) {
+    final encoded = SwitchConfigCodec.encodeNames(
+      _nameCtrls.map((e) => e.text).toList(),
+    );
+    final usedBytes = SwitchConfigCodec.utf8ByteLength(encoded);
+    final overLimit = usedBytes > RyvoConstants.switchNamesMaxBytes;
+    return _SectionCard(
+      title: 'Switches',
+      badge: '$usedBytes / ${RyvoConstants.switchNamesMaxBytes} B',
+      badgeColor: overLimit ? c.danger : c.ink3,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Text(
+            'Names and visibility are saved to Ryvo NVS and confirmed by the board. '
+            'Hidden switches are still controlled by All On / All Off.',
+            style: TextStyle(fontSize: 12, height: 1.35, color: c.ink3),
+          ),
+          const SizedBox(height: 10),
+          for (var i = 0; i < RyvoConstants.switchCount; i++) ...<Widget>[
+            Row(
+              children: <Widget>[
+                SizedBox(
+                  width: 24,
+                  child: Text(
+                    '0${i + 1}',
+                    style: RyvoTheme.monoBase.copyWith(
+                      fontSize: 10.5,
+                      color: c.ink3,
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: TextField(
+                    controller: _nameCtrls[i],
+                    maxLength: RyvoConstants.switchNameMaxChars,
+                    onChanged: (_) => setState(() {}),
+                    style: TextStyle(fontSize: 13.5, color: c.ink),
+                    decoration: InputDecoration(
+                      isDense: true,
+                      counterText: '',
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 9,
+                      ),
+                      hintText: RyvoConstants.defaultSwitchNames[i],
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  _draftHidden[i] ? 'Hidden' : 'Shown',
+                  style: RyvoTheme.monoBase.copyWith(
+                    fontSize: 9.5,
+                    color: _draftHidden[i] ? c.ink3 : c.ok,
+                  ),
+                ),
+                Checkbox(
+                  value: !_draftHidden[i],
+                  visualDensity: VisualDensity.compact,
+                  activeColor: c.accent,
+                  onChanged: (show) =>
+                      setState(() => _draftHidden[i] = !(show ?? true)),
+                ),
+              ],
+            ),
+            if (i < RyvoConstants.switchCount - 1) const SizedBox(height: 5),
+          ],
+          if (_switchFeedback != null) ...<Widget>[
+            const SizedBox(height: 8),
+            Text(
+              _switchFeedback!,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: _switchFeedbackErr ? c.danger : c.ok,
+              ),
+            ),
+          ],
+          const SizedBox(height: 10),
+          Row(
+            children: <Widget>[
+              OutlinedButton(
+                onPressed: _savingSwitches ? null : _resetSwitchDefaults,
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 40),
+                  side: BorderSide(color: c.lineStrong),
+                  foregroundColor: c.ink2,
+                ),
+                child: const Text('Defaults'),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: FilledButton(
+                  onPressed: _savingSwitches || overLimit ? null : _saveSwitches,
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(0, 40),
+                    backgroundColor: c.accent,
+                    foregroundColor: c.accentInk,
+                  ),
+                  child: Text(
+                    _savingSwitches ? 'CONFIRMING…' : 'SAVE SWITCHES',
+                    style: RyvoTheme.monoBase.copyWith(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDataSourcesSection(RyvoColors c) {
+    final sources = widget.sources;
+    final snap = sources.snapshotFromRoomState(widget.room.state);
+    final resolved = sources.resolveAll(snap);
+    final fetched = sources.lastFetchedAtMs;
+    final badgeText = sources.inFlight
+        ? 'Loading…'
+        : (sources.location == null
+              ? 'No location'
+              : (sources.isFresh
+                    ? (sources.isCached ? 'Cached' : 'Fresh')
+                    : (fetched > 0 ? 'Stale' : 'Ready')));
+    return _SectionCard(
+      title: 'Data Sources',
+      badge: badgeText,
+      badgeColor: sources.isFresh ? c.ok : c.ink3,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Text(
+            'Enter latitude and longitude manually for optional outdoor weather '
+            '(Open-Meteo over HTTPS). No Android location permission is requested. '
+            'Auto Mode always uses the ESP32 BME280 sensor only.',
+            style: TextStyle(fontSize: 12, height: 1.35, color: c.ink3),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: TextField(
+                  controller: _latCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    signed: true,
+                    decimal: true,
+                  ),
+                  style: RyvoTheme.monoBase.copyWith(fontSize: 12.5, color: c.ink),
+                  decoration: const InputDecoration(
+                    labelText: 'Latitude',
+                    hintText: '22.5726',
+                    isDense: true,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: TextField(
+                  controller: _lonCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    signed: true,
+                    decimal: true,
+                  ),
+                  style: RyvoTheme.monoBase.copyWith(fontSize: 12.5, color: c.ink),
+                  decoration: const InputDecoration(
+                    labelText: 'Longitude',
+                    hintText: '88.3639',
+                    isDense: true,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: <Widget>[
+              FilledButton(
+                onPressed: sources.inFlight ? null : _saveLocation,
+                style: FilledButton.styleFrom(
+                  backgroundColor: c.accent,
+                  foregroundColor: c.accentInk,
+                  visualDensity: VisualDensity.compact,
+                ),
+                child: const Text('Save Location'),
+              ),
+              OutlinedButton(
+                onPressed: sources.inFlight || sources.location == null
+                    ? null
+                    : _refreshWeather,
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                ),
+                child: const Text('Refresh Weather'),
+              ),
+              if (sources.location != null)
+                TextButton(
+                  onPressed: sources.inFlight
+                      ? null
+                      : () async {
+                          await sources.clearLocation();
+                          _latCtrl.clear();
+                          _lonCtrl.clear();
+                          if (mounted) {
+                            setState(() {
+                              _sourceFeedback = 'Location cleared.';
+                              _sourceFeedbackErr = false;
+                            });
+                          }
+                        },
+                  child: Text('Clear', style: TextStyle(color: c.danger)),
+                ),
+            ],
+          ),
+          if (_sourceFeedback != null || sources.lastError.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 6),
+            Text(
+              _sourceFeedback ?? sources.lastError,
+              style: TextStyle(
+                fontSize: 12,
+                color: _sourceFeedbackErr || sources.lastError.isNotEmpty
+                    ? c.danger
+                    : c.ok,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+          const SizedBox(height: 10),
+          for (final p in RyvoSources.params) ...<Widget>[
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Text(
+                          p.label,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: c.ink,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        RyvoSources.formatValue(resolved[p.key]),
+                        style: RyvoTheme.monoBase.copyWith(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: c.ink2,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 3),
+                  DropdownButtonFormField<String>(
+                    initialValue: sources.modes[p.key] ?? p.defaultMode,
+                    isExpanded: true,
+                    isDense: true,
+                    decoration: InputDecoration(
+                      isDense: true,
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 7,
+                      ),
+                      helperText: RyvoSources.describeSource(resolved[p.key]),
+                      helperStyle: RyvoTheme.monoBase.copyWith(
+                        fontSize: 9.5,
+                        color: c.ink3,
+                      ),
+                    ),
+                    items: p.allowedModes
+                        .map(
+                          (m) => DropdownMenuItem<String>(
+                            value: m,
+                            child: Text(
+                              RyvoSources.modeLabels[m] ?? m,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 12.5, color: c.ink),
+                            ),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (val) {
+                      if (val != null) sources.setMode(p.key, val);
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildWifiSection(RyvoColors c) {
+    final st = _wifi.status;
+    final msgColor = switch (_wifi.messageKind) {
+      WifiMsgKind.ok => c.ok,
+      WifiMsgKind.warn => c.warn,
+      WifiMsgKind.err => c.danger,
+      WifiMsgKind.none => c.ink3,
+    };
+    return _SectionCard(
+      title: 'Connectivity (Wi-Fi)',
+      badge: st == null
+          ? 'Unknown'
+          : (st.connected ? (st.ssid.isNotEmpty ? st.ssid : 'Connected') : 'Offline'),
+      badgeColor: st?.connected == true ? c.ok : c.ink3,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          if (st != null) ...<Widget>[
+            _MiniInfo('Network', st.ssid.isNotEmpty ? st.ssid : '—'),
+            _MiniInfo('IP', st.ip.isNotEmpty ? st.ip : '—', mono: true),
+            _MiniInfo(
+              'Signal',
+              st.rssi != null
+                  ? '${st.rssi} dBm (${WifiSignalQuality.fromRssi(st.rssi).label})'
+                  : '—',
+              mono: true,
+            ),
+            _MiniInfo('Saved cred', st.credSource, mono: true),
+            const SizedBox(height: 8),
+          ],
+          Row(
+            children: <Widget>[
+              OutlinedButton.icon(
+                onPressed: _wifi.scanning || _wifi.connecting
+                    ? null
+                    : _wifi.startScan,
+                icon: const Icon(Icons.wifi_find, size: 15),
+                label: Text(_wifi.scanning ? 'Scanning…' : 'Scan Wi-Fi'),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton(
+                onPressed: _wifi.connecting ? null : _wifi.refreshStatus,
+                child: const Text('Refresh'),
+              ),
+            ],
+          ),
+          if (_wifi.networks.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 8),
+            for (final n in _wifi.networks) ...<Widget>[
+              InkWell(
+                borderRadius: BorderRadius.circular(8),
+                onTap: _wifi.connecting
+                    ? null
+                    : () => setState(() {
+                        _wifiSsidCtrl.text = n.ssid;
+                        _wifiHidden = false;
+                        _wifiLocked = n.locked;
+                      }),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: _wifiSsidCtrl.text.trim() == n.ssid
+                        ? c.accentSoft
+                        : c.tile,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: _wifiSsidCtrl.text.trim() == n.ssid
+                          ? c.accent
+                          : c.line,
+                    ),
+                  ),
+                  child: Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Text(
+                          n.ssid,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: c.ink,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        '${n.quality.label}${n.locked ? ' · Secured' : ' · Open'}',
+                        style: RyvoTheme.monoBase.copyWith(
+                          fontSize: 10,
+                          color: c.ink3,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 5),
+            ],
+            if (_wifi.hiddenCount > 0)
+              Text(
+                '${_wifi.hiddenCount} hidden network(s) nearby.',
+                style: TextStyle(fontSize: 11.5, color: c.ink3),
+              ),
+          ],
+          const SizedBox(height: 8),
+          TextField(
+            controller: _wifiSsidCtrl,
+            enabled: !_wifi.connecting,
+            autocorrect: false,
+            decoration: const InputDecoration(
+              labelText: 'Network Name (SSID)',
+              isDense: true,
+            ),
+            onChanged: (_) => setState(() => _wifiLocked = false),
+          ),
+          CheckboxListTile(
+            value: _wifiHidden,
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            title: Text(
+              'Hidden network',
+              style: TextStyle(fontSize: 12.5, color: c.ink2),
+            ),
+            onChanged: _wifi.connecting
+                ? null
+                : (v) => setState(() => _wifiHidden = v ?? false),
+          ),
+          TextField(
+            controller: _wifiPassCtrl,
+            enabled: !_wifi.connecting,
+            obscureText: _obscureWifi,
+            autocorrect: false,
+            enableSuggestions: false,
+            decoration: InputDecoration(
+              labelText: 'Wi-Fi Password',
+              hintText: 'Blank for open network',
+              isDense: true,
+              suffixIcon: TextButton(
+                onPressed: () => setState(() => _obscureWifi = !_obscureWifi),
+                child: Text(
+                  _obscureWifi ? 'SHOW' : 'HIDE',
+                  style: RyvoTheme.monoBase.copyWith(
+                    fontSize: 10,
+                    color: c.ink3,
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (_wifi.message.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 8),
+            Text(
+              _wifi.message,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: msgColor,
+              ),
+            ),
+          ],
+          if (_wifi.recoveryHint) ...<Widget>[
+            const SizedBox(height: 6),
+            Container(
+              padding: const EdgeInsets.all(9),
+              decoration: BoxDecoration(
+                color: c.bgSubtle,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: c.lineStrong),
+              ),
+              child: Text(
+                'Recovery: try ${_wifi.recovery.mdnsUrl.isNotEmpty ? _wifi.recovery.mdnsUrl : "http://ryvo-room1.local/"} '
+                'or join hotspot ${_wifi.recovery.apSsid} at ${_wifi.recovery.apUrl}.',
+                style: RyvoTheme.monoBase.copyWith(fontSize: 10.5, color: c.ink2),
+              ),
+            ),
+          ],
+          const SizedBox(height: 10),
+          Row(
+            children: <Widget>[
+              if (_wifi.connecting) ...<Widget>[
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: _wifi.cancel,
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(0, 42),
+                    ),
+                    child: const Text('CANCEL'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+              ],
+              Expanded(
+                flex: 2,
+                child: FilledButton(
+                  onPressed: _wifi.connecting ? null : _connectWifi,
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(0, 42),
+                    backgroundColor: c.accent,
+                    foregroundColor: c.accentInk,
+                  ),
+                  child: Text(
+                    _wifi.connecting ? 'VERIFYING…' : 'CONNECT & SAVE',
+                    style: RyvoTheme.monoBase.copyWith(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Ryvo verifies the new Wi-Fi before saving and restores the '
+            'previous network if it fails. The Wi-Fi password is never stored on your phone.',
+            style: TextStyle(fontSize: 11, color: c.ink3),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAccountSection(RyvoColors c) {
+    final ctrl = widget.session;
+    final node = ctrl.node;
+    return _SectionCard(
+      title: 'Account & Device',
+      badge: 'Local',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          if (node != null) ...<Widget>[
+            _MiniInfo('Board', node.deviceName),
+            _MiniInfo('Address', node.baseUrl, mono: true),
+            _MiniInfo('Username', ctrl.savedUsername),
+            if (node.projectVersion != null)
+              _MiniInfo('Firmware', 'v${node.projectVersion}', mono: true),
+            const SizedBox(height: 8),
+          ],
+          const RyvoHttpRiskNotice(text: RyvoConstants.localHttpRiskNote),
+          const SizedBox(height: 10),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: ctrl.signingIn
+                      ? null
+                      : () {
+                          ctrl.reverifySession();
+                          widget.room.sequentialFallbackRefresh();
+                        },
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(0, 42),
+                  ),
+                  child: Text(ctrl.signingIn ? 'Checking…' : 'REFRESH'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: FilledButton(
+                  onPressed: () {
+                    Navigator.of(context).pop();
+                    ctrl.signOut();
+                  },
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(0, 42),
+                    backgroundColor: c.ink,
+                    foregroundColor: c.bg,
+                  ),
+                  child: const Text('SIGN OUT'),
+                ),
+              ),
+            ],
+          ),
+          TextButton(
+            onPressed: () {
+              Navigator.of(context).pop();
+              ctrl.signOut(forgetDevice: true);
+            },
+            child: Text(
+              'Forget saved board & password',
+              style: TextStyle(fontSize: 12.5, color: c.danger),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SectionCard extends StatelessWidget {
+  const _SectionCard({
+    required this.title,
+    required this.child,
+    this.badge,
+    this.badgeColor,
+  });
+
+  final String title;
+  final String? badge;
+  final Color? badgeColor;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = RyvoColors.of(context);
+    return Material(
+      color: c.plate,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: c.line),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(13),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    title.toUpperCase(),
+                    style: RyvoTheme.monoBase.copyWith(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.8,
+                      color: c.ink2,
+                    ),
+                  ),
+                ),
+                if (badge != null)
+                  Flexible(
+                    child: Text(
+                      badge!,
+                      overflow: TextOverflow.ellipsis,
+                      style: RyvoTheme.monoBase.copyWith(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: badgeColor ?? c.ink3,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            child,
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MiniInfo extends StatelessWidget {
+  const _MiniInfo(this.label, this.value, {this.mono = false});
+
+  final String label;
+  final String value;
+  final bool mono;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = RyvoColors.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(
+        children: <Widget>[
+          SizedBox(
+            width: 82,
+            child: Text(
+              label.toUpperCase(),
+              style: RyvoTheme.monoBase.copyWith(fontSize: 10, color: c.ink3),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              value,
+              overflow: TextOverflow.ellipsis,
+              style: (mono ? RyvoTheme.monoBase : const TextStyle()).copyWith(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: c.ink,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Strict Android network security configuration for Ryvo.
+  - Cleartext HTTP is blocked by default for all hosts.
+  - Plain HTTP is allowed only for mDNS *.local hosts and the Ryvo fallback
+    setup hotspot (192.168.4.1).
+  - External cloud services explicitly forbid cleartext.
+  Note: Android XML does not support RFC1918 IP-range wildcards (192.168.*.*),
+  and dart:io's HttpClient does not consult Android's NetworkSecurityPolicy.
+  Manual private LAN IPs (e.g. 192.168.0.225) are guarded in Dart by
+  LocalHttpPolicy, which enforces HTTP only for local hosts and HTTPS for
+  everything else.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">local</domain>
+        <domain includeSubdomains="false">192.168.4.1</domain>
+    </domain-config>
+
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">generativelanguage.googleapis.com</domain>
+        <domain includeSubdomains="true">googleapis.com</domain>
+        <domain includeSubdomains="true">api.open-meteo.com</domain>
+        <domain includeSubdomains="true">github.com</domain>
+        <domain includeSubdomains="true">githubusercontent.com</domain>
+    </domain-config>
+</network-security-config>

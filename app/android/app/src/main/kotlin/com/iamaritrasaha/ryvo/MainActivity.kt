@@ -1,0 +1,503 @@
+package com.iamaritrasaha.ryvo
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.provider.OpenableColumns
+import android.speech.RecognizerIntent
+import android.speech.tts.TextToSpeech
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.io.FileOutputStream
+import java.net.Inet4Address
+import java.util.ArrayDeque
+import java.util.Locale
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+
+/**
+ * Hosts the native Android NSD (mDNS) discovery channel for finding Ryvo boards.
+ * Browses `_esphomelib._tcp.` (for TXT metadata: friendly_name, project_name,
+ * project_version, mac, board) and `_http._tcp.` (for the web server port).
+ */
+class MainActivity : FlutterActivity() {
+    companion object {
+        private const val DISCOVERY_CHANNEL = "com.iamaritrasaha.ryvo/discovery"
+        private const val TTS_CHANNEL = "com.iamaritrasaha.ryvo/tts"
+        private const val STT_CHANNEL = "com.iamaritrasaha.ryvo/stt"
+        private const val FILE_PICKER_CHANNEL = "com.iamaritrasaha.ryvo/file_picker"
+        private const val REQ_STT = 9012
+        private const val REQ_PICK_BIN = 9013
+        private const val ESPHOME_SERVICE_TYPE = "_esphomelib._tcp."
+        private const val HTTP_SERVICE_TYPE = "_http._tcp."
+    }
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val resolveExecutor = Executors.newSingleThreadExecutor()
+    private var discoveryChannel: MethodChannel? = null
+    private var nsdManager: NsdManager? = null
+    private var multicastLock: WifiManager.MulticastLock? = null
+    private var tts: TextToSpeech? = null
+    @Volatile
+    private var ttsReady = false
+    private var pendingSttResult: MethodChannel.Result? = null
+    private var pendingFileResult: MethodChannel.Result? = null
+
+    @Volatile
+    private var discovering = false
+    private val discoveryListeners = CopyOnWriteArrayList<NsdManager.DiscoveryListener>()
+    private val activeCallbacks = CopyOnWriteArrayList<NsdManager.ServiceInfoCallback>()
+
+    // Serialized resolve queue for Android < 14 (API < 34) where concurrent resolveService fails.
+    private val resolveQueue = ArrayDeque<NsdServiceInfo>()
+    private var resolvingLegacy = false
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        nsdManager = getSystemService(Context.NSD_SERVICE) as? NsdManager
+        val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, DISCOVERY_CHANNEL)
+        discoveryChannel = channel
+        channel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "startDiscovery" -> {
+                    startDiscovery()
+                    result.success(null)
+                }
+                "stopDiscovery" -> {
+                    stopDiscovery()
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        tts = TextToSpeech(applicationContext) { status ->
+            ttsReady = status == TextToSpeech.SUCCESS
+        }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, TTS_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "getVoices" -> {
+                        val engine = tts
+                        if (!ttsReady || engine == null) {
+                            result.success(emptyList<Map<String, Any>>())
+                        } else {
+                            val list = try {
+                                engine.voices?.map { v ->
+                                    mapOf(
+                                        "voiceId" to v.name,
+                                        "name" to v.name,
+                                        "locale" to v.locale.toLanguageTag(),
+                                        "localService" to !v.isNetworkConnectionRequired,
+                                    )
+                                } ?: emptyList()
+                            } catch (_: Exception) {
+                                emptyList()
+                            }
+                            result.success(list)
+                        }
+                    }
+                    "speak" -> {
+                        val engine = tts
+                        val text = call.argument<String>("text") ?: ""
+                        if (!ttsReady || engine == null || text.isBlank()) {
+                            result.success(false)
+                        } else {
+                            val localeTag = call.argument<String>("locale") ?: "en-IN"
+                            val voiceId = call.argument<String>("voiceId") ?: ""
+                            val rate = (call.argument<Double>("rate") ?: 0.98).toFloat().coerceIn(0.6f, 1.6f)
+                            val pitch = (call.argument<Double>("pitch") ?: 1.02).toFloat().coerceIn(0.7f, 1.4f)
+                            try {
+                                engine.setSpeechRate(rate)
+                                engine.setPitch(pitch)
+                                val matched = if (voiceId.isNotEmpty()) {
+                                    engine.voices?.firstOrNull { it.name == voiceId }
+                                } else {
+                                    null
+                                }
+                                if (matched != null) {
+                                    engine.voice = matched
+                                } else {
+                                    engine.language = Locale.forLanguageTag(localeTag)
+                                }
+                                val rc = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "ryvo_june")
+                                result.success(rc == TextToSpeech.SUCCESS)
+                            } catch (_: Exception) {
+                                result.success(false)
+                            }
+                        }
+                    }
+                    "stop" -> {
+                        try {
+                            tts?.stop()
+                        } catch (_: Exception) {}
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, STT_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "isAvailable" -> {
+                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                        result.success(intent.resolveActivity(packageManager) != null)
+                    }
+                    "listen" -> {
+                        if (pendingSttResult != null) {
+                            result.error("busy", "Speech recognition is already active.", null)
+                            return@setMethodCallHandler
+                        }
+                        val locale = call.argument<String>("locale") ?: "en-IN"
+                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale)
+                            putExtra(RecognizerIntent.EXTRA_PROMPT, "Talk to June")
+                        }
+                        if (intent.resolveActivity(packageManager) == null) {
+                            result.success(null)
+                            return@setMethodCallHandler
+                        }
+                        pendingSttResult = result
+                        try {
+                            @Suppress("DEPRECATION")
+                            startActivityForResult(intent, REQ_STT)
+                        } catch (_: Exception) {
+                            pendingSttResult = null
+                            result.success(null)
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, FILE_PICKER_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                if (call.method == "pickBin") {
+                    if (pendingFileResult != null) {
+                        result.error("busy", "File picker is already open.", null)
+                        return@setMethodCallHandler
+                    }
+                    pendingFileResult = result
+                    try {
+                        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "*/*"
+                        }
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(intent, REQ_PICK_BIN)
+                    } catch (_: Exception) {
+                        pendingFileResult = null
+                        result.success(null)
+                    }
+                } else {
+                    result.notImplemented()
+                }
+            }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_STT) {
+            val cb = pendingSttResult
+            pendingSttResult = null
+            if (cb != null) {
+                val spoken = if (resultCode == Activity.RESULT_OK) {
+                    data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+                } else {
+                    null
+                }
+                cb.success(spoken)
+            }
+            return
+        }
+        if (requestCode == REQ_PICK_BIN) {
+            val cb = pendingFileResult
+            pendingFileResult = null
+            if (cb == null) return
+            val uri = if (resultCode == Activity.RESULT_OK) data?.data else null
+            if (uri == null) {
+                cb.success(null)
+                return
+            }
+            resolveExecutor.execute {
+                try {
+                    var displayName = "firmware.bin"
+                    var sizeBytes = 0L
+                    contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                                displayName = cursor.getString(nameIdx)
+                            }
+                            val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                            if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                                sizeBytes = cursor.getLong(sizeIdx)
+                            }
+                        }
+                    }
+                    // Copy into app cache so Dart reads from disk (avoids 1 MB Binder cap).
+                    val dst = File(cacheDir, "ryvo_ota_upload.bin")
+                    var copied = 0L
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        FileOutputStream(dst).use { output ->
+                            val buf = ByteArray(16 * 1024)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                output.write(buf, 0, n)
+                                copied += n
+                            }
+                        }
+                    }
+                    val finalSize = if (sizeBytes > 0) sizeBytes else copied
+                    mainHandler.post {
+                        cb.success(
+                            mapOf(
+                                "path" to dst.absolutePath,
+                                "name" to displayName,
+                                "size" to finalSize,
+                            )
+                        )
+                    }
+                } catch (_: Exception) {
+                    mainHandler.post { cb.success(null) }
+                }
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        stopDiscovery()
+        try {
+            tts?.stop()
+            tts?.shutdown()
+        } catch (_: Exception) {}
+        tts = null
+        pendingSttResult?.success(null)
+        pendingSttResult = null
+        pendingFileResult?.success(null)
+        pendingFileResult = null
+        resolveExecutor.shutdownNow()
+        super.onDestroy()
+    }
+
+    private fun startDiscovery() {
+        stopDiscovery()
+        val manager = nsdManager ?: run {
+            emitError("Network discovery service unavailable on this device.")
+            return
+        }
+
+        acquireMulticastLock()
+        discovering = true
+
+        startBrowse(manager, ESPHOME_SERVICE_TYPE)
+        startBrowse(manager, HTTP_SERVICE_TYPE)
+    }
+
+    private fun startBrowse(manager: NsdManager, serviceType: String) {
+        val listener = object : NsdManager.DiscoveryListener {
+            override fun onDiscoveryStarted(regType: String) {}
+
+            override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                if (!discovering) return
+                resolveService(manager, serviceInfo)
+            }
+
+            override fun onServiceLost(serviceInfo: NsdServiceInfo) {
+                if (!discovering) return
+                mainHandler.post {
+                    discoveryChannel?.invokeMethod(
+                        "onServiceLost",
+                        mapOf(
+                            "serviceName" to serviceInfo.serviceName,
+                            "serviceType" to serviceInfo.serviceType,
+                        )
+                    )
+                }
+            }
+
+            override fun onDiscoveryStopped(serviceType: String) {}
+
+            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                emitError("Discovery failed ($serviceType, error $errorCode).")
+            }
+
+            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
+        }
+
+        discoveryListeners.add(listener)
+        try {
+            manager.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener)
+        } catch (e: Exception) {
+            emitError("Could not start discovery for $serviceType: ${e.message ?: "unknown error"}")
+        }
+    }
+
+    private fun resolveService(manager: NsdManager, serviceInfo: NsdServiceInfo) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val callback = object : NsdManager.ServiceInfoCallback {
+                override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {}
+
+                override fun onServiceUpdated(updated: NsdServiceInfo) {
+                    if (!discovering) return
+                    emitResolved(updated)
+                }
+
+                override fun onServiceLost() {
+                    if (!discovering) return
+                    mainHandler.post {
+                        discoveryChannel?.invokeMethod(
+                            "onServiceLost",
+                            mapOf(
+                                "serviceName" to serviceInfo.serviceName,
+                                "serviceType" to serviceInfo.serviceType,
+                            )
+                        )
+                    }
+                }
+
+                override fun onServiceInfoCallbackUnregistered() {}
+            }
+            activeCallbacks.add(callback)
+            try {
+                manager.registerServiceInfoCallback(serviceInfo, resolveExecutor, callback)
+            } catch (_: Exception) {
+                // Ignore transient registration errors for vanishing services.
+            }
+        } else {
+            synchronized(resolveQueue) {
+                resolveQueue.addLast(serviceInfo)
+                drainLegacyResolveQueue(manager)
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun drainLegacyResolveQueue(manager: NsdManager) {
+        if (resolvingLegacy || !discovering) return
+        val next = resolveQueue.pollFirst() ?: return
+        resolvingLegacy = true
+        try {
+            manager.resolveService(next, object : NsdManager.ResolveListener {
+                override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                    synchronized(resolveQueue) {
+                        resolvingLegacy = false
+                        drainLegacyResolveQueue(manager)
+                    }
+                }
+
+                override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
+                    if (discovering) emitResolved(serviceInfo)
+                    synchronized(resolveQueue) {
+                        resolvingLegacy = false
+                        drainLegacyResolveQueue(manager)
+                    }
+                }
+            })
+        } catch (_: Exception) {
+            resolvingLegacy = false
+            drainLegacyResolveQueue(manager)
+        }
+    }
+
+    private fun emitResolved(info: NsdServiceInfo) {
+        val ipv4: String? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            info.hostAddresses
+                .firstOrNull { it is Inet4Address && !it.isLoopbackAddress }
+                ?.hostAddress
+                ?: info.hostAddresses.firstOrNull()?.hostAddress
+        } else {
+            @Suppress("DEPRECATION")
+            info.host?.hostAddress
+        }
+
+        val txt = mutableMapOf<String, String>()
+        info.attributes?.forEach { (key, value) ->
+            if (value != null) {
+                txt[key] = String(value, Charsets.UTF_8)
+            }
+        }
+
+        val payload = mapOf<String, Any?>(
+            "serviceName" to info.serviceName,
+            "serviceType" to info.serviceType,
+            "ip" to ipv4,
+            "port" to info.port,
+            "txt" to txt,
+        )
+
+        mainHandler.post {
+            discoveryChannel?.invokeMethod("onServiceFound", payload)
+        }
+    }
+
+    private fun stopDiscovery() {
+        discovering = false
+        val manager = nsdManager
+        if (manager != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                activeCallbacks.forEach { cb ->
+                    try {
+                        manager.unregisterServiceInfoCallback(cb)
+                    } catch (_: Exception) {}
+                }
+            }
+            activeCallbacks.clear()
+
+            discoveryListeners.forEach { listener ->
+                try {
+                    manager.stopServiceDiscovery(listener)
+                } catch (_: Exception) {}
+            }
+        }
+        discoveryListeners.clear()
+        synchronized(resolveQueue) {
+            resolveQueue.clear()
+            resolvingLegacy = false
+        }
+        releaseMulticastLock()
+    }
+
+    private fun acquireMulticastLock() {
+        try {
+            if (multicastLock == null) {
+                val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                multicastLock = wifi?.createMulticastLock("ryvo_mdns_lock")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (multicastLock?.isHeld == false) {
+                multicastLock?.acquire()
+            }
+        } catch (_: Exception) {
+            // Non-fatal: manual IP and .local hostname still work.
+        }
+    }
+
+    private fun releaseMulticastLock() {
+        try {
+            if (multicastLock?.isHeld == true) {
+                multicastLock?.release()
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun emitError(message: String) {
+        mainHandler.post {
+            discoveryChannel?.invokeMethod("onDiscoveryError", message)
+        }
+    }
+}
