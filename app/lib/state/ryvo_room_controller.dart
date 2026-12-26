@@ -1232,6 +1232,46 @@ class RyvoRoomController extends ChangeNotifier {
     }
   }
 
+  /// Writes the 8-bit `Hidden Switches` mask (0..255) and confirms readback.
+  Future<ActionResult> saveHiddenSwitches(List<bool> hidden) async {
+    final mask = SwitchConfigCodec.hiddenToMask(hidden);
+    final baseUrl = _baseUrl;
+    final pass = _password;
+    if (baseUrl == null || pass == null) {
+      return const ActionResult(ok: false, message: 'Not connected to Ryvo.');
+    }
+
+    try {
+      await session.api.postNumberSet(
+        baseUrl: baseUrl,
+        username: _username,
+        password: pass,
+        entityName: RyvoConstants.entityHiddenSwitches,
+        value: mask,
+      );
+      final confirmed = await _confirmFreshEntity(
+        domain: 'number',
+        entityName: RyvoConstants.entityHiddenSwitches,
+        predicate: (s) => SwitchConfigCodec.hiddenToMask(s.hidden) == mask,
+      );
+      if (!confirmed) {
+        const msg = 'Board did not confirm the switch visibility change.';
+        _setError(msg);
+        return const ActionResult(ok: false, message: msg);
+      }
+      clearError();
+      _setNotice('Saved switch visibility to Ryvo');
+      return const ActionResult(ok: true);
+    } on RyvoApiException catch (e) {
+      if (e.kind == RyvoAuthErrorKind.invalidCredentials) {
+        _handleUnauthorized();
+      }
+      final msg = "Couldn't save switch visibility: ${e.message}";
+      _setError(msg);
+      return ActionResult(ok: false, message: msg);
+    }
+  }
+
   /// Always performs at least one fresh GET after a mutating POST so a stale
   /// pre-command snapshot can never masquerade as confirmation.
   Future<bool> _confirmFreshEntity({

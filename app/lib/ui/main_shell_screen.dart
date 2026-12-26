@@ -2,11 +2,13 @@ import 'package:material_ui/material_ui.dart';
 import 'package:ryvo/core/ryvo_constants.dart';
 import 'package:ryvo/core/ryvo_theme.dart';
 import 'package:ryvo/data/room_state.dart';
+import 'package:ryvo/data/ryvo_sources.dart';
 import 'package:ryvo/data/ryvo_sse_client.dart';
 import 'package:ryvo/state/ryvo_room_controller.dart';
 import 'package:ryvo/state/ryvo_session_controller.dart';
 import 'package:ryvo/ui/widgets/room_plate_view.dart';
 import 'package:ryvo/ui/widgets/ryvo_chrome.dart';
+import 'package:ryvo/ui/widgets/settings_sheet.dart';
 
 /// Main single-screen Ryvo shell with live SSE Room Plate and Stage 5 June tab.
 class MainShellScreen extends StatefulWidget {
@@ -28,6 +30,7 @@ class MainShellScreen extends StatefulWidget {
 class _MainShellScreenState extends State<MainShellScreen>
     with WidgetsBindingObserver {
   late final RyvoRoomController _room;
+  late final DataSourcesController _sources;
   int _tabIndex = 0;
   bool _editing = false;
   List<String> _draftNames = List<String>.of(RyvoConstants.defaultSwitchNames);
@@ -36,26 +39,47 @@ class _MainShellScreenState extends State<MainShellScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _sources = DataSourcesController(prefs: widget.controller.prefs);
     _room = RyvoRoomController(
       session: widget.controller,
       sse: (widget.sseFactory ?? HttpRyvoSseClient.new)(),
       enableTimers: widget.enableRoomTimers,
     );
     _room.start();
+    if (widget.enableRoomTimers && _sources.shouldAutoRefresh()) {
+      _sources.fetchWeather();
+    }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _room.handleAppResumed();
+      if (widget.enableRoomTimers && _sources.shouldAutoRefresh()) {
+        _sources.fetchWeather();
+      }
     }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _sources.dispose();
     _room.dispose();
     super.dispose();
+  }
+
+  void _openSettingsSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => RyvoSettingsSheet(
+        session: widget.controller,
+        room: _room,
+        sources: _sources,
+      ),
+    );
   }
 
   Future<void> _toggleRenameMode() async {
@@ -365,6 +389,12 @@ class _MainShellScreenState extends State<MainShellScreen>
                       ),
                       const SizedBox(width: 6),
                       RyvoToolButton(
+                        tooltip: 'Settings',
+                        onPressed: _openSettingsSheet,
+                        child: const Icon(Icons.settings_outlined),
+                      ),
+                      const SizedBox(width: 6),
+                      RyvoToolButton(
                         tooltip: 'Connection & security',
                         onPressed: _openConnectionSheet,
                         child: const Icon(Icons.lock_outline),
@@ -403,6 +433,7 @@ class _MainShellScreenState extends State<MainShellScreen>
                   child: _tabIndex == 0
                       ? RoomPlateView(
                           controller: _room,
+                          sources: _sources,
                           editing: _editing,
                           draftNames: _draftNames,
                           onDraftNameChanged: (idx, value) {

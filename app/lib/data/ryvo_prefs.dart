@@ -11,6 +11,8 @@ class RyvoPrefs {
   static const String _kUsername = 'ryvo_web_username';
   static const String _kProjectVersion = 'ryvo_project_version';
   static const String _kDeviceMac = 'ryvo_device_mac';
+  static const String _kDataSourcesPrefs = 'ryvo_data_sources_prefs';
+  static const String _kWeatherCache = 'ryvo_weather_cache';
 
   final SharedPreferences _prefs;
 
@@ -73,5 +75,21 @@ class RyvoPrefs {
     await _prefs.remove(_kDeviceName);
     await _prefs.remove(_kProjectVersion);
     await _prefs.remove(_kDeviceMac);
+  }
+
+  String? getDataSourcesPrefsJson() => _prefs.getString(_kDataSourcesPrefs);
+
+  Future<void> setDataSourcesPrefsJson(String value) async {
+    await _prefs.setString(_kDataSourcesPrefs, value);
+  }
+
+  String? getWeatherCacheJson() => _prefs.getString(_kWeatherCache);
+
+  Future<void> setWeatherCacheJson(String? value) async {
+    if (value == null) {
+      await _prefs.remove(_kWeatherCache);
+    } else {
+      await _prefs.setString(_kWeatherCache, value);
+    }
   }
 }

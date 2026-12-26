@@ -5,6 +5,7 @@ import 'package:ryvo/core/routine_codec.dart';
 import 'package:ryvo/core/ryvo_constants.dart';
 import 'package:ryvo/core/ryvo_theme.dart';
 import 'package:ryvo/data/room_state.dart';
+import 'package:ryvo/data/ryvo_sources.dart';
 import 'package:ryvo/state/ryvo_room_controller.dart';
 import 'package:ryvo/ui/widgets/routines_section.dart';
 import 'package:ryvo/ui/widgets/timers_sheet.dart';
@@ -18,6 +19,7 @@ class RoomPlateView extends StatefulWidget {
     required this.draftNames,
     required this.onDraftNameChanged,
     required this.onResetDefaultNames,
+    this.sources,
   });
 
   final RyvoRoomController controller;
@@ -25,6 +27,7 @@ class RoomPlateView extends StatefulWidget {
   final List<String> draftNames;
   final void Function(int index, String value) onDraftNameChanged;
   final VoidCallback onResetDefaultNames;
+  final DataSourcesController? sources;
 
   @override
   State<RoomPlateView> createState() => _RoomPlateViewState();
@@ -137,75 +140,7 @@ class _RoomPlateViewState extends State<RoomPlateView> {
           ),
 
         // 2x2 Telemetry grid
-        Container(
-          decoration: BoxDecoration(
-            color: c.plate,
-            border: Border(bottom: BorderSide(color: c.line)),
-          ),
-          child: Column(
-            children: <Widget>[
-              Row(
-                children: <Widget>[
-                  Expanded(
-                    child: _MetricCell(
-                      label: 'Temp',
-                      source: 'BME280',
-                      value: _formatTemp(s),
-                      sub: 'Indoor',
-                      missing: s.bmeConnected == false || s.temp == null,
-                      warnMissing: s.bmeConnected == false,
-                      borderRight: true,
-                      borderBottom: true,
-                    ),
-                  ),
-                  Expanded(
-                    child: _MetricCell(
-                      label: 'Humidity',
-                      source: 'BME280',
-                      value: _formatHum(s),
-                      sub: 'Indoor',
-                      missing: s.bmeConnected == false || s.hum == null,
-                      warnMissing: s.bmeConnected == false,
-                      borderBottom: true,
-                    ),
-                  ),
-                ],
-              ),
-              Row(
-                children: <Widget>[
-                  Expanded(
-                    child: _MetricCell(
-                      label: 'Motion',
-                      source: 'GPIO27',
-                      value: s.motion == true
-                          ? 'Motion'
-                          : (s.motion == false ? 'Clear' : '—'),
-                      sub: s.motion == true
-                          ? 'detected'
-                          : (s.motion == false ? 'idle' : 'waiting…'),
-                      accentValue: s.motion == true,
-                      missing: s.motion == null,
-                      borderRight: true,
-                    ),
-                  ),
-                  Expanded(
-                    child: _MetricCell(
-                      label: 'Gas Voltage',
-                      source: 'MQ-2',
-                      value: s.mq2 != null
-                          ? '${s.mq2!.toStringAsFixed(2)} V'
-                          : (s.gotAnyState ? 'not connected' : '—'),
-                      sub: 'Not a safety alarm',
-                      missing: s.mq2 == null,
-                      warnMissing: s.gotAnyState && s.mq2 == null,
-                      warnSub: true,
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
+        _buildTelemetryGrid(c, s),
 
         // Auto Mode strip
         Container(
@@ -775,6 +710,153 @@ class _RoomPlateViewState extends State<RoomPlateView> {
         // ESP32 Routines (slots 1..6, SNTP sync badge, Run/Stop/Edit/Delete)
         RoutinesSection(controller: widget.controller),
       ],
+    );
+  }
+
+  Widget _buildTelemetryGrid(RyvoColors c, RoomState s) {
+    final sources = widget.sources;
+    Widget buildGrid(DataSourcesController? src) {
+      String tempVal = _formatTemp(s);
+      String tempSrc = 'BME280';
+      String tempSub = 'Indoor';
+      bool tempMiss = s.bmeConnected == false || s.temp == null;
+      bool tempWarn = s.bmeConnected == false;
+
+      String humVal = _formatHum(s);
+      String humSrc = 'BME280';
+      String humSub = 'Indoor';
+      bool humMiss = s.bmeConnected == false || s.hum == null;
+      bool humWarn = s.bmeConnected == false;
+
+      final outdoorChips = <String>[];
+      if (src != null) {
+        final snap = src.snapshotFromRoomState(s);
+        final tempMode = src.modes['temperature'] ?? 'bme280';
+        if (tempMode != 'bme280') {
+          final r = src.resolveReading('temperature', snap);
+          tempVal = r.available
+              ? (r.value != null ? '${r.value!.toStringAsFixed(1)} °C' : '—')
+              : (r.reason == 'disabled' ? 'Off' : 'unavailable');
+          tempSrc = r.available ? (r.source == 'bme280' ? 'BME280' : 'Weather') : 'Source';
+          tempSub = RyvoSources.describeSource(r);
+          tempMiss = !r.available;
+          tempWarn = !r.available && r.reason != 'disabled';
+        }
+        final humMode = src.modes['humidity'] ?? 'bme280';
+        if (humMode != 'bme280') {
+          final r = src.resolveReading('humidity', snap);
+          humVal = r.available ? RyvoSources.formatValue(r) : (r.reason == 'disabled' ? 'Off' : 'unavailable');
+          humSrc = r.available ? (r.source == 'bme280' ? 'BME280' : 'Weather') : 'Source';
+          humSub = RyvoSources.describeSource(r);
+          humMiss = !r.available;
+          humWarn = !r.available && r.reason != 'disabled';
+        }
+        for (final key in const <String>[
+          'wind_speed',
+          'uv_index',
+          'rain_probability',
+        ]) {
+          final r = src.resolveReading(key, snap);
+          if (r.available) {
+            final def = RyvoSources.paramByKey[key]!;
+            outdoorChips.add('${def.shortLabel} ${RyvoSources.formatValue(r)}');
+          }
+        }
+      }
+
+      return Container(
+        decoration: BoxDecoration(
+          color: c.plate,
+          border: Border(bottom: BorderSide(color: c.line)),
+        ),
+        child: Column(
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: _MetricCell(
+                    label: 'Temp',
+                    source: tempSrc,
+                    value: tempVal,
+                    sub: tempSub,
+                    missing: tempMiss,
+                    warnMissing: tempWarn,
+                    borderRight: true,
+                    borderBottom: true,
+                  ),
+                ),
+                Expanded(
+                  child: _MetricCell(
+                    label: 'Humidity',
+                    source: humSrc,
+                    value: humVal,
+                    sub: humSub,
+                    missing: humMiss,
+                    warnMissing: humWarn,
+                    borderBottom: true,
+                  ),
+                ),
+              ],
+            ),
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: _MetricCell(
+                    label: 'Motion',
+                    source: 'GPIO27',
+                    value: s.motion == true
+                        ? 'Motion'
+                        : (s.motion == false ? 'Clear' : '—'),
+                    sub: s.motion == true
+                        ? 'detected'
+                        : (s.motion == false ? 'idle' : 'waiting…'),
+                    accentValue: s.motion == true,
+                    missing: s.motion == null,
+                    borderRight: true,
+                  ),
+                ),
+                Expanded(
+                  child: _MetricCell(
+                    label: 'Gas Voltage',
+                    source: 'MQ-2',
+                    value: s.mq2 != null
+                        ? '${s.mq2!.toStringAsFixed(2)} V'
+                        : (s.gotAnyState ? 'not connected' : '—'),
+                    sub: 'Not a safety alarm',
+                    missing: s.mq2 == null,
+                    warnMissing: s.gotAnyState && s.mq2 == null,
+                    warnSub: true,
+                  ),
+                ),
+              ],
+            ),
+            if (outdoorChips.isNotEmpty)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                decoration: BoxDecoration(
+                  color: c.bgSubtle,
+                  border: Border(top: BorderSide(color: c.line)),
+                ),
+                child: Text(
+                  'OUTDOOR · ${outdoorChips.join('  ·  ')}',
+                  overflow: TextOverflow.ellipsis,
+                  style: RyvoTheme.monoBase.copyWith(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w600,
+                    color: c.ink2,
+                  ),
+                ),
+              ),
+          ],
+        ),
+      );
+    }
+
+    if (sources == null) return buildGrid(null);
+    return ListenableBuilder(
+      listenable: sources,
+      builder: (context, _) => buildGrid(sources),
     );
   }
 
