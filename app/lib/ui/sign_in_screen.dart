@@ -3,6 +3,7 @@ import 'package:ryvo/core/ryvo_constants.dart';
 import 'package:ryvo/core/ryvo_theme.dart';
 import 'package:ryvo/data/ryvo_device.dart';
 import 'package:ryvo/state/ryvo_session_controller.dart';
+import 'package:ryvo/ui/setup_wizard_screen.dart';
 import 'package:ryvo/ui/widgets/ryvo_chrome.dart';
 
 /// Stage 1 screen: find Ryvo via mDNS (or manual IP / .local) and verify Basic Auth.
@@ -417,11 +418,43 @@ class _SignInScreenState extends State<SignInScreen> {
                   const SizedBox(height: 14),
 
                   const RyvoHttpRiskNotice(text: RyvoConstants.localHttpRiskNote),
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 12),
+
+                  OutlinedButton.icon(
+                    onPressed: ctrl.signingIn
+                        ? null
+                        : () {
+                            Navigator.of(context).push<bool>(
+                              MaterialPageRoute<bool>(
+                                builder: (_) => SetupWizardScreen(
+                                  session: ctrl,
+                                ),
+                              ),
+                            );
+                          },
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(0, 44),
+                      foregroundColor: c.ink,
+                      side: BorderSide(color: c.lineStrong),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    icon: const Icon(Icons.add_circle_outline, size: 17),
+                    label: Text(
+                      'ADD DEVICE (FIRST-TIME SETUP)',
+                      style: RyvoTheme.monoBase.copyWith(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.6,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
 
                   Text(
-                    'First-time board setup? Join ${RyvoConstants.fallbackApSsid} '
-                    'and open http://${RyvoConstants.fallbackApIp}.',
+                    'First-time board setup uses each board\'s unique hotspot '
+                    'password (never an open network).',
                     textAlign: TextAlign.center,
                     style: TextStyle(fontSize: 11.5, color: c.ink3),
                   ),

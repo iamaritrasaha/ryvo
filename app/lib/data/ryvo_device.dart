@@ -131,14 +131,21 @@ class DiscoveredDeviceRegistry {
       return false;
     }
 
-    if (typeLower.contains('_esphomelib._tcp')) {
-      if (!isRyvoService(serviceName: cleanName, txt: txt)) return false;
+    if (typeLower.contains('_esphomelib._tcp') ||
+        typeLower.contains('_ryvo._tcp')) {
+      final isRyvoType = typeLower.contains('_ryvo._tcp');
+      if (!isRyvoType && !isRyvoService(serviceName: cleanName, txt: txt)) {
+        return false;
+      }
       final existing = _devices[key];
       final friendly = (txt['friendly_name'] ?? '').trim();
+      final httpPort = isRyvoType && port > 0 && port <= 65535
+          ? port
+          : (_httpPorts[key] ?? existing?.httpPort ?? 80);
       _devices[key] = DiscoveredDevice(
         serviceName: cleanName,
         ip: cleanIp.isNotEmpty ? cleanIp : (existing?.ip ?? ''),
-        httpPort: _httpPorts[key] ?? existing?.httpPort ?? 80,
+        httpPort: httpPort,
         friendlyName: friendly.isNotEmpty
             ? friendly
             : (existing?.friendlyName ?? _prettyName(cleanName)),

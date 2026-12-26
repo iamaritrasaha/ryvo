@@ -46,6 +46,9 @@
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
 #include "esphome/core/preferences.h"
+#ifdef RYVO_PUBLIC_SETUP
+#include "ryvo_setup_security.h"
+#endif
 
 namespace ryvo_wifi {
 
@@ -574,6 +577,9 @@ class Manager {
       this->phase_ = Phase::IDLE;
       this->error_ = "cancelled";
       this->last_result_ = "failed";
+#ifdef RYVO_PUBLIC_SETUP
+      ryvo_setup::clear_pending_owner();
+#endif
       return true;
     }
     if (this->phase_ == Phase::CONNECT_TRYING) {
@@ -687,6 +693,9 @@ class Manager {
     out.append("\",\"elapsed_ms\":");
     snprintf(nbuf, sizeof(nbuf), "%lu", static_cast<unsigned long>(elapsed_ms));
     out.append(nbuf);
+#ifdef RYVO_PUBLIC_SETUP
+    ryvo_setup::append_status_fields(out);
+#endif
     out.push_back('}');
     return out;
   }
@@ -806,6 +815,37 @@ class Manager {
         std::string hidden_arg = request->arg("hidden");
         const bool hidden = hidden_arg == "1" || hidden_arg == "true";
 
+#ifdef RYVO_PUBLIC_SETUP
+        if (!ryvo_setup::is_softap_client(*request)) {
+          if (!password.empty()) wipe_bytes(password.data(), password.size());
+          this->send_json_(request, 403, "{\"ok\":false,\"error\":\"hotspot_only\"}");
+          return;
+        }
+        std::string owner_user = request->arg("owner_user");
+        std::string owner_pass = request->arg("owner_pass");
+        const bool has_owner_args = !owner_user.empty() || !owner_pass.empty();
+        if (!ryvo_setup::is_claimed()) {
+          std::string owner_err;
+          if (!ryvo_setup::stage_owner(owner_user, owner_pass, owner_err)) {
+            if (!password.empty()) wipe_bytes(password.data(), password.size());
+            if (!owner_pass.empty()) wipe_bytes(owner_pass.data(), owner_pass.size());
+            std::string body = "{\"ok\":false,\"error\":\"";
+            append_json_escaped(body, owner_err);
+            body.append("\"}");
+            this->send_json_(request, 400, body);
+            return;
+          }
+        } else if (has_owner_args) {
+          if (!password.empty()) wipe_bytes(password.data(), password.size());
+          if (!owner_pass.empty()) wipe_bytes(owner_pass.data(), owner_pass.size());
+          this->send_json_(request, 403, "{\"ok\":false,\"error\":\"already_claimed\"}");
+          return;
+        }
+        if (!owner_pass.empty()) {
+          wipe_bytes(owner_pass.data(), owner_pass.size());
+          owner_pass.clear();
+        }
+#endif
 
         std::string err;
         const bool ok = this->mgr_->queue_connect(ssid, password, hidden, err);
@@ -814,6 +854,9 @@ class Manager {
           password.clear();
         }
         if (!ok) {
+#ifdef RYVO_PUBLIC_SETUP
+          ryvo_setup::clear_pending_owner();
+#endif
         }
         if (ok) {
           std::string body = "{\"ok\":true,\"state\":\"connecting\",\"target_ssid\":\"";
@@ -1048,6 +1091,9 @@ class Manager {
     std::lock_guard<std::mutex> lock(this->mu_);
     this->has_saved_ = true;
     this->saved_ssid_ = cand.ssid;
+#ifdef RYVO_PUBLIC_SETUP
+    ryvo_setup::commit_pending_owner();
+#endif
     return true;
   }
 
@@ -1129,6 +1175,9 @@ class Manager {
       this->error_ = reason;
       this->last_result_ = "failed";
     }
+#ifdef RYVO_PUBLIC_SETUP
+    ryvo_setup::clear_pending_owner();
+#endif
 
     ESP_LOGW(TAG, "Wi-Fi change failed (%s); restoring previous network", reason);
     if (wifi != nullptr && !this->prev_sta_.get_ssid().empty()) {

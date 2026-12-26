@@ -1,0 +1,118 @@
+# =====================================================================
+# Ryvo Room 1 - Public Secrets-Free Node (First-Time Setup Ready)
+# =====================================================================
+# Contains ZERO `!secret` references and compiles without secrets.yaml:
+#   - No compile-time Wi-Fi credentials (boots straight into fallback AP
+#     until provisioned via the Ryvo Android app or captive portal).
+#   - No open hotspot: ryvo_setup_security.h generates a unique random
+#     16-char WPA2-PSK per board on first boot (saved in NVS "RYAP") and
+#     prints it once over USB serial while unclaimed.
+#   - No shared default login: web_server auth below is immediately
+#     replaced at on_boot priority 600 with either the claimed NVS owner
+#     login ("RYOL") or an unguessable random RAM-only token.
+#   - No native api: (port 6053) or native ota: (port 3232). Discovery
+#     uses `_ryvo._tcp` mDNS TXT records on port 80; firmware updates use
+#     GitHub HTTPS OTA + authenticated manual /update upload.
+#
+# Validate (no secrets.yaml needed):
+#   $env:PLATFORMIO_CORE_DIR="D:\pio"
+#   .\.venv\Scripts\python.exe -m esphome config  firmware\nodes\ryvo-room1-public.yaml
+# Compile:
+#   .\.venv\Scripts\python.exe -m esphome compile firmware\nodes\ryvo-room1-public.yaml
+# =====================================================================
+
+substitutions:
+  node_name: ryvo-room1
+  friendly_name: Ryvo Room 1
+  relay_active_low: "true"
+  bme280_address: "0x76"
+  mcp23017_address: "0x20"
+  fan_temp_on_default: "28.0"
+  motion_hold_default: "60"
+  timezone: "Asia/Kolkata"
+  default_switch_names: "Light|Fan|Spare 3|Spare 4|Spare 5|Spare 6|Spare 7|Spare 8"
+  switch_count: "8"
+  routine_slots: "6"
+  routine_max_steps: "16"
+  routine_queue_depth: "8"
+  ryvo_project_name: "ryvo.room1"
+  ryvo_project_version: "1.0.0"
+  update_manifest_url: "https://github.com/iamaritrasaha/ryvo/releases/latest/download/manifest.json"
+
+esphome:
+  name: ${node_name}
+  friendly_name: ${friendly_name}
+  comment: "Ryvo public node (${board_comment})"
+  includes:
+    - ../modules/ryvo_setup_security.h
+  platformio_options:
+    build_flags:
+      - "-DRYVO_PUBLIC_SETUP=1"
+  on_boot:
+    priority: 600
+    then:
+      - lambda: |-
+          ryvo_setup::apply_boot_security();
+
+logger:
+  level: INFO
+  baud_rate: 115200
+
+wifi:
+  reboot_timeout: 0s
+  power_save_mode: none
+  ap:
+    ssid: "${node_name}-fallback"
+    # Password is set dynamically at boot from NVS "RYAP" (random 16-char
+    # WPA2-PSK per board). Never falls back to an open hotspot.
+    ap_timeout: 90s
+
+captive_portal:
+
+safe_mode:
+  num_attempts: 10
+
+# Advertise Ryvo directly over mDNS on port 80 because api: (_esphomelib._tcp)
+# is intentionally omitted in the secrets-free build.
+mdns:
+  services:
+    - service: "_ryvo"
+      protocol: "_tcp"
+      port: 80
+      txt:
+        friendly_name: "${friendly_name}"
+        project_name: "${ryvo_project_name}"
+        project_version: "${ryvo_project_version}"
+        board: "esp32dev"
+
+web_server_base:
+  id: webbase
+
+web_server:
+  port: 80
+  version: 2
+  web_server_base_id: webbase
+  local: false
+  css_url: ""
+  js_url: ""
+  css_include: ../web/ryvo.css
+  js_include: ../web/ryvo.js
+  log: false
+  auth:
+    # Placeholder ONLY so ESPHome compiles USE_WEBSERVER_AUTH. Overwritten
+    # at on_boot priority 600 (before Wi-Fi and WebServer start) with either
+    # the owner login from NVS ("RYOL") or a random RAM-only token.
+    username: "__ryvo_unclaimed__"
+    password: "__ryvo_locked_until_boot__"
+
+packages:
+  board: !include ../boards/esp32-room1.yaml
+  relays: !include ../modules/relays.yaml
+  wall_switches: !include ../modules/wall_switches.yaml
+  sensors: !include ../modules/sensors.yaml
+  auto_mode: !include ../modules/auto_mode.yaml
+  timers: !include ../modules/timers.yaml
+  routines: !include ../modules/routines.yaml
+  room_config: !include ../modules/room_config.yaml
+  ota_update: !include ../modules/ota_update.yaml
+  wifi_manager: !include ../modules/wifi_manager.yaml
