@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:ryvo/core/ryvo_theme.dart';
 import 'package:ryvo/june/ryvo_gemini.dart';
+import 'package:ryvo/june/ryvo_gemini_tts.dart';
 import 'package:ryvo/state/june_controller.dart';
 
 /// Builds the Voice, AI Chat (Gemini), June's Memory, and Chat History sections
@@ -76,22 +77,33 @@ class _CardShell extends StatelessWidget {
   }
 }
 
-class _VoiceSettingsCard extends StatelessWidget {
+class _VoiceSettingsCard extends StatefulWidget {
   const _VoiceSettingsCard({required this.june});
 
   final JuneController june;
 
   @override
+  State<_VoiceSettingsCard> createState() => _VoiceSettingsCardState();
+}
+
+class _VoiceSettingsCardState extends State<_VoiceSettingsCard> {
+  String _previewLang = 'en';
+
+  @override
   Widget build(BuildContext context) {
     final c = RyvoColors.of(context);
+    final june = widget.june;
     return ListenableBuilder(
       listenable: june,
       builder: (context, _) {
         final vp = june.voice.voicePrefs;
+        final gp = june.geminiTtsPrefs;
         final voices = june.voice.rankedVoices;
         return _CardShell(
           title: 'Voice',
-          badge: vp.muted ? 'Muted' : 'On',
+          badge: vp.muted
+              ? 'Muted'
+              : (gp.enabled && june.gemini.hasKey ? 'Gemini TTS' : 'Phone'),
           badgeColor: vp.muted ? c.ink3 : c.ok,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -107,6 +119,148 @@ class _VoiceSettingsCard extends StatelessWidget {
                 activeThumbColor: c.accent,
                 onChanged: (on) => june.setVoicePrefs(vp.copyWith(muted: !on)),
               ),
+              const Divider(height: 16),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                title: Text(
+                  'Use Gemini voice (${RyvoGeminiTtsClient.defaultModel})',
+                  style: TextStyle(fontSize: 12.5, color: c.ink),
+                ),
+                subtitle: Text(
+                  june.ttsStatusNote,
+                  style: RyvoTheme.monoBase.copyWith(
+                    fontSize: 10,
+                    color: june.geminiTts?.isCoolingDown == true ? c.warn : c.ink3,
+                  ),
+                ),
+                value: gp.enabled,
+                activeThumbColor: c.accent,
+                onChanged: (on) => june.setGeminiTtsPrefs(gp.copyWith(enabled: on)),
+              ),
+              Container(
+                margin: const EdgeInsets.only(top: 6, bottom: 10),
+                padding: const EdgeInsets.all(9),
+                decoration: BoxDecoration(
+                  color: c.accentSoft,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  '${RyvoGeminiTtsClient.privacyDisclosure}\n'
+                  '${RyvoGeminiTtsClient.pricingNote}',
+                  style: TextStyle(fontSize: 11, height: 1.35, color: c.ink2),
+                ),
+              ),
+              Text(
+                'PREVIEW LANGUAGE',
+                style: RyvoTheme.monoBase.copyWith(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.7,
+                  color: c.ink3,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                children: RyvoGeminiTtsClient.previewLanguages.entries.map((e) {
+                  final sel = _previewLang == e.key;
+                  return ChoiceChip(
+                    label: Text(e.value.label),
+                    selected: sel,
+                    onSelected: (_) => setState(() => _previewLang = e.key),
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 8),
+              for (final opt in RyvoGeminiTtsClient.femaleVoices)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Material(
+                    color: gp.voiceName == opt.voiceName ? c.accentSoft : c.bg,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(9),
+                      side: BorderSide(
+                        color: gp.voiceName == opt.voiceName ? c.accent : c.line,
+                      ),
+                    ),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(9),
+                      onTap: () => june.setGeminiTtsPrefs(
+                        gp.copyWith(voiceName: opt.voiceName),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 7,
+                        ),
+                        child: Row(
+                          children: <Widget>[
+                            Icon(
+                              gp.voiceName == opt.voiceName
+                                  ? Icons.radio_button_checked
+                                  : Icons.radio_button_off,
+                              size: 17,
+                              color: gp.voiceName == opt.voiceName
+                                  ? c.accent
+                                  : c.ink3,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: <Widget>[
+                                  Text(
+                                    opt.label,
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: c.ink,
+                                    ),
+                                  ),
+                                  Text(
+                                    opt.tone,
+                                    style: TextStyle(
+                                      fontSize: 10.5,
+                                      color: c.ink3,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: june.previewingVoice
+                                  ? null
+                                  : () => june.previewGeminiVoice(
+                                      voiceName: opt.voiceName,
+                                      langKey: _previewLang,
+                                    ),
+                              child: const Text('Preview'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  onPressed: june.stopAllVoice,
+                  child: const Text('Stop preview'),
+                ),
+              ),
+              const Divider(height: 16),
+              Text(
+                'PHONE VOICE (OFFLINE & FALLBACK)',
+                style: RyvoTheme.monoBase.copyWith(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.7,
+                  color: c.ink3,
+                ),
+              ),
+              const SizedBox(height: 6),
               if (voices.isNotEmpty) ...<Widget>[
                 DropdownButtonFormField<String>(
                   initialValue: voices.any((v) => v.voice.voiceId == vp.voiceId)
@@ -115,7 +269,7 @@ class _VoiceSettingsCard extends StatelessWidget {
                   isExpanded: true,
                   isDense: true,
                   decoration: const InputDecoration(
-                    labelText: 'Voice (prefers en-IN)',
+                    labelText: 'Phone voice (prefers en-IN)',
                     isDense: true,
                   ),
                   items: voices
@@ -173,13 +327,13 @@ class _VoiceSettingsCard extends StatelessWidget {
                   Expanded(
                     child: OutlinedButton(
                       onPressed: june.voice.preview,
-                      child: const Text('Preview'),
+                      child: const Text('Preview phone'),
                     ),
                   ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: OutlinedButton(
-                      onPressed: june.voice.stop,
+                      onPressed: june.stopAllVoice,
                       child: const Text('Stop'),
                     ),
                   ),

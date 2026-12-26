@@ -131,7 +131,8 @@ class DiscoveredDeviceRegistry {
       return false;
     }
 
-    if (typeLower.contains('_esphomelib._tcp')) {
+    if (typeLower.contains('_esphomelib._tcp') ||
+        typeLower.contains('_ryvo._tcp')) {
       if (!isRyvoService(serviceName: cleanName, txt: txt)) return false;
       final existing = _devices[key];
       final friendly = (txt['friendly_name'] ?? '').trim();

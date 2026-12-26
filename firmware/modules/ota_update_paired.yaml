@@ -1,0 +1,73 @@
+# ---------------------------------------------------------------------
+# Firmware Update (Paired-Only Node): GitHub HTTPS OTA only.
+# ---------------------------------------------------------------------
+# Manual check only (update_interval: never). Offline .bin uploads go
+# exclusively through authenticated POST /ryvo/v1/update inside
+# ryvo_pairing_api.h (NO un-paired ESPHome /update web_server handler).
+#
+# Required substitutions:
+#   ryvo_project_name, ryvo_project_version, update_manifest_url
+# ---------------------------------------------------------------------
+
+esphome:
+  project:
+    name: ${ryvo_project_name}
+    version: ${ryvo_project_version}
+
+http_request:
+  buffer_size_rx: 2048
+  verify_ssl: true
+
+update:
+  - platform: http_request
+    id: firmware_update
+    name: "Firmware Update"
+    source: ${update_manifest_url}
+    update_interval: never
+
+button:
+  - platform: template
+    id: check_updates_button
+    name: "Check for Updates"
+    entity_category: config
+    on_press:
+      - update.check: firmware_update
+
+ota:
+  - platform: http_request
+    id: ota_github
+    on_progress:
+      - lambda: |-
+          id(update_download_progress).publish_state(x);
+    on_error:
+      - lambda: |-
+          id(update_status).publish_state(str_snprintf("Error %u", 16, x));
+    on_begin:
+      - lambda: |-
+          id(update_status).publish_state("Downloading");
+          id(update_download_progress).publish_state(0);
+    on_end:
+      - lambda: |-
+          id(update_download_progress).publish_state(100);
+          id(update_status).publish_state("Installing - restarting");
+    on_abort:
+      - lambda: |-
+          id(update_status).publish_state("Aborted");
+
+sensor:
+  - platform: template
+    id: update_download_progress
+    name: "Update Download Progress"
+    entity_category: diagnostic
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    icon: "mdi:download"
+    update_interval: never
+
+text_sensor:
+  - platform: template
+    id: update_status
+    name: "Update Status"
+    entity_category: diagnostic
+    icon: "mdi:update"
+    update_interval: never

@@ -9,6 +9,10 @@ abstract class SecretStore {
   Future<String?> readGeminiKey();
   Future<void> writeGeminiKey(String apiKey);
   Future<void> deleteGeminiKey();
+
+  Future<String?> readPairKeyHex();
+  Future<void> writePairKeyHex(String pairKeyHex);
+  Future<void> deletePairKeyHex();
 }
 
 /// Android Keystore-backed implementation using flutter_secure_storage v11.
@@ -22,6 +26,7 @@ class FlutterSecretStore implements SecretStore {
 
   static const String _kWebPassword = 'ryvo_web_password';
   static const String _kGeminiKey = 'ryvo_gemini_api_key';
+  static const String _kPairKeyHex = 'ryvo_pair_key_hex';
 
   final FlutterSecureStorage _storage;
 
@@ -44,4 +49,14 @@ class FlutterSecretStore implements SecretStore {
 
   @override
   Future<void> deleteGeminiKey() => _storage.delete(key: _kGeminiKey);
+
+  @override
+  Future<String?> readPairKeyHex() => _storage.read(key: _kPairKeyHex);
+
+  @override
+  Future<void> writePairKeyHex(String pairKeyHex) =>
+      _storage.write(key: _kPairKeyHex, value: pairKeyHex);
+
+  @override
+  Future<void> deletePairKeyHex() => _storage.delete(key: _kPairKeyHex);
 }

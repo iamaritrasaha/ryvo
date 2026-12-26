@@ -17,6 +17,10 @@ class RyvoPrefs {
   static const String _kJuneHistory = 'ryvo_june_history';
   static const String _kVoicePrefs = 'ryvo_voice_prefs';
   static const String _kGeminiModel = 'ryvo_gemini_model';
+  static const String _kGeminiTtsPrefs = 'ryvo_gemini_tts_prefs';
+  static const String _kPairBoardId = 'ryvo_pair_board_id';
+  static const String _kPairKeyId = 'ryvo_pair_key_id';
+  static const String _kPairMode = 'ryvo_pair_mode';
 
   final SharedPreferences _prefs;
 
@@ -127,5 +131,46 @@ class RyvoPrefs {
 
   Future<void> setGeminiModel(String value) async {
     await _prefs.setString(_kGeminiModel, value);
+  }
+
+  String? getGeminiTtsPrefsJson() => _prefs.getString(_kGeminiTtsPrefs);
+
+  Future<void> setGeminiTtsPrefsJson(String value) async {
+    await _prefs.setString(_kGeminiTtsPrefs, value);
+  }
+
+  String? getPairBoardId() => _prefs.getString(_kPairBoardId);
+  int? getPairKeyId() => _prefs.getInt(_kPairKeyId);
+  bool getIsPairedMode() => _prefs.getBool(_kPairMode) ?? false;
+
+  Future<void> savePairingMeta({
+    required String baseUrl,
+    required String deviceName,
+    required String boardId,
+    required int keyId,
+    String? projectVersion,
+    String? mac,
+  }) async {
+    await _prefs.setString(_kDeviceUrl, baseUrl);
+    await _prefs.setString(_kDeviceName, deviceName);
+    await _prefs.setString(_kPairBoardId, boardId);
+    await _prefs.setInt(_kPairKeyId, keyId);
+    await _prefs.setBool(_kPairMode, true);
+    if (projectVersion != null && projectVersion.isNotEmpty) {
+      await _prefs.setString(_kProjectVersion, projectVersion);
+    } else {
+      await _prefs.remove(_kProjectVersion);
+    }
+    if (mac != null && mac.isNotEmpty) {
+      await _prefs.setString(_kDeviceMac, mac);
+    } else {
+      await _prefs.remove(_kDeviceMac);
+    }
+  }
+
+  Future<void> clearPairingMeta() async {
+    await _prefs.remove(_kPairBoardId);
+    await _prefs.remove(_kPairKeyId);
+    await _prefs.remove(_kPairMode);
   }
 }

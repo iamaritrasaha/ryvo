@@ -3,6 +3,7 @@ import 'package:ryvo/core/ryvo_constants.dart';
 import 'package:ryvo/core/ryvo_theme.dart';
 import 'package:ryvo/data/ryvo_device.dart';
 import 'package:ryvo/state/ryvo_session_controller.dart';
+import 'package:ryvo/ui/pair_wizard_screen.dart';
 import 'package:ryvo/ui/widgets/ryvo_chrome.dart';
 
 /// Stage 1 screen: find Ryvo via mDNS (or manual IP / .local) and verify Basic Auth.
@@ -417,11 +418,27 @@ class _SignInScreenState extends State<SignInScreen> {
                   const SizedBox(height: 14),
 
                   const RyvoHttpRiskNotice(text: RyvoConstants.localHttpRiskNote),
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 12),
+
+                  OutlinedButton.icon(
+                    onPressed: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute<bool>(
+                          builder: (_) => PairWizardScreen(
+                            prefs: ctrl.prefs,
+                            secrets: ctrl.secrets,
+                          ),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.qr_code_2),
+                    label: const Text('Pair a Ryvo board (QR or code)'),
+                  ),
+                  const SizedBox(height: 10),
 
                   Text(
-                    'First-time board setup? Join ${RyvoConstants.fallbackApSsid} '
-                    'and open http://${RyvoConstants.fallbackApIp}.',
+                    'Legacy Basic Auth above is for private ryvo-room1-full builds. '
+                    'Paired-only boards use QR / pairing code with encrypted /ryvo/v1/.',
                     textAlign: TextAlign.center,
                     style: TextStyle(fontSize: 11.5, color: c.ink3),
                   ),

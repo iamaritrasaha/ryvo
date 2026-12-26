@@ -1,0 +1,101 @@
+# =====================================================================
+# Ryvo Room 1 - Public Secrets-Free Paired-Only Node
+# =====================================================================
+# ZERO `!secret` references, ZERO web control page, ZERO captive portal,
+# ZERO Basic Auth, ZERO native api: (6053), ZERO native ota: (3232).
+#
+# Security:
+#   - Unique random per-board ID (RYID), WPA2-PSK SoftAP password (RYAP),
+#     and 100-bit Crockford Base32 setup code (RYSC) generated on first
+#     boot in NVS and printed once over USB serial while unclaimed.
+#   - Accepts control ONLY from paired Ryvo Android apps via P-256 ECDH
+#     pairing, mutual HMAC/HKDF session authentication, AES-256-GCM body
+#     encryption, and strictly increasing per-session replay counters.
+#   - Hold onboard BOOT button (GPIO0) for 10 s for full factory reset
+#     (wipes paired phones, Wi-Fi, rotates setup code & SoftAP password).
+#   - Safe mode + automatic bootloader rollback stay enabled. Note: with
+#     native ota: removed, safe mode has NO wireless OTA; recover via
+#     bootloader rollback or USB serial reflash.
+#
+# Validate (no secrets.yaml needed):
+#   .\.venv\Scripts\python.exe -m esphome config  firmware\nodes\ryvo-room1-public.yaml
+# Compile:
+#   .\.venv\Scripts\python.exe -m esphome compile firmware\nodes\ryvo-room1-public.yaml
+# =====================================================================
+
+substitutions:
+  node_name: ryvo-room1
+  friendly_name: Ryvo Room 1
+  relay_active_low: "true"
+  bme280_address: "0x76"
+  mcp23017_address: "0x20"
+  fan_temp_on_default: "28.0"
+  motion_hold_default: "60"
+  timezone: "Asia/Kolkata"
+  default_switch_names: "Light|Fan|Spare 3|Spare 4|Spare 5|Spare 6|Spare 7|Spare 8"
+  switch_count: "8"
+  routine_slots: "6"
+  routine_max_steps: "16"
+  routine_queue_depth: "8"
+  ryvo_project_name: "ryvo.room1"
+  ryvo_project_version: "1.1.0"
+  update_manifest_url: "https://github.com/iamaritrasaha/ryvo/releases/latest/download/manifest.json"
+
+esphome:
+  name: ${node_name}
+  friendly_name: ${friendly_name}
+  comment: "Ryvo paired-only node (${board_comment})"
+  platformio_options:
+    build_flags:
+      - "-DRYVO_PAIRED_ONLY=1"
+
+esp32:
+  framework:
+    sdkconfig_options:
+      CONFIG_MBEDTLS_GCM_C: "y"
+      CONFIG_MBEDTLS_ECP_DP_SECP256R1_ENABLED: "y"
+
+logger:
+  level: INFO
+  baud_rate: 115200
+
+wifi:
+  reboot_timeout: 0s
+  power_save_mode: none
+  ap:
+    ssid: "${node_name}-setup"
+    # WPA2-PSK is set dynamically at boot from NVS "RYAP" (random 16-char
+    # per board). Never falls back to an open hotspot.
+    ap_timeout: 90s
+
+safe_mode:
+  num_attempts: 10
+
+# No secret values are ever placed in mDNS TXT records.
+mdns:
+  services:
+    - service: "_ryvo"
+      protocol: "_tcp"
+      port: 80
+      txt:
+        friendly_name: "${friendly_name}"
+        project_name: "${ryvo_project_name}"
+        project_version: "${ryvo_project_version}"
+        board: "esp32dev"
+        proto: "ryvo-v1"
+
+web_server_base:
+  id: webbase
+
+packages:
+  board: !include ../boards/esp32-room1.yaml
+  relays: !include ../modules/relays.yaml
+  wall_switches: !include ../modules/wall_switches.yaml
+  sensors: !include ../modules/sensors.yaml
+  auto_mode: !include ../modules/auto_mode.yaml
+  timers: !include ../modules/timers.yaml
+  routines: !include ../modules/routines.yaml
+  room_config: !include ../modules/room_config.yaml
+  ota_update: !include ../modules/ota_update_paired.yaml
+  wifi_manager: !include ../modules/wifi_manager.yaml
+  pairing: !include ../modules/pairing.yaml
