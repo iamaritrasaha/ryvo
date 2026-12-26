@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:ryvo/core/routine_codec.dart';
 import 'package:ryvo/core/ryvo_constants.dart';
 import 'package:ryvo/core/switch_config_codec.dart';
 import 'package:ryvo/data/room_state.dart';
@@ -33,14 +34,17 @@ class _StateWaiter {
   final Completer<bool> completer = Completer<bool>();
 }
 
-/// Manages live SSE state, fallback polling, and board-confirmed Stage 2 controls.
+/// Manages live SSE state, fallback polling, and board-confirmed controls.
 ///
 /// Safety rules enforced at this layer (not only in UI widgets):
-/// 1. `setAllRelays(turnOn: true)` refuses to execute unless `confirmed: true`.
+/// 1. `setAllRelays(turnOn: true)` and `setTimer(target: 9, turnOn: true)`
+///    refuse to execute unless `confirmed: true`.
 /// 2. `setAllRelays(turnOn: false)` presses `Routine Stop` BEFORE switching
 ///    relays off, confirms `Routine State` is idle/empty, and reports loudly if
 ///    stopping routines could not be confirmed (while still turning relays off).
-/// 3. No control reports success or mutates displayed entity state until the
+/// 3. Routine wire encoding has NO all-on representation and validates the
+///    255-byte UTF-8 limit before sending.
+/// 4. No control reports success or mutates displayed entity state until the
 ///    board confirms it via SSE `state` event or follow-up `GET` readback.
 class RyvoRoomController extends ChangeNotifier {
   RyvoRoomController({
@@ -88,6 +92,7 @@ class RyvoRoomController extends ChangeNotifier {
   bool _disposed = false;
   int _confirmPollEpoch = 0;
   final List<_StateWaiter> _waiters = <_StateWaiter>[];
+  Future<void> _timerQueue = Future<void>.value();
 
   RoomState get state => _state;
   String? get errorMessage => _errorMessage;
@@ -97,6 +102,19 @@ class RyvoRoomController extends ChangeNotifier {
   String? get _baseUrl => session.node?.baseUrl;
   String get _username => session.savedUsername;
   String? get _password => session.sessionPassword;
+
+  /// Serializes timer commands so concurrent taps never interleave.
+  Future<ActionResult> _runTimerOp(Future<ActionResult> Function() op) {
+    final completer = Completer<ActionResult>();
+    _timerQueue = _timerQueue.then((_) async {
+      try {
+        completer.complete(await op());
+      } catch (e) {
+        completer.complete(ActionResult(ok: false, message: '$e'));
+      }
+    });
+    return completer.future;
+  }
 
   /// Starts the authenticated SSE stream and staleness watchdogs.
   void start() {
@@ -230,7 +248,10 @@ class RyvoRoomController extends ChangeNotifier {
     if (id.startsWith('switch/Relay ')) {
       final idx = int.tryParse(id.substring('switch/Relay '.length));
       final boolVal = RyvoApiClient.parseSwitchBool(msg);
-      if (idx != null && idx >= 1 && idx <= RyvoConstants.switchCount && boolVal != null) {
+      if (idx != null &&
+          idx >= 1 &&
+          idx <= RyvoConstants.switchCount &&
+          boolVal != null) {
         final relays = List<bool?>.of(next.relays);
         relays[idx - 1] = boolVal;
         next = next.copyWith(relays: relays);
@@ -250,6 +271,26 @@ class RyvoRoomController extends ChangeNotifier {
     } else if (id == 'number/${RyvoConstants.entityHiddenSwitches}') {
       if (numVal != null) {
         next = next.copyWith(hidden: SwitchConfigCodec.maskToHidden(numVal));
+      }
+    } else if (id == 'text_sensor/${RyvoConstants.entityActiveTimers}') {
+      final raw = rawState is String && rawState.isNotEmpty
+          ? rawState
+          : (val is String ? val : '[]');
+      next = next.copyWith(
+        timers: ActiveTimer.parseList(raw),
+        timersSyncedAt: now,
+      );
+    } else if (id.startsWith('text/Routine Slot ')) {
+      final idx = int.tryParse(id.substring('text/Routine Slot '.length));
+      if (idx != null && idx >= 1 && idx <= RyvoConstants.routineSlotCount) {
+        final raw = rawState is String
+            ? rawState
+            : (val is String ? val : '');
+        final slots = List<String>.of(next.routineSlots);
+        final defs = List<RoutineDef?>.of(next.routines);
+        slots[idx - 1] = raw;
+        defs[idx - 1] = RoutineCodec.decode(raw);
+        next = next.copyWith(routineSlots: slots, routines: defs);
       }
     } else if (id == 'text_sensor/${RyvoConstants.entityRoutineState}') {
       final raw = rawState is String && rawState.isNotEmpty
@@ -309,6 +350,13 @@ class RyvoRoomController extends ChangeNotifier {
       ('switch', 'Relay 7'),
       ('switch', 'Relay 8'),
       ('switch', RyvoConstants.entityAutoMode),
+      ('text_sensor', RyvoConstants.entityActiveTimers),
+      ('text', 'Routine Slot 1'),
+      ('text', 'Routine Slot 2'),
+      ('text', 'Routine Slot 3'),
+      ('text', 'Routine Slot 4'),
+      ('text', 'Routine Slot 5'),
+      ('text', 'Routine Slot 6'),
       ('text_sensor', RyvoConstants.entityRoutineState),
       ('binary_sensor', 'BME280 Connected'),
       ('binary_sensor', 'MCP23017 Connected'),
@@ -450,8 +498,6 @@ class RyvoRoomController extends ChangeNotifier {
 
     try {
       if (!turnOn) {
-        // Safety rule (user decision #1): All Off stops running AND queued
-        // routines via `Routine Stop` BEFORE switching relays off.
         _setNotice('Sending Routine Stop · confirming all OFF…');
         routineStopConfirmed = await _stopRoutinesAndConfirm();
       } else {
@@ -531,6 +577,466 @@ class RyvoRoomController extends ChangeNotifier {
     );
   }
 
+  // ---- Timers (atomic Timer Command, serialized queue, board-confirmed) ----
+
+  /// Sets an ESP32 countdown timer. Target `9` = all 8 switches.
+  /// Safety rule: target `9` + `turnOn: true` requires `confirmed: true`.
+  Future<ActionResult> setTimer({
+    required int target,
+    required bool turnOn,
+    required int seconds,
+    bool confirmed = false,
+  }) {
+    if (target < 1 || target > 9) {
+      return Future<ActionResult>.value(
+        const ActionResult(ok: false, message: 'Timer target must be 1 to 9.'),
+      );
+    }
+    if (seconds < 1 || seconds > RyvoConstants.routineMaxWaitSeconds) {
+      return Future<ActionResult>.value(
+        const ActionResult(
+          ok: false,
+          message: 'Timer duration must be 1 to 86400 seconds.',
+        ),
+      );
+    }
+    if (target == 9 && turnOn && !confirmed) {
+      const msg = 'Scheduling all 8 switches on requires explicit confirmation.';
+      _setError(msg);
+      return Future<ActionResult>.value(
+        const ActionResult(ok: false, message: msg),
+      );
+    }
+
+    return _runTimerOp(() async {
+      final baseUrl = _baseUrl;
+      final pass = _password;
+      if (baseUrl == null || pass == null) {
+        return const ActionResult(ok: false, message: 'Not connected to Ryvo.');
+      }
+
+      final act = turnOn ? 1 : 0;
+      _state = _state.copyWith(timersBusy: true);
+      notifyListeners();
+
+      try {
+        await session.api.postTextSet(
+          baseUrl: baseUrl,
+          username: _username,
+          password: pass,
+          entityName: RyvoConstants.entityTimerCommand,
+          value: '$target|$act|$seconds',
+        );
+        final ok = await _confirmFreshEntity(
+          domain: 'text_sensor',
+          entityName: RyvoConstants.entityActiveTimers,
+          predicate: (s) {
+            if (target == 9) {
+              for (var ch = 1; ch <= RyvoConstants.switchCount; ch++) {
+                if (!s.timers.any(
+                  (t) =>
+                      t.channel == ch &&
+                      t.action == act &&
+                      t.remainingSeconds > 0,
+                )) {
+                  return false;
+                }
+              }
+              return true;
+            }
+            return s.timers.any(
+              (t) =>
+                  t.channel == target &&
+                  t.action == act &&
+                  t.remainingSeconds > 0,
+            );
+          },
+        );
+        if (!ok) {
+          const msg = 'Board did not confirm the timer.';
+          _setError(msg);
+          return const ActionResult(ok: false, message: msg);
+        }
+        clearError();
+        final label = target == 9 ? 'All 8 switches' : _state.names[target - 1];
+        _setNotice(
+          'Confirmed timer: $label ${turnOn ? 'ON' : 'OFF'} in ${formatDuration(seconds)}',
+        );
+        return const ActionResult(ok: true);
+      } on RyvoApiException catch (e) {
+        if (e.kind == RyvoAuthErrorKind.invalidCredentials) {
+          _handleUnauthorized();
+        }
+        final msg = 'Could not set timer: ${e.message}';
+        _setError(msg);
+        return ActionResult(ok: false, message: msg);
+      } finally {
+        _state = _state.copyWith(timersBusy: false);
+        notifyListeners();
+      }
+    });
+  }
+
+  /// Cancels a single switch timer (`1..8`) or all timers (`9`) via atomic POST.
+  Future<ActionResult> cancelTimer(int target) {
+    if (target < 1 || target > 9) {
+      return Future<ActionResult>.value(
+        const ActionResult(ok: false, message: 'Timer target must be 1 to 9.'),
+      );
+    }
+    return _runTimerOp(() async {
+      final baseUrl = _baseUrl;
+      final pass = _password;
+      if (baseUrl == null || pass == null) {
+        return const ActionResult(ok: false, message: 'Not connected to Ryvo.');
+      }
+
+      _state = _state.copyWith(timersBusy: true);
+      notifyListeners();
+
+      try {
+        await session.api.postTextSet(
+          baseUrl: baseUrl,
+          username: _username,
+          password: pass,
+          entityName: RyvoConstants.entityTimerCommand,
+          value: '$target|0|0',
+        );
+        final ok = await _confirmFreshEntity(
+          domain: 'text_sensor',
+          entityName: RyvoConstants.entityActiveTimers,
+          predicate: (s) => target == 9
+              ? s.timers.isEmpty
+              : !s.timers.any((t) => t.channel == target),
+        );
+        if (!ok) {
+          const msg = 'Board did not confirm timer cancellation.';
+          _setError(msg);
+          return const ActionResult(ok: false, message: msg);
+        }
+        clearError();
+        _setNotice(target == 9 ? 'Confirmed all timers cancelled' : 'Confirmed timer cancelled');
+        return const ActionResult(ok: true);
+      } on RyvoApiException catch (e) {
+        if (e.kind == RyvoAuthErrorKind.invalidCredentials) {
+          _handleUnauthorized();
+        }
+        final msg = 'Could not cancel timer: ${e.message}';
+        _setError(msg);
+        return ActionResult(ok: false, message: msg);
+      } finally {
+        _state = _state.copyWith(timersBusy: false);
+        notifyListeners();
+      }
+    });
+  }
+
+  /// Cancels all 8 timers via `Timer Cancel All` button and confirms empty list.
+  Future<ActionResult> cancelAllTimers() {
+    return _runTimerOp(() async {
+      final baseUrl = _baseUrl;
+      final pass = _password;
+      if (baseUrl == null || pass == null) {
+        return const ActionResult(ok: false, message: 'Not connected to Ryvo.');
+      }
+
+      _state = _state.copyWith(timersBusy: true);
+      notifyListeners();
+
+      try {
+        await session.api.postButtonPress(
+          baseUrl: baseUrl,
+          username: _username,
+          password: pass,
+          buttonPath: RyvoConstants.buttonTimerCancelAll,
+        );
+        final ok = await _confirmFreshEntity(
+          domain: 'text_sensor',
+          entityName: RyvoConstants.entityActiveTimers,
+          predicate: (s) => s.timers.isEmpty,
+        );
+        if (!ok) {
+          const msg = 'Board did not confirm cancelling all timers.';
+          _setError(msg);
+          return const ActionResult(ok: false, message: msg);
+        }
+        clearError();
+        _setNotice('Confirmed all timers cancelled');
+        return const ActionResult(ok: true);
+      } on RyvoApiException catch (e) {
+        if (e.kind == RyvoAuthErrorKind.invalidCredentials) {
+          _handleUnauthorized();
+        }
+        final msg = 'Could not cancel timers: ${e.message}';
+        _setError(msg);
+        return ActionResult(ok: false, message: msg);
+      } finally {
+        _state = _state.copyWith(timersBusy: false);
+        notifyListeners();
+      }
+    });
+  }
+
+  // ---- Routines (NVS slots 1..6, 255-byte cap, board-confirmed) ----
+
+  /// Validates and saves a routine to `Routine Slot 1..6` (`slot == -1` picks
+  /// the first empty slot). Confirms via fresh readback against silent drops.
+  Future<ActionResult> saveRoutine({
+    required int slot,
+    required String name,
+    required List<RoutineStep> steps,
+    String? time,
+    int? daysMask,
+  }) async {
+    final res = RoutineCodec.encode(
+      name: name,
+      steps: steps,
+      time: time,
+      daysMask: daysMask,
+    );
+    if (res.encoded == null) {
+      final msg = res.error ?? 'Invalid routine.';
+      _setError(msg);
+      return ActionResult(ok: false, message: msg);
+    }
+
+    var targetSlot = slot;
+    if (targetSlot < 0) {
+      targetSlot = _state.routines.indexWhere((r) => r == null);
+      if (targetSlot < 0) {
+        const msg = 'All 6 routine slots are full. Delete one first.';
+        _setError(msg);
+        return const ActionResult(ok: false, message: msg);
+      }
+    } else if (targetSlot >= RyvoConstants.routineSlotCount) {
+      return const ActionResult(ok: false, message: 'Invalid routine slot.');
+    }
+
+    final baseUrl = _baseUrl;
+    final pass = _password;
+    if (baseUrl == null || pass == null) {
+      return const ActionResult(ok: false, message: 'Not connected to Ryvo.');
+    }
+
+    final encoded = res.encoded!;
+    final entityName = RyvoConstants.routineSlotEntity(targetSlot);
+    _state = _state.copyWith(routineBusy: true);
+    notifyListeners();
+
+    try {
+      await session.api.postTextSet(
+        baseUrl: baseUrl,
+        username: _username,
+        password: pass,
+        entityName: entityName,
+        value: encoded,
+      );
+      final ok = await _confirmFreshEntity(
+        domain: 'text',
+        entityName: entityName,
+        predicate: (s) => s.routineSlots[targetSlot].trim() == encoded,
+      );
+      if (!ok) {
+        const msg = 'Board did not confirm saving the routine.';
+        _setError(msg);
+        return const ActionResult(ok: false, message: msg);
+      }
+      clearError();
+      _setNotice('Confirmed routine saved to Ryvo');
+      return const ActionResult(ok: true);
+    } on RyvoApiException catch (e) {
+      if (e.kind == RyvoAuthErrorKind.invalidCredentials) {
+        _handleUnauthorized();
+      }
+      final msg = 'Could not save routine: ${e.message}';
+      _setError(msg);
+      return ActionResult(ok: false, message: msg);
+    } finally {
+      _state = _state.copyWith(routineBusy: false);
+      notifyListeners();
+    }
+  }
+
+  /// Clears `Routine Slot 1..6` and confirms via fresh readback.
+  Future<ActionResult> deleteRoutine(int slot) async {
+    if (slot < 0 || slot >= RyvoConstants.routineSlotCount) {
+      return const ActionResult(ok: false, message: 'Invalid routine slot.');
+    }
+    final baseUrl = _baseUrl;
+    final pass = _password;
+    if (baseUrl == null || pass == null) {
+      return const ActionResult(ok: false, message: 'Not connected to Ryvo.');
+    }
+
+    final entityName = RyvoConstants.routineSlotEntity(slot);
+    _state = _state.copyWith(routineBusy: true);
+    notifyListeners();
+
+    try {
+      await session.api.postTextSet(
+        baseUrl: baseUrl,
+        username: _username,
+        password: pass,
+        entityName: entityName,
+        value: '',
+      );
+      final ok = await _confirmFreshEntity(
+        domain: 'text',
+        entityName: entityName,
+        predicate: (s) => s.routineSlots[slot].trim().isEmpty,
+      );
+      if (!ok) {
+        const msg = 'Board did not confirm deleting the routine.';
+        _setError(msg);
+        return const ActionResult(ok: false, message: msg);
+      }
+      clearError();
+      _setNotice('Confirmed routine deleted');
+      return const ActionResult(ok: true);
+    } on RyvoApiException catch (e) {
+      if (e.kind == RyvoAuthErrorKind.invalidCredentials) {
+        _handleUnauthorized();
+      }
+      final msg = 'Could not delete routine: ${e.message}';
+      _setError(msg);
+      return ActionResult(ok: false, message: msg);
+    } finally {
+      _state = _state.copyWith(routineBusy: false);
+      notifyListeners();
+    }
+  }
+
+  /// Requests a routine run and confirms via fresh `Routine State` readback.
+  Future<ActionResult> runRoutine(int slot) async {
+    if (slot < 0 || slot >= RyvoConstants.routineSlotCount) {
+      return const ActionResult(ok: false, message: 'Invalid routine slot.');
+    }
+    final def = _state.routines[slot];
+    if (def == null) {
+      return const ActionResult(ok: false, message: 'That routine slot is empty.');
+    }
+    if (_state.routineBusy) {
+      return const ActionResult(ok: false, message: 'Routine action in progress.');
+    }
+    final baseUrl = _baseUrl;
+    final pass = _password;
+    if (baseUrl == null || pass == null) {
+      return const ActionResult(ok: false, message: 'Not connected to Ryvo.');
+    }
+
+    final prevQ = _state.routineStatus?.queuedCount ?? 0;
+    final wasRunning = _state.routineStatus?.isRunning ?? false;
+    _state = _state.copyWith(routineBusy: true);
+    notifyListeners();
+
+    try {
+      await session.api.postButtonPress(
+        baseUrl: baseUrl,
+        username: _username,
+        password: pass,
+        buttonPath: RyvoConstants.routineRunButtonPath(slot),
+      );
+      final ok = await _confirmFreshEntity(
+        domain: 'text_sensor',
+        entityName: RyvoConstants.entityRoutineState,
+        predicate: (s) {
+          final rs = s.routineStatus;
+          if (rs == null) return false;
+          if (rs.runningSlot == slot) return true;
+          if (rs.queuedCount > prevQ) return true;
+          if (wasRunning && rs.isRunning && rs.queuedCount >= 1) return true;
+          return false;
+        },
+      );
+      if (!ok) {
+        const msg = 'Board did not confirm starting the routine.';
+        _setError(msg);
+        return const ActionResult(ok: false, message: msg);
+      }
+      clearError();
+      final rs = _state.routineStatus;
+      final queued = rs != null && rs.runningSlot != slot && rs.queuedCount > 0;
+      _setNotice(queued ? 'Queued "${def.name}"' : 'Confirmed running "${def.name}"');
+      return const ActionResult(ok: true);
+    } on RyvoApiException catch (e) {
+      if (e.kind == RyvoAuthErrorKind.invalidCredentials) {
+        _handleUnauthorized();
+      }
+      final msg = 'Could not start routine: ${e.message}';
+      _setError(msg);
+      return ActionResult(ok: false, message: msg);
+    } finally {
+      _state = _state.copyWith(routineBusy: false);
+      notifyListeners();
+    }
+  }
+
+  /// Stops the running routine AND clears the pending queue.
+  Future<ActionResult> stopRoutines() async {
+    _state = _state.copyWith(routineBusy: true);
+    notifyListeners();
+    try {
+      final ok = await _stopRoutinesAndConfirm();
+      if (!ok) {
+        const msg = 'Board did not confirm stopping routines.';
+        _setError(msg);
+        return const ActionResult(ok: false, message: msg);
+      }
+      clearError();
+      _setNotice('Confirmed routines stopped');
+      return const ActionResult(ok: true);
+    } finally {
+      _state = _state.copyWith(routineBusy: false);
+      notifyListeners();
+    }
+  }
+
+  /// Clears only the pending queue (running routine continues).
+  Future<ActionResult> cancelRoutineQueue() async {
+    final baseUrl = _baseUrl;
+    final pass = _password;
+    if (baseUrl == null || pass == null) {
+      return const ActionResult(ok: false, message: 'Not connected to Ryvo.');
+    }
+
+    _state = _state.copyWith(routineBusy: true);
+    notifyListeners();
+    try {
+      await session.api.postButtonPress(
+        baseUrl: baseUrl,
+        username: _username,
+        password: pass,
+        buttonPath: RyvoConstants.buttonRoutineQueueCancel,
+      );
+      final ok = await _confirmFreshEntity(
+        domain: 'text_sensor',
+        entityName: RyvoConstants.entityRoutineState,
+        predicate: (s) {
+          final rs = s.routineStatus;
+          return rs != null && rs.queuedCount == 0;
+        },
+      );
+      if (!ok) {
+        const msg = 'Board did not confirm clearing the routine queue.';
+        _setError(msg);
+        return const ActionResult(ok: false, message: msg);
+      }
+      clearError();
+      _setNotice('Confirmed routine queue cleared');
+      return const ActionResult(ok: true);
+    } on RyvoApiException catch (e) {
+      if (e.kind == RyvoAuthErrorKind.invalidCredentials) {
+        _handleUnauthorized();
+      }
+      final msg = 'Could not clear routine queue: ${e.message}';
+      _setError(msg);
+      return ActionResult(ok: false, message: msg);
+    } finally {
+      _state = _state.copyWith(routineBusy: false);
+      notifyListeners();
+    }
+  }
+
   Future<bool> _stopRoutinesAndConfirm() async {
     final baseUrl = _baseUrl;
     final pass = _password;
@@ -542,32 +1048,14 @@ class RyvoRoomController extends ChangeNotifier {
         password: pass,
         buttonPath: RyvoConstants.buttonRoutineStop,
       );
-      // Always perform at least one fresh GET after Routine Stop so a stale
-      // pre-press idle snapshot can never pass as confirmation.
-      final deadline = DateTime.now().add(confirmTimeout);
-      while (!_disposed) {
-        final data = await session.api.getEntity(
-          baseUrl: baseUrl,
-          username: _username,
-          password: pass,
-          domain: 'text_sensor',
-          entityName: RyvoConstants.entityRoutineState,
-        );
-        if (_disposed) return false;
-        applyEntityState(<String, dynamic>{
-          ...data,
-          'name_id': 'text_sensor/${RyvoConstants.entityRoutineState}',
-        });
-        final rs = _state.routineStatus;
-        if (rs != null && !rs.isRunning && rs.queuedCount == 0) {
-          return true;
-        }
-        if (!DateTime.now().isBefore(deadline)) {
-          return false;
-        }
-        await Future<void>.delayed(const Duration(milliseconds: 220));
-      }
-      return false;
+      return await _confirmFreshEntity(
+        domain: 'text_sensor',
+        entityName: RyvoConstants.entityRoutineState,
+        predicate: (s) {
+          final rs = s.routineStatus;
+          return rs != null && !rs.isRunning && rs.queuedCount == 0;
+        },
+      );
     } on RyvoApiException catch (e) {
       if (e.kind == RyvoAuthErrorKind.invalidCredentials) {
         _handleUnauthorized();
@@ -714,7 +1202,7 @@ class RyvoRoomController extends ChangeNotifier {
         entityName: RyvoConstants.entitySwitchNames,
         value: encoded,
       );
-      final confirmed = await _confirmEntity(
+      final confirmed = await _confirmFreshEntity(
         domain: 'text',
         entityName: RyvoConstants.entitySwitchNames,
         predicate: (s) {
@@ -742,6 +1230,44 @@ class RyvoRoomController extends ChangeNotifier {
       _setError(msg);
       return ActionResult(ok: false, message: msg);
     }
+  }
+
+  /// Always performs at least one fresh GET after a mutating POST so a stale
+  /// pre-command snapshot can never masquerade as confirmation.
+  Future<bool> _confirmFreshEntity({
+    required String domain,
+    required String entityName,
+    required bool Function(RoomState s) predicate,
+  }) async {
+    final baseUrl = _baseUrl;
+    final pass = _password;
+    if (baseUrl == null || pass == null) return false;
+    final deadline = DateTime.now().add(confirmTimeout);
+    while (!_disposed) {
+      try {
+        final data = await session.api.getEntity(
+          baseUrl: baseUrl,
+          username: _username,
+          password: pass,
+          domain: domain,
+          entityName: entityName,
+        );
+        if (_disposed) return false;
+        applyEntityState(<String, dynamic>{
+          ...data,
+          'name_id': '$domain/$entityName',
+        });
+        if (predicate(_state)) return true;
+      } on RyvoApiException catch (e) {
+        if (e.kind == RyvoAuthErrorKind.invalidCredentials) {
+          _handleUnauthorized();
+          return false;
+        }
+      }
+      if (!DateTime.now().isBefore(deadline)) return false;
+      await Future<void>.delayed(const Duration(milliseconds: 220));
+    }
+    return false;
   }
 
   /// Waits for SSE `state` OR follow-up `GET` readback to match `predicate`.
@@ -780,9 +1306,7 @@ class RyvoRoomController extends ChangeNotifier {
               'name_id': '$domain/$entityName',
             });
           }
-        } catch (_) {
-          // Keep polling until deadline in case SSE arrives or board recovers.
-        }
+        } catch (_) {}
       }
       if (!waiter.completer.isCompleted) {
         waiter.completer.complete(false);
@@ -837,13 +1361,22 @@ class RyvoRoomController extends ChangeNotifier {
       final run = obj['run'];
       int? slot;
       String runName = '';
+      var step = 0;
+      var total = 0;
+      var waitSec = 0;
       if (run is Map<String, dynamic>) {
         final sRaw = run['slot'];
         if (sRaw is num && sRaw.isFinite) {
           final s = sRaw.round();
-          if (s >= 0 && s < 6) {
+          if (s >= 0 && s < RyvoConstants.routineSlotCount) {
             slot = s;
             runName = '${run['name'] ?? ''}';
+            final stRaw = run['step'];
+            final ofRaw = run['of'];
+            final wRaw = run['wait'];
+            step = stRaw is num && stRaw.isFinite ? stRaw.round() : 0;
+            total = ofRaw is num && ofRaw.isFinite ? ofRaw.round() : 0;
+            waitSec = wRaw is num && wRaw.isFinite ? wRaw.round() : 0;
           }
         }
       }
@@ -853,6 +1386,9 @@ class RyvoRoomController extends ChangeNotifier {
         queuedCount: q,
         runningSlot: slot,
         runningName: runName,
+        runningStep: step,
+        runningOf: total,
+        runningWaitSeconds: waitSec,
       );
     } catch (_) {
       return null;

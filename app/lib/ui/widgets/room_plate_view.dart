@@ -1,8 +1,13 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
+import 'package:ryvo/core/routine_codec.dart';
 import 'package:ryvo/core/ryvo_constants.dart';
 import 'package:ryvo/core/ryvo_theme.dart';
 import 'package:ryvo/data/room_state.dart';
 import 'package:ryvo/state/ryvo_room_controller.dart';
+import 'package:ryvo/ui/widgets/routines_section.dart';
+import 'package:ryvo/ui/widgets/timers_sheet.dart';
 
 /// Interactive Room Plate matching the approved Light & Dark preview.
 class RoomPlateView extends StatefulWidget {
@@ -28,11 +33,44 @@ class RoomPlateView extends StatefulWidget {
 class _RoomPlateViewState extends State<RoomPlateView> {
   bool _detailsOpen = false;
   bool _showAllOnConfirm = false;
+  Timer? _countdownTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncCountdownTimer();
+    widget.controller.addListener(_syncCountdownTimer);
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_syncCountdownTimer);
+    _countdownTimer?.cancel();
+    super.dispose();
+  }
+
+  void _syncCountdownTimer() {
+    final hasActive = widget.controller.state.timers.isNotEmpty;
+    if (hasActive && _countdownTimer == null) {
+      _countdownTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (!mounted) return;
+        setState(() {});
+        if (widget.controller.state.currentTimers().isEmpty) {
+          _countdownTimer?.cancel();
+          _countdownTimer = null;
+        }
+      });
+    } else if (!hasActive && _countdownTimer != null) {
+      _countdownTimer?.cancel();
+      _countdownTimer = null;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final c = RyvoColors.of(context);
     final s = widget.controller.state;
+    final activeTimers = s.currentTimers();
 
     final visibleIndices = <int>[
       for (var i = 0; i < RyvoConstants.switchCount; i++)
@@ -227,6 +265,106 @@ class _RoomPlateViewState extends State<RoomPlateView> {
           ),
         ),
 
+        // Active ESP32 Timers strip (matches .timers-strip in ryvo.css)
+        if (activeTimers.isNotEmpty)
+          Container(
+            padding: const EdgeInsets.fromLTRB(15, 10, 15, 12),
+            decoration: BoxDecoration(
+              color: c.accentSoft,
+              border: Border(bottom: BorderSide(color: c.line)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: <Widget>[
+                    Text(
+                      'ACTIVE ESP32 TIMERS',
+                      style: RyvoTheme.monoBase.copyWith(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.7,
+                        color: c.ink2,
+                      ),
+                    ),
+                    if (activeTimers.length > 1)
+                      TextButton(
+                        onPressed: s.timersBusy
+                            ? null
+                            : widget.controller.cancelAllTimers,
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          foregroundColor: c.ink2,
+                          padding: EdgeInsets.zero,
+                        ),
+                        child: Text(
+                          'Cancel all',
+                          style: RyvoTheme.monoBase.copyWith(
+                            fontSize: 11,
+                            decoration: TextDecoration.underline,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                for (var i = 0; i < activeTimers.length; i++) ...<Widget>[
+                  if (i > 0) const SizedBox(height: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 7,
+                    ),
+                    decoration: BoxDecoration(
+                      color: c.tile,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: c.line),
+                    ),
+                    child: Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: Text(
+                            '${s.names[activeTimers[i].channel - 1]} '
+                            '${activeTimers[i].isOn ? 'ON' : 'OFF'} in '
+                            '${formatDuration(activeTimers[i].remainingSeconds)}',
+                            style: RyvoTheme.monoBase.copyWith(
+                              fontSize: 12,
+                              color: c.ink,
+                            ),
+                          ),
+                        ),
+                        OutlinedButton(
+                          onPressed: s.timersBusy
+                              ? null
+                              : () => widget.controller.cancelTimer(
+                                  activeTimers[i].channel,
+                                ),
+                          style: OutlinedButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            foregroundColor: c.ink,
+                            side: BorderSide(color: c.lineStrong),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 4,
+                            ),
+                          ),
+                          child: Text(
+                            s.timersBusy ? '…' : 'Cancel',
+                            style: RyvoTheme.monoBase.copyWith(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+
         // Collapsible Node Details & Diagnostics
         Container(
           decoration: BoxDecoration(
@@ -372,17 +510,43 @@ class _RoomPlateViewState extends State<RoomPlateView> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
               Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: <Widget>[
-                  Text(
-                    '8-CHANNEL SWITCH PLATE',
-                    style: RyvoTheme.monoBase.copyWith(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 0.8,
-                      color: c.ink2,
+                  Expanded(
+                    child: Text(
+                      '8-CHANNEL PLATE',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: RyvoTheme.monoBase.copyWith(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.7,
+                        color: c.ink2,
+                      ),
                     ),
                   ),
+                  TextButton.icon(
+                    onPressed: () =>
+                        showSetTimerSheet(context, widget.controller),
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      minimumSize: Size.zero,
+                      foregroundColor: c.accent,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                    ),
+                    icon: const Icon(Icons.timer_outlined, size: 14),
+                    label: Text(
+                      'TIMER',
+                      style: RyvoTheme.monoBase.copyWith(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
                   Text(
                     '$onCount / ${visibleIndices.length} ON',
                     style: RyvoTheme.monoBase.copyWith(
@@ -607,6 +771,9 @@ class _RoomPlateViewState extends State<RoomPlateView> {
             ],
           ),
         ),
+
+        // ESP32 Routines (slots 1..6, SNTP sync badge, Run/Stop/Edit/Delete)
+        RoutinesSection(controller: widget.controller),
       ],
     );
   }

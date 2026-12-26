@@ -13,12 +13,27 @@ abstract final class RyvoConstants {
   static const String entityHiddenSwitches = 'Hidden Switches';
   static const String entityFanThreshold = 'Fan Temp Threshold';
   static const String entityMotionTimeout = 'Motion Light Timeout';
+  static const String entityTimerCommand = 'Timer Command';
+  static const String entityActiveTimers = 'Active Timers';
   static const String entityRoutineState = 'Routine State';
+  static const String buttonTimerCancelAll = '/button/Timer%20Cancel%20All/press';
   static const String buttonRoutineStop = '/button/Routine%20Stop/press';
+  static const String buttonRoutineQueueCancel =
+      '/button/Routine%20Queue%20Cancel/press';
+
+  static String routineSlotEntity(int index) => 'Routine Slot ${index + 1}';
+  static String routineRunButtonPath(int index) =>
+      '/button/Routine%20Run%20${index + 1}/press';
 
   static const int switchCount = 8;
   static const int switchNamesMaxBytes = 200;
   static const int switchNameMaxChars = 22;
+  static const int routineSlotCount = 6;
+  static const int routineMaxSteps = 16;
+  static const int routineMaxWaitSeconds = 86400;
+  static const int routineMaxBytes = 255;
+  static const int routineMaxNameChars = 24;
+  static const int routineQueueDepth = 8;
 
   static const Duration commandTimeout = Duration(seconds: 5);
   static const Duration confirmTimeout = Duration(seconds: 3);

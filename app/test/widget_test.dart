@@ -310,4 +310,116 @@ void main() {
       expect(find.text('LIVE · SSE'), findsNothing);
     },
   );
+
+  testWidgets(
+    'Stage 3 renders active timer, SNTP warning, and confirms all-on timer',
+    (tester) async {
+      tester.view.physicalSize = const Size(412, 915);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'ryvo_device_url': 'http://192.168.0.225',
+        'ryvo_web_username': 'ryvo',
+        'ryvo_device_name': 'Ryvo Room 1',
+      });
+      final rawPrefs = await SharedPreferences.getInstance();
+      final secrets = _MemorySecretStore()..password = 'good-pass';
+      final timerPosts = <String>[];
+      _FakeSse? activeSse;
+
+      final ctrl = RyvoSessionController(
+        prefs: RyvoPrefs(rawPrefs),
+        secrets: secrets,
+        api: RyvoApiClient(
+          httpClient: MockClient((req) async {
+            if (req.method == 'POST' &&
+                req.url.path == '/text/Timer%20Command/set') {
+              timerPosts.add('${req.url.queryParameters['value']}');
+              return http.Response('', 200);
+            }
+            if (req.url.path == '/switch/Relay%201') {
+              return http.Response('{"name":"Relay 1","value":false}', 200);
+            }
+            return http.Response('Not found', 404);
+          }),
+        ),
+        discovery: _FakeDiscovery(),
+      );
+
+      await tester.pumpWidget(
+        RyvoApp(
+          controller: ctrl,
+          enableRoomTimers: false,
+          sseFactory: () {
+            activeSse = _FakeSse();
+            return activeSse!;
+          },
+        ),
+      );
+      await ctrl.boot();
+      await tester.pumpAndSettle();
+
+      activeSse!.push('state', <String, dynamic>{
+        'name_id': 'text_sensor/Active Timers',
+        'state': '[{"ch":2,"act":0,"rem":582}]',
+      });
+      activeSse!.push('state', <String, dynamic>{
+        'name_id': 'text_sensor/Routine State',
+        'state': '{"sync":0,"clk":"","q":0,"run":null}',
+      });
+      activeSse!.push('state', <String, dynamic>{
+        'name_id': 'text/Routine Slot 1',
+        'state': 'sleep|-|1:0,w30,0:0',
+      });
+      await tester.pumpAndSettle();
+
+      expect(find.text('ACTIVE ESP32 TIMERS'), findsOneWidget);
+      expect(find.textContaining('Fan OFF in'), findsOneWidget);
+
+      await tester.scrollUntilVisible(
+        find.text('Time not synced'),
+        250,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('Time not synced'), findsOneWidget);
+      expect(find.text('sleep'), findsOneWidget);
+
+      // Two-tap armed delete starts at Confirm? without sending anything yet.
+      await tester.scrollUntilVisible(
+        find.text('Delete'),
+        150,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.ensureVisible(find.text('Delete'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete'));
+      await tester.pumpAndSettle();
+      expect(find.text('Confirm?'), findsOneWidget);
+
+      // Open Timer sheet, pick All 8 switches + TURN ON -> asks confirmation.
+      await tester.scrollUntilVisible(
+        find.text('TIMER'),
+        -250,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.ensureVisible(find.text('TIMER'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('TIMER'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(DropdownButtonFormField<int>).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('All 8 switches').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('TURN ON'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('SET TIMER'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Schedule all 8 switches ON'),
+        findsOneWidget,
+      );
+      expect(timerPosts, isEmpty);
+    },
+  );
 }

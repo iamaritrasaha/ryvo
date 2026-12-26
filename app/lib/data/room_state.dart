@@ -1,3 +1,4 @@
+import 'package:ryvo/core/routine_codec.dart';
 import 'package:ryvo/core/ryvo_constants.dart';
 
 /// Live connection state matching the web UI's `conn` pill.
@@ -11,6 +12,9 @@ class RoutineRunStatus {
     required this.queuedCount,
     required this.runningSlot,
     required this.runningName,
+    this.runningStep = 0,
+    this.runningOf = 0,
+    this.runningWaitSeconds = 0,
   });
 
   final bool? synced;
@@ -18,17 +22,26 @@ class RoutineRunStatus {
   final int queuedCount;
   final int? runningSlot;
   final String runningName;
+  final int runningStep;
+  final int runningOf;
+  final int runningWaitSeconds;
 
   bool get isRunning => runningSlot != null;
 }
 
-/// Immutable snapshot of all Stage 2 room state received from the ESP32.
+/// Immutable snapshot of all room state received from the ESP32.
 class RoomState {
   RoomState({
     List<bool?>? relays,
     List<bool>? busy,
     List<String>? names,
     List<bool>? hidden,
+    List<ActiveTimer>? timers,
+    this.timersSyncedAt,
+    this.timersBusy = false,
+    List<String>? routineSlots,
+    List<RoutineDef?>? routines,
+    this.routineBusy = false,
     this.autoMode,
     this.autoBusy = false,
     this.temp,
@@ -61,12 +74,28 @@ class RoomState {
        ),
        hidden = List<bool>.unmodifiable(
          hidden ?? List<bool>.filled(RyvoConstants.switchCount, false),
+       ),
+       timers = List<ActiveTimer>.unmodifiable(
+         timers ?? const <ActiveTimer>[],
+       ),
+       routineSlots = List<String>.unmodifiable(
+         routineSlots ?? List<String>.filled(RyvoConstants.routineSlotCount, ''),
+       ),
+       routines = List<RoutineDef?>.unmodifiable(
+         routines ??
+             List<RoutineDef?>.filled(RyvoConstants.routineSlotCount, null),
        );
 
   final List<bool?> relays;
   final List<bool> busy;
   final List<String> names;
   final List<bool> hidden;
+  final List<ActiveTimer> timers;
+  final DateTime? timersSyncedAt;
+  final bool timersBusy;
+  final List<String> routineSlots;
+  final List<RoutineDef?> routines;
+  final bool routineBusy;
   final bool? autoMode;
   final bool autoBusy;
   final double? temp;
@@ -89,11 +118,39 @@ class RoomState {
   final bool gotAnyState;
   final DateTime? lastSeen;
 
+  /// Returns active timers adjusted by elapsed local time since `timersSyncedAt`.
+  List<ActiveTimer> currentTimers([DateTime? now]) {
+    final synced = timersSyncedAt;
+    final elapsed = synced == null
+        ? 0
+        : (now ?? DateTime.now()).difference(synced).inSeconds;
+    final out = <ActiveTimer>[];
+    for (final t in timers) {
+      final rem = t.remainingSeconds - (elapsed > 0 ? elapsed : 0);
+      if (rem > 0) {
+        out.add(
+          ActiveTimer(
+            channel: t.channel,
+            action: t.action,
+            remainingSeconds: rem,
+          ),
+        );
+      }
+    }
+    return out;
+  }
+
   RoomState copyWith({
     List<bool?>? relays,
     List<bool>? busy,
     List<String>? names,
     List<bool>? hidden,
+    List<ActiveTimer>? timers,
+    Object? timersSyncedAt = _keep,
+    bool? timersBusy,
+    List<String>? routineSlots,
+    List<RoutineDef?>? routines,
+    bool? routineBusy,
     Object? autoMode = _keep,
     bool? autoBusy,
     Object? temp = _keep,
@@ -121,6 +178,14 @@ class RoomState {
       busy: busy ?? this.busy,
       names: names ?? this.names,
       hidden: hidden ?? this.hidden,
+      timers: timers ?? this.timers,
+      timersSyncedAt: timersSyncedAt == _keep
+          ? this.timersSyncedAt
+          : timersSyncedAt as DateTime?,
+      timersBusy: timersBusy ?? this.timersBusy,
+      routineSlots: routineSlots ?? this.routineSlots,
+      routines: routines ?? this.routines,
+      routineBusy: routineBusy ?? this.routineBusy,
       autoMode: autoMode == _keep ? this.autoMode : autoMode as bool?,
       autoBusy: autoBusy ?? this.autoBusy,
       temp: temp == _keep ? this.temp : temp as double?,
