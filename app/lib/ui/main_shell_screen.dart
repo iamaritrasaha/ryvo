@@ -6,6 +6,7 @@ import 'package:ryvo/data/ryvo_ota_client.dart';
 import 'package:ryvo/data/ryvo_sources.dart';
 import 'package:ryvo/data/ryvo_sse_client.dart';
 import 'package:ryvo/june/android_speech.dart';
+import 'package:ryvo/june/june_identity_manager.dart';
 import 'package:ryvo/june/ryvo_gemini.dart';
 import 'package:ryvo/june/ryvo_gemini_tts.dart';
 import 'package:ryvo/june/ryvo_memory.dart';
@@ -18,6 +19,7 @@ import 'package:ryvo/ui/widgets/june_settings_sections.dart';
 import 'package:ryvo/ui/widgets/june_view.dart';
 import 'package:ryvo/ui/widgets/room_plate_view.dart';
 import 'package:ryvo/ui/widgets/ryvo_chrome.dart';
+import 'package:ryvo/ui/widgets/ryvo_motion.dart';
 import 'package:ryvo/ui/widgets/settings_sheet.dart';
 
 /// Main single-screen Ryvo shell with live SSE Room Plate and Stage 5 June tab.
@@ -27,11 +29,16 @@ class MainShellScreen extends StatefulWidget {
     required this.controller,
     this.sseFactory,
     this.enableRoomTimers = true,
+    this.juneIdentity,
   });
 
   final RyvoSessionController controller;
   final RyvoEventStream Function()? sseFactory;
   final bool enableRoomTimers;
+
+  /// Optional June identity manager shared with the standalone June
+  /// screen (never required to open or use June).
+  final JuneIdentityManager? juneIdentity;
 
   @override
   State<MainShellScreen> createState() => _MainShellScreenState();
@@ -60,6 +67,7 @@ class _MainShellScreenState extends State<MainShellScreen>
     _june = JuneController(
       prefs: widget.controller.prefs,
       room: _room,
+      identity: widget.juneIdentity,
       memoryStore: JuneMemoryStore(widget.controller.prefs),
       voice: RyvoVoice(
         widget.controller.prefs,
@@ -445,45 +453,87 @@ class _MainShellScreenState extends State<MainShellScreen>
                   ),
                 ),
 
-                // Segmented Room Plate | June tabs
+                // Segmented Room Plate | June tabs with sliding indicator
                 Container(
                   decoration: BoxDecoration(
                     color: c.plate,
                     border: Border(bottom: BorderSide(color: c.line)),
                   ),
-                  child: Row(
+                  child: Column(
                     children: <Widget>[
-                      _TabButton(
-                        label: 'Room Plate',
-                        active: _tabIndex == 0,
-                        onTap: () => setState(() => _tabIndex = 0),
+                      Row(
+                        children: <Widget>[
+                          _TabButton(
+                            label: 'Room Plate',
+                            active: _tabIndex == 0,
+                            onTap: () => setState(() => _tabIndex = 0),
+                          ),
+                          _TabButton(
+                            label: 'June',
+                            active: _tabIndex == 1,
+                            onTap: () => setState(() {
+                              _tabIndex = 1;
+                              _editing = false;
+                            }),
+                          ),
+                        ],
                       ),
-                      _TabButton(
-                        label: 'June',
-                        active: _tabIndex == 1,
-                        onTap: () => setState(() {
-                          _tabIndex = 1;
-                          _editing = false;
-                        }),
+                      SizedBox(
+                        height: 2,
+                        child: AnimatedAlign(
+                          duration: RyvoMotion.of(context, RyvoMotion.standard),
+                          curve: RyvoMotion.emphasized,
+                          alignment: _tabIndex == 0
+                              ? Alignment.centerLeft
+                              : Alignment.centerRight,
+                          child: FractionallySizedBox(
+                            widthFactor: 0.5,
+                            child: ColoredBox(color: c.accent),
+                          ),
+                        ),
                       ),
                     ],
                   ),
                 ),
 
-                // Active view body
+                // Active view body with smooth cross-fade + slide
                 Expanded(
-                  child: _tabIndex == 0
-                      ? RoomPlateView(
-                          controller: _room,
-                          sources: _sources,
-                          editing: _editing,
-                          draftNames: _draftNames,
-                          onDraftNameChanged: (idx, value) {
-                            _draftNames[idx] = value;
-                          },
-                          onResetDefaultNames: _resetDefaultNames,
-                        )
-                      : JuneView(june: _june, room: _room),
+                  child: AnimatedSwitcher(
+                    duration: RyvoMotion.of(context, RyvoMotion.standard),
+                    switchInCurve: RyvoMotion.emphasized,
+                    switchOutCurve: Curves.easeInCubic,
+                    transitionBuilder: (child, anim) {
+                      final isJune =
+                          child.key == const ValueKey<String>('tab-june');
+                      return FadeTransition(
+                        opacity: anim,
+                        child: SlideTransition(
+                          position: Tween<Offset>(
+                            begin: Offset(isJune ? 0.04 : -0.04, 0),
+                            end: Offset.zero,
+                          ).animate(anim),
+                          child: child,
+                        ),
+                      );
+                    },
+                    child: _tabIndex == 0
+                        ? RoomPlateView(
+                            key: const ValueKey<String>('tab-room'),
+                            controller: _room,
+                            sources: _sources,
+                            editing: _editing,
+                            draftNames: _draftNames,
+                            onDraftNameChanged: (idx, value) {
+                              _draftNames[idx] = value;
+                            },
+                            onResetDefaultNames: _resetDefaultNames,
+                          )
+                        : JuneView(
+                            key: const ValueKey<String>('tab-june'),
+                            june: _june,
+                            room: _room,
+                          ),
+                  ),
                 ),
 
                 // Footer
@@ -565,23 +615,16 @@ class _TabButton extends StatelessWidget {
         onTap: onTap,
         child: Container(
           padding: const EdgeInsets.symmetric(vertical: 12),
-          decoration: BoxDecoration(
-            border: Border(
-              bottom: BorderSide(
-                color: active ? c.accent : Colors.transparent,
-                width: 2,
-              ),
-            ),
-          ),
           alignment: Alignment.center,
-          child: Text(
-            label.toUpperCase(),
+          child: AnimatedDefaultTextStyle(
+            duration: RyvoMotion.of(context, RyvoMotion.quick),
             style: RyvoTheme.monoBase.copyWith(
               fontSize: 11.5,
               fontWeight: FontWeight.w700,
               letterSpacing: 0.9,
               color: active ? c.ink : c.ink3,
             ),
+            child: Text(label.toUpperCase()),
           ),
         ),
       ),

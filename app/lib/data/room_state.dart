@@ -29,6 +29,65 @@ class RoutineRunStatus {
   bool get isRunning => runningSlot != null;
 }
 
+/// Relay LED Synchronisation configuration mirrored from the board
+/// (firmware/modules/relay_leds.yaml entities). Null = unknown (not
+/// received yet); colours are packed 0x00RRGGBB ints.
+class RelayLedConfig {
+  RelayLedConfig({
+    this.sync,
+    this.brightness,
+    this.mapMask,
+    List<int?>? onColors,
+    List<int?>? offColors,
+  }) : onColors = List<int?>.unmodifiable(
+         onColors ?? List<int?>.filled(RyvoConstants.switchCount, null),
+       ),
+       offColors = List<int?>.unmodifiable(
+         offColors ?? List<int?>.filled(RyvoConstants.switchCount, null),
+       );
+
+  final bool? sync;
+  final int? brightness; // 0-100 percent.
+  final int? mapMask; // bit N (0-based) = LED N+1 follows Relay N+1.
+  final List<int?> onColors;
+  final List<int?> offColors;
+
+  static bool mapBit(int mask, int channel) => (mask >> channel & 1) == 1;
+
+  bool mapped(int channel) {
+    final m = mapMask;
+    return m != null && mapBit(m, channel);
+  }
+
+  RelayLedConfig copyWith({
+    Object? sync = _sentinel,
+    Object? brightness = _sentinel,
+    Object? mapMask = _sentinel,
+    List<int?>? onColors,
+    List<int?>? offColors,
+  }) {
+    return RelayLedConfig(
+      sync: sync == _sentinel ? this.sync : sync as bool?,
+      brightness: brightness == _sentinel
+          ? this.brightness
+          : brightness as int?,
+      mapMask: mapMask == _sentinel ? this.mapMask : mapMask as int?,
+      onColors: onColors ?? this.onColors,
+      offColors: offColors ?? this.offColors,
+    );
+  }
+
+  RelayLedConfig withColor(int channel, {required bool on, required int rgb}) {
+    final next = List<int?>.of(on ? onColors : offColors);
+    if (channel >= 0 && channel < next.length) next[channel] = rgb;
+    return on
+        ? copyWith(onColors: next)
+        : copyWith(offColors: next);
+  }
+
+  static const Object _sentinel = Object();
+}
+
 /// Immutable snapshot of all room state received from the ESP32.
 class RoomState {
   RoomState({
@@ -59,6 +118,7 @@ class RoomState {
     this.uptimeSeconds,
     this.roomTitle,
     this.routineStatus,
+    this.relayLed,
     this.allBusy = false,
     this.connStatus = LiveConnStatus.connecting,
     this.gotAnyState = false,
@@ -113,6 +173,7 @@ class RoomState {
   final int? uptimeSeconds;
   final String? roomTitle;
   final RoutineRunStatus? routineStatus;
+  final RelayLedConfig? relayLed;
   final bool allBusy;
   final LiveConnStatus connStatus;
   final bool gotAnyState;
@@ -168,6 +229,7 @@ class RoomState {
     Object? uptimeSeconds = _keep,
     Object? roomTitle = _keep,
     Object? routineStatus = _keep,
+    RelayLedConfig? relayLed,
     bool? allBusy,
     LiveConnStatus? connStatus,
     bool? gotAnyState,
@@ -209,6 +271,7 @@ class RoomState {
       routineStatus: routineStatus == _keep
           ? this.routineStatus
           : routineStatus as RoutineRunStatus?,
+      relayLed: relayLed ?? this.relayLed,
       allBusy: allBusy ?? this.allBusy,
       connStatus: connStatus ?? this.connStatus,
       gotAnyState: gotAnyState ?? this.gotAnyState,

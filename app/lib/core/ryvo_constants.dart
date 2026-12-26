@@ -16,6 +16,19 @@ abstract final class RyvoConstants {
   static const String entityTimerCommand = 'Timer Command';
   static const String entityActiveTimers = 'Active Timers';
   static const String entityRoutineState = 'Routine State';
+
+  // Relay LED Synchronisation entities (firmware/modules/relay_leds.yaml).
+  static const String entityRelayLedSync = 'Relay LED Sync';
+  static const String entityRelayLedBrightness = 'Relay LED Brightness';
+  static const String entityRelayLedMap = 'Relay LED Map';
+  static const int relayLedColorMax = 16777215; // 0x00RRGGBB
+  static const int relayLedBrightnessMax = 100;
+
+  /// Entity name for one LED's ON/OFF colour, e.g. 'Relay LED 3 ON'.
+  /// [channel] is 0-based (0 = Relay 1's LED).
+  static String relayLedColorEntity(int channel, {required bool on}) =>
+      'Relay LED ${channel + 1} ${on ? 'ON' : 'OFF'}';
+
   static const String buttonTimerCancelAll = '/button/Timer%20Cancel%20All/press';
   static const String buttonRoutineStop = '/button/Routine%20Stop/press';
   static const String buttonRoutineQueueCancel =

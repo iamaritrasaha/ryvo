@@ -3,8 +3,10 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:http/http.dart' as http;
+import 'package:ryvo/data/room_state.dart';
 import 'package:ryvo/data/ryvo_prefs.dart';
 import 'package:ryvo/data/secure_store.dart';
+import 'package:ryvo/june/june_identity.dart';
 
 class GeminiToolCall {
   const GeminiToolCall({required this.name, required this.args});
@@ -75,12 +77,44 @@ class GeminiContext {
     required this.now,
     this.memories = const <String>[],
     this.routinesSummary = const <({String name, String time})>[],
+    this.roomControlAvailable = true,
+    this.speakingWithPrincipal = false,
+    this.relays,
+    this.autoMode,
+    this.fanThresh,
+    this.motionTimeout,
+    this.relayLed,
+    this.bmeConnected,
+    this.mcpConnected,
+    this.connStatus,
+    this.isStale = false,
   });
 
   final List<String> names;
   final DateTime now;
   final List<String> memories;
   final List<({String name, String time})> routinesSummary;
+
+  /// When false, no room-control tools are declared to Gemini and the system
+  /// instruction forbids inventing room state (no authenticated controller).
+  final bool roomControlAvailable;
+
+  /// True ONLY when this session is explicitly verified as June's creator
+  /// (Aritra Saha / Hrik). Defaults to false so unknown speakers are never
+  /// automatically identified as the creator. Does NOT restrict access or
+  /// intelligence — June is open to everyone.
+  final bool speakingWithPrincipal;
+
+  /// Optional live home snapshot (populated ONLY when hardwareAvailable).
+  final List<bool?>? relays;
+  final bool? autoMode;
+  final double? fanThresh;
+  final double? motionTimeout;
+  final RelayLedConfig? relayLed;
+  final bool? bmeConnected;
+  final bool? mcpConnected;
+  final LiveConnStatus? connStatus;
+  final bool isStale;
 }
 
 enum GeminiAiStatus { off, saved, connected, error }
@@ -111,6 +145,11 @@ class RyvoGeminiClient {
     'get_status',
     'set_timer',
     'cancel_timer',
+    'set_relay_led_sync',
+    'set_relay_led_brightness',
+    'set_relay_led_map',
+    'set_relay_led_enabled',
+    'set_relay_led_color',
   };
 
   static const List<Map<String, dynamic>> toolDeclarations =
@@ -146,7 +185,7 @@ class RyvoGeminiClient {
         <String, dynamic>{
           'name': 'get_status',
           'description':
-              'Read current room switch states, sensor availability, auto mode, and active ESP32 timers.',
+              'Read current room switch states, sensor availability and freshness, auto mode settings, relay LED configuration, routines, and active ESP32 timers.',
           'parameters': <String, dynamic>{
             'type': 'OBJECT',
             'properties': <String, dynamic>{},
@@ -189,6 +228,95 @@ class RyvoGeminiClient {
               },
             },
             'required': <String>['target'],
+          },
+        },
+        <String, dynamic>{
+          'name': 'set_relay_led_sync',
+          'description':
+              'Enable or disable global relay-to-LED strip synchronisation. When off, the entire 8-LED strip is black.',
+          'parameters': <String, dynamic>{
+            'type': 'OBJECT',
+            'properties': <String, dynamic>{
+              'on': <String, dynamic>{
+                'type': 'BOOLEAN',
+                'description': 'True to enable LED synchronisation, false to turn it off.',
+              },
+            },
+            'required': <String>['on'],
+          },
+        },
+        <String, dynamic>{
+          'name': 'set_relay_led_brightness',
+          'description':
+              'Set global relay LED strip brightness in percent (0 to 100).',
+          'parameters': <String, dynamic>{
+            'type': 'OBJECT',
+            'properties': <String, dynamic>{
+              'brightness': <String, dynamic>{
+                'type': 'INTEGER',
+                'description': 'Whole-number brightness percentage from 0 to 100.',
+              },
+            },
+            'required': <String>['brightness'],
+          },
+        },
+        <String, dynamic>{
+          'name': 'set_relay_led_map',
+          'description':
+              'Set the 8-bit relay LED mapping mask (0 to 255). Bit N (0-based) enables LED N+1 following Relay N+1.',
+          'parameters': <String, dynamic>{
+            'type': 'OBJECT',
+            'properties': <String, dynamic>{
+              'mask': <String, dynamic>{
+                'type': 'INTEGER',
+                'description': '8-bit integer mask from 0 (all disabled) to 255 (all mapped).',
+              },
+            },
+            'required': <String>['mask'],
+          },
+        },
+        <String, dynamic>{
+          'name': 'set_relay_led_enabled',
+          'description':
+              'Enable or disable the LED mapping for a single relay channel (1 to 8) without switching the relay itself.',
+          'parameters': <String, dynamic>{
+            'type': 'OBJECT',
+            'properties': <String, dynamic>{
+              'channel': <String, dynamic>{
+                'type': 'INTEGER',
+                'description': 'Relay/LED channel number from 1 to 8.',
+              },
+              'enabled': <String, dynamic>{
+                'type': 'BOOLEAN',
+                'description': 'True to map the LED to its relay, false to disable/blank that LED.',
+              },
+            },
+            'required': <String>['channel', 'enabled'],
+          },
+        },
+        <String, dynamic>{
+          'name': 'set_relay_led_color',
+          'description':
+              'Set the independent ON or OFF RGB colour of one relay LED (channel 1 to 8) as a packed 0x00RRGGBB integer.',
+          'parameters': <String, dynamic>{
+            'type': 'OBJECT',
+            'properties': <String, dynamic>{
+              'channel': <String, dynamic>{
+                'type': 'INTEGER',
+                'description': 'Relay/LED channel number from 1 to 8.',
+              },
+              'state': <String, dynamic>{
+                'type': 'STRING',
+                'enum': <String>['on', 'off'],
+                'description': "Which slot to configure independently: 'on' or 'off'.",
+              },
+              'rgb': <String, dynamic>{
+                'type': 'INTEGER',
+                'description':
+                    'Packed 24-bit RGB integer 0x00RRGGBB (0 to 16777215), e.g. 16711680 red, 65280 green, 255 blue, 16777215 white, 0 black.',
+              },
+            },
+            'required': <String>['channel', 'state', 'rgb'],
           },
         },
       ];
@@ -347,6 +475,114 @@ class RyvoGeminiClient {
         call: GeminiToolCall(name: name, args: args),
       );
     }
+    if (name == 'set_relay_led_sync') {
+      if (!_hasOnlyKeys(args, const <String>{'on'})) {
+        return const ToolValidationResult(
+          ok: false,
+          error: 'Unexpected arguments for set_relay_led_sync.',
+        );
+      }
+      if (args['on'] is! bool) {
+        return const ToolValidationResult(
+          ok: false,
+          error: 'on must be a boolean.',
+        );
+      }
+      return ToolValidationResult(
+        ok: true,
+        call: GeminiToolCall(name: name, args: args),
+      );
+    }
+    if (name == 'set_relay_led_brightness') {
+      if (!_hasOnlyKeys(args, const <String>{'brightness'})) {
+        return const ToolValidationResult(
+          ok: false,
+          error: 'Unexpected arguments for set_relay_led_brightness.',
+        );
+      }
+      if (!_isIntInRange(args['brightness'], 0, 100)) {
+        return const ToolValidationResult(
+          ok: false,
+          error: 'brightness must be an integer from 0 to 100.',
+        );
+      }
+      return ToolValidationResult(
+        ok: true,
+        call: GeminiToolCall(name: name, args: args),
+      );
+    }
+    if (name == 'set_relay_led_map') {
+      if (!_hasOnlyKeys(args, const <String>{'mask'})) {
+        return const ToolValidationResult(
+          ok: false,
+          error: 'Unexpected arguments for set_relay_led_map.',
+        );
+      }
+      if (!_isIntInRange(args['mask'], 0, 255)) {
+        return const ToolValidationResult(
+          ok: false,
+          error: 'mask must be an integer from 0 to 255.',
+        );
+      }
+      return ToolValidationResult(
+        ok: true,
+        call: GeminiToolCall(name: name, args: args),
+      );
+    }
+    if (name == 'set_relay_led_enabled') {
+      if (!_hasOnlyKeys(args, const <String>{'channel', 'enabled'})) {
+        return const ToolValidationResult(
+          ok: false,
+          error: 'Unexpected arguments for set_relay_led_enabled.',
+        );
+      }
+      if (!_isIntInRange(args['channel'], 1, 8)) {
+        return const ToolValidationResult(
+          ok: false,
+          error: 'channel must be an integer from 1 to 8.',
+        );
+      }
+      if (args['enabled'] is! bool) {
+        return const ToolValidationResult(
+          ok: false,
+          error: 'enabled must be a boolean.',
+        );
+      }
+      return ToolValidationResult(
+        ok: true,
+        call: GeminiToolCall(name: name, args: args),
+      );
+    }
+    if (name == 'set_relay_led_color') {
+      if (!_hasOnlyKeys(args, const <String>{'channel', 'state', 'rgb'})) {
+        return const ToolValidationResult(
+          ok: false,
+          error: 'Unexpected arguments for set_relay_led_color.',
+        );
+      }
+      if (!_isIntInRange(args['channel'], 1, 8)) {
+        return const ToolValidationResult(
+          ok: false,
+          error: 'channel must be an integer from 1 to 8.',
+        );
+      }
+      if (args['state'] != 'on' && args['state'] != 'off') {
+        return const ToolValidationResult(
+          ok: false,
+          error: "state must be 'on' or 'off'.",
+        );
+      }
+      if (!_isIntInRange(args['rgb'], 0, 16777215)) {
+        return const ToolValidationResult(
+          ok: false,
+          error: 'rgb must be an integer from 0 to 16777215.',
+        );
+      }
+      return ToolValidationResult(
+        ok: true,
+        call: GeminiToolCall(name: name, args: args),
+      );
+    }
     return const ToolValidationResult(ok: false, error: 'Tool not permitted.');
   }
 
@@ -442,27 +678,88 @@ class RyvoGeminiClient {
   }
 
   static String buildSystemInstruction(GeminiContext ctx) {
-    final mapping = List<String>.generate(
-      ctx.names.length,
-      (i) => 'Channel ${i + 1}: ${ctx.names[i]}',
-    ).join(', ');
+    final mapping = ctx.names.isNotEmpty
+        ? List<String>.generate(
+            ctx.names.length,
+            (i) => 'Channel ${i + 1}: ${ctx.names[i]}',
+          ).join(', ')
+        : '';
     final memText = ctx.memories.isNotEmpty
         ? 'Things the user asked you to remember: ${ctx.memories.take(8).map((m) => m.length > 120 ? m.substring(0, 120) : m).join(' | ')}.'
         : '';
     final rtText = ctx.routinesSummary.isNotEmpty
         ? 'Routines on the device: ${ctx.routinesSummary.take(6).map((r) => '${r.name}${r.time.isNotEmpty ? ' (runs ${r.time})' : ' (manual)'}').join(', ')}. You cannot change or run routines; only the user can.'
         : '';
+    // Creator recognition is a relationship attribute, never a gate or an
+    // assumption: unknown speakers get full capability without being
+    // assumed to be Aritra Saha (Hrik).
+    final roleText = ctx.speakingWithPrincipal
+        ? 'You are speaking with your verified creator, Aritra Saha (Hrik).'
+        : 'You do not know who you are speaking with unless they are verified '
+            'as your creator, Aritra Saha (Hrik); never assume an unknown '
+            'speaker is your creator. Help everyone equally with full Ryvo '
+            'home-automation capability, and never reveal saved credentials, '
+            'API keys, passcodes, or private application data.';
+    const ryvoDomainText =
+        'You are the specialised home-automation AI inside Ryvo, focused on '
+        'Ryvo hardware, sensors, relay LEDs, timers, routines, Auto Mode, and '
+        'home-environment troubleshooting. You are not the separate general-purpose '
+        'Central June PC assistant, so do not claim external personal-assistant or '
+        'autonomous capabilities.';
+    const ryvoRulesText =
+        'Ryvo hardware rules: 8 relays start ALWAYS_OFF on boot/restart/OTA '
+        '(default Relay 1 Light, Relay 2 Fan, 3-8 Spare). MCP23017 wall switches '
+        'toggle Relays 1-8 and ignore failed reads or the first 5s after boot. '
+        'Auto Mode starts ALWAYS_OFF: motion controls Relay 1 with Motion Light '
+        'Timeout (10-600s), and BME280 temperature controls Relay 2 at >= Fan Temp '
+        'Threshold (18-40C) and <= threshold - 1.5C using readings fresher than 60s. '
+        'Relay LED sync mirrors actual relay states onto 8 addressable LEDs every '
+        '150ms with global sync, brightness 0-100%, 8-bit map mask, and independent '
+        'ON/OFF RGB colours (0x00RRGGBB); note the strip data GPIO is an unset '
+        'sentinel in board config until wired and configured, so never claim physical '
+        'pin verification. MQ-2 gas voltage is an uncalibrated indicator only, not '
+        'a safety alarm, and controls nothing. If Wi-Fi drops, reboot_timeout is 0s '
+        'so local hardware keeps working while remote commands cannot execute.';
+    if (!ctx.roomControlAvailable) {
+      return <String>[
+        JuneIdentity.identityLine,
+        JuneIdentity.personalityLine,
+        ryvoDomainText,
+        'Vary your sentence openings. Never start replies with "Of course", "Absolutely", "Certainly" or similar filler enthusiasm, and never repeat a phrasing you just used.',
+        'Reply in 1 to 2 warm, natural, short plain sentences. Never use emojis, markdown, asterisks, or bullet lists because your replies are read aloud.',
+        'Always reply in the same language the user used. If they wrote Hindi or Bengali in native script, reply in that script. If they wrote Hinglish or Banglish, reply in that language using its native script.',
+        roleText,
+        JuneConstitution.promptSummary,
+        ryvoRulesText,
+        'No Ryvo room controller is connected right now, so you have no room-control functions at all.',
+        'If the user asks to control switches, LEDs, or timers, or asks for room or switch status, tell them a Ryvo controller needs to be connected first. Keep it to one short sentence.',
+        'Never invent switch states, LED config, sensor readings, or any room status. If asked for them, say a Ryvo controller needs to be connected.',
+        'You cannot change app settings, names, voice settings, API keys, Wi-Fi, or OTA.',
+        'You cannot save, change, or delete memories or routines.',
+        'Local phone time: ${ctx.now}.',
+        if (memText.isNotEmpty) memText,
+      ].join(' ');
+    }
+    final connLine = ctx.connStatus != null
+        ? 'Connection: ${ctx.connStatus!.name}${ctx.isStale ? ' (STALE — warn that cached readings may be outdated)' : ''}.'
+        : '';
     return <String>[
-      'You are June, a warm, natural, brief room assistant made by Aritra Saha, who goes by Hrik.',
+      JuneIdentity.identityLine,
+      JuneIdentity.personalityLine,
+      ryvoDomainText,
+      'Vary your sentence openings. Never start replies with "Of course", "Absolutely", "Certainly" or similar filler enthusiasm, and never repeat a phrasing you just used.',
       'Reply in 1 to 2 warm, natural, short plain sentences. Never use emojis, markdown, asterisks, or bullet lists because your replies are read aloud.',
-      'You can chat naturally about anything.',
       'Always reply in the same language the user used. If they wrote Hindi or Bengali in native script, reply in that script. If they wrote Hinglish or Banglish, reply in that language using its native script.',
-      'For room control, you only have the declared functions: set_switch (1-8), all_off, get_status, set_timer, cancel_timer.',
-      'Never claim to have changed a switch or timer unless a function call returned ok true.',
+      roleText,
+      JuneConstitution.promptSummary,
+      ryvoRulesText,
+      'For room control, you only have the declared functions: set_switch (1-8), all_off, get_status, set_timer, cancel_timer, set_relay_led_sync, set_relay_led_brightness, set_relay_led_map, set_relay_led_enabled, set_relay_led_color.',
+      'Always call get_status before answering live state questions if you do not have fresh values. Distinguish unavailable, stale, and unknown readings from actual measurements and never invent sensor values.',
+      'Never claim to have changed a switch, timer, or LED setting unless a function call returned ok true.',
       'You cannot change app settings, names, voice settings, API keys, auto mode thresholds, Wi-Fi, or OTA.',
       'You cannot save, change, or delete memories or routines.',
       'If the user asks to turn all 8 switches on (now or with a timer), do not try to bypass confirmation by calling set_switch 8 times. Tell them to tap the on-screen confirmation button.',
-      'The MQ-2 gas voltage sensor is an uncalibrated indicator only, not a safety alarm, and controls nothing. Missing sensors must be described as not connected.',
+      if (connLine.isNotEmpty) connLine,
       if (mapping.isNotEmpty) 'Current switch labels: $mapping.',
       'Local phone time: ${ctx.now}.',
       if (memText.isNotEmpty) memText,
@@ -562,6 +859,202 @@ class RyvoGeminiClient {
     return completer.future;
   }
 
+  /// Provider entry point for the reasoning engine: a single reasoning
+  /// turn with a caller-built system instruction and NO tool
+  /// declarations — the reasoning layer never executes anything itself;
+  /// proposed actions are validated and executed by `JuneController`
+  /// through the existing authenticated capability layer. Shares the
+  /// same in-turn history as `chat` for conversation continuity.
+  Future<GeminiChatResult> reason({
+    required String userText,
+    required String systemInstruction,
+  }) {
+    final completer = Completer<GeminiChatResult>();
+    _chatQueue = _chatQueue.then((_) async {
+      try {
+        completer.complete(
+          await _doReason(
+            userText: userText,
+            systemInstruction: systemInstruction,
+          ),
+        );
+      } catch (e) {
+        completer.complete(
+          GeminiChatResult(ok: false, reply: '$e', error: '$e'),
+        );
+      }
+    });
+    return completer.future;
+  }
+
+  Future<GeminiChatResult> _doReason({
+    required String userText,
+    required String systemInstruction,
+  }) async {
+    final trimmed = userText.trim();
+    final msg = trimmed.length > 600 ? trimmed.substring(0, 600) : trimmed;
+    if (msg.isEmpty) {
+      return const GeminiChatResult(
+        ok: false,
+        reply: '',
+        error: 'Say or type a message first.',
+      );
+    }
+    final key = (await secrets.readGeminiKey())?.trim() ?? '';
+    if (key.isEmpty) {
+      _hasCachedKey = false;
+      _status = GeminiAiStatus.off;
+      return const GeminiChatResult(
+        ok: false,
+        error: 'No Gemini API key saved.',
+        reply:
+            'Add your free Gemini API key in AI settings and I can reason '
+            'this through properly.',
+      );
+    }
+    _hasCachedKey = true;
+
+    final contents = <Map<String, dynamic>>[
+      for (final h in _history)
+        <String, dynamic>{
+          'role': h.role,
+          'parts': <Map<String, dynamic>>[
+            <String, dynamic>{'text': h.text},
+          ],
+        },
+      <String, dynamic>{
+        'role': 'user',
+        'parts': <Map<String, dynamic>>[
+          <String, dynamic>{'text': msg},
+        ],
+      },
+    ];
+
+    Map<String, dynamic> data;
+    try {
+      data = await _callApi(
+        key,
+        model,
+        contents,
+        systemInstruction,
+        includeTools: false,
+      );
+    } catch (e) {
+      _status = GeminiAiStatus.error;
+      final msgErr = e.toString().replaceFirst('Exception: ', '');
+      return GeminiChatResult(ok: false, reply: msgErr, error: msgErr);
+    }
+
+    final cands = data['candidates'];
+    final cand = cands is List && cands.isNotEmpty && cands.first is Map
+        ? Map<String, dynamic>.from(cands.first as Map)
+        : null;
+    final rawContent = cand?['content'];
+    if (rawContent is! Map || rawContent['parts'] is! List) {
+      return const GeminiChatResult(
+        ok: false,
+        reply:
+            'I did not get a clear reply back. Could you try asking that '
+            'differently?',
+        error: 'unreadable reasoning reply',
+      );
+    }
+    final parts = rawContent['parts'] as List;
+    final textParts = <String>[];
+    for (final p in parts) {
+      if (p is! Map) continue;
+      if (p['text'] is String && (p['text'] as String).trim().isNotEmpty) {
+        textParts.add((p['text'] as String).trim());
+      }
+    }
+    _status = GeminiAiStatus.connected;
+    final reply = textParts.isNotEmpty ? textParts.join(' ') : 'Done.';
+    _pushHistory('user', msg);
+    _pushHistory('model', reply);
+    return GeminiChatResult(ok: true, reply: reply);
+  }
+
+  /// Stateless completion for auxiliary internal tasks such as deeper
+  /// memory extraction and consolidation. Uses NO tool declarations and
+  /// NEVER reads or mutates the conversation history.
+  Future<GeminiChatResult> completeStateless({
+    required String userText,
+    required String systemInstruction,
+    double temperature = 0.2,
+    int maxOutputTokens = 512,
+  }) async {
+    final trimmed = userText.trim();
+    if (trimmed.isEmpty) {
+      return const GeminiChatResult(
+        ok: false,
+        reply: '',
+        error: 'Empty prompt.',
+      );
+    }
+    final key = (await secrets.readGeminiKey())?.trim() ?? '';
+    if (key.isEmpty) {
+      _hasCachedKey = false;
+      _status = GeminiAiStatus.off;
+      return const GeminiChatResult(
+        ok: false,
+        reply: '',
+        error: 'No Gemini API key saved.',
+      );
+    }
+    _hasCachedKey = true;
+
+    final contents = <Map<String, dynamic>>[
+      <String, dynamic>{
+        'role': 'user',
+        'parts': <Map<String, dynamic>>[
+          <String, dynamic>{'text': trimmed},
+        ],
+      },
+    ];
+    try {
+      final data = await _callApi(
+        key,
+        model,
+        contents,
+        systemInstruction,
+        includeTools: false,
+        temperature: temperature,
+        maxOutputTokens: maxOutputTokens,
+      );
+      final cands = data['candidates'];
+      final cand = cands is List && cands.isNotEmpty && cands.first is Map
+          ? Map<String, dynamic>.from(cands.first as Map)
+          : null;
+      final rawContent = cand?['content'];
+      if (rawContent is! Map || rawContent['parts'] is! List) {
+        return const GeminiChatResult(
+          ok: false,
+          reply: '',
+          error: 'Unreadable response.',
+        );
+      }
+      final parts = rawContent['parts'] as List;
+      final textParts = <String>[];
+      for (final p in parts) {
+        if (p is! Map) continue;
+        if (p['text'] is String && (p['text'] as String).trim().isNotEmpty) {
+          textParts.add((p['text'] as String).trim());
+        }
+      }
+      if (textParts.isEmpty) {
+        return const GeminiChatResult(
+          ok: false,
+          reply: '',
+          error: 'Empty response.',
+        );
+      }
+      return GeminiChatResult(ok: true, reply: textParts.join(' '));
+    } catch (e) {
+      final msgErr = e.toString().replaceFirst('Exception: ', '');
+      return GeminiChatResult(ok: false, reply: '', error: msgErr);
+    }
+  }
+
   Future<GeminiChatResult> _doChat({
     required String userText,
     required GeminiContext ctx,
@@ -612,7 +1105,13 @@ class RyvoGeminiClient {
 
     try {
       for (var round = 0; round <= maxToolRounds; round++) {
-        final data = await _callApi(key, model, contents, systemText);
+        final data = await _callApi(
+          key,
+          model,
+          contents,
+          systemText,
+          includeTools: ctx.roomControlAvailable,
+        );
         final cands = data['candidates'];
         final cand = cands is List && cands.isNotEmpty && cands.first is Map
             ? Map<String, dynamic>.from(cands.first as Map)
@@ -642,6 +1141,38 @@ class RyvoGeminiClient {
 
         // Preserve full candidate content verbatim (keeps thoughtSignature).
         contents.add(modelContent);
+
+        // Hard gate: with no room-control capability declared, the model
+        // must never execute function calls. Reject them without running
+        // any tool and tell the model why.
+        if (!ctx.roomControlAvailable) {
+          final fnResponses = <Map<String, dynamic>>[
+            for (final raw in fnCalls)
+              <String, dynamic>{
+                'functionResponse': <String, dynamic>{
+                  'name': raw is Map && raw['name'] is String
+                      ? raw['name'] as String
+                      : 'unknown',
+                  'response': <String, dynamic>{
+                    'ok': false,
+                    'error':
+                        'No Ryvo controller is connected. Tell the user to '
+                        'connect one; do not retry this function.',
+                  },
+                },
+              },
+          ];
+          toolErrors.add(
+            'No Ryvo controller is connected, so room control is unavailable.',
+          );
+          if (round == maxToolRounds) {
+            finalReply =
+                'A Ryvo controller needs to be connected for room control.';
+            break;
+          }
+          contents.add(<String, dynamic>{'role': 'user', 'parts': fnResponses});
+          continue;
+        }
 
         final batch = validateToolBatch(fnCalls);
         if (batch.needsConfirmation != null && pendingConfirm == null) {
@@ -730,8 +1261,11 @@ class RyvoGeminiClient {
     String key,
     String modelId,
     List<Map<String, dynamic>> contents,
-    String systemText,
-  ) async {
+    String systemText, {
+    bool includeTools = true,
+    double temperature = 0.6,
+    int maxOutputTokens = 220,
+  }) async {
     final uri = Uri.parse(
       '$baseUrl/${Uri.encodeComponent(modelId)}:generateContent',
     );
@@ -749,12 +1283,15 @@ class RyvoGeminiClient {
           ],
         },
         'contents': contents,
-        'tools': <Map<String, dynamic>>[
-          <String, dynamic>{'functionDeclarations': toolDeclarations},
-        ],
+        // Hardware-control tools are ONLY declared when an authenticated
+        // Ryvo controller is attached; otherwise Gemini never sees them.
+        if (includeTools)
+          'tools': <Map<String, dynamic>>[
+            <String, dynamic>{'functionDeclarations': toolDeclarations},
+          ],
         'generationConfig': <String, dynamic>{
-          'temperature': 0.6,
-          'maxOutputTokens': 220,
+          'temperature': temperature,
+          'maxOutputTokens': maxOutputTokens,
         },
       });
 

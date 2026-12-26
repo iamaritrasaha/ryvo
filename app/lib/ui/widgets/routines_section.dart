@@ -7,6 +7,7 @@ import 'package:ryvo/core/ryvo_constants.dart';
 import 'package:ryvo/core/ryvo_theme.dart';
 import 'package:ryvo/data/room_state.dart';
 import 'package:ryvo/state/ryvo_room_controller.dart';
+import 'package:ryvo/ui/widgets/ryvo_motion.dart';
 
 /// Routines card rendered inside the Room Plate screen.
 class RoutinesSection extends StatefulWidget {
@@ -141,53 +142,60 @@ class _RoutinesSectionState extends State<RoutinesSection> {
               ),
             ),
 
-            // Running / queued strip
-            if (rs != null && (rs.isRunning || rs.queuedCount > 0)) ...<Widget>[
-              const SizedBox(height: 10),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
-                decoration: BoxDecoration(
-                  color: c.accentSoft,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: c.accent),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    Text(
-                      rs.isRunning
-                          ? 'Running "${_runningLabel(rs, s.routines)}" — '
-                                'step ${(rs.runningStep + 1).clamp(1, rs.runningOf > 0 ? rs.runningOf : rs.runningStep + 1)} '
-                                'of ${rs.runningOf > 0 ? rs.runningOf : '?'}'
-                                '${rs.runningWaitSeconds > 0 ? ', ${formatDuration(rs.runningWaitSeconds)} left' : ''}'
-                                '${rs.queuedCount > 0 ? ' · ${rs.queuedCount} queued' : ''}'
-                          : '${rs.queuedCount} routine${rs.queuedCount == 1 ? '' : 's'} queued',
-                      style: RyvoTheme.monoBase.copyWith(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        color: c.ink,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Row(
-                      children: <Widget>[
-                        Expanded(
-                          child: OutlinedButton(
-                            onPressed: busy
-                                ? null
-                                : widget.controller.stopRoutines,
-                            style: OutlinedButton.styleFrom(
-                              visualDensity: VisualDensity.compact,
-                              foregroundColor: c.ink,
-                              side: BorderSide(color: c.lineStrong),
-                            ),
-                            child: const Text('Stop all'),
-                          ),
+            // Running / queued strip (smooth expand/collapse)
+            RyvoCollapsible(
+              open: rs != null && (rs.isRunning || rs.queuedCount > 0),
+              child: rs == null || (!rs.isRunning && rs.queuedCount == 0)
+                  ? const SizedBox.shrink()
+                  : Padding(
+                      padding: const EdgeInsets.only(top: 10),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 11,
+                          vertical: 9,
                         ),
-                        if (rs.queuedCount > 0) ...<Widget>[
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: OutlinedButton(
+                        decoration: BoxDecoration(
+                          color: c.accentSoft,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: c.accent),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: <Widget>[
+                            Text(
+                              rs.isRunning
+                                  ? 'Running "${_runningLabel(rs, s.routines)}" — '
+                                        'step ${(rs.runningStep + 1).clamp(1, rs.runningOf > 0 ? rs.runningOf : rs.runningStep + 1)} '
+                                        'of ${rs.runningOf > 0 ? rs.runningOf : '?'}'
+                                        '${rs.runningWaitSeconds > 0 ? ', ${formatDuration(rs.runningWaitSeconds)} left' : ''}'
+                                        '${rs.queuedCount > 0 ? ' · ${rs.queuedCount} queued' : ''}'
+                                  : '${rs.queuedCount} routine${rs.queuedCount == 1 ? '' : 's'} queued',
+                              style: RyvoTheme.monoBase.copyWith(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: c.ink,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Row(
+                              children: <Widget>[
+                                Expanded(
+                                  child: OutlinedButton(
+                                    onPressed: busy
+                                        ? null
+                                        : widget.controller.stopRoutines,
+                                    style: OutlinedButton.styleFrom(
+                                      visualDensity: VisualDensity.compact,
+                                      foregroundColor: c.ink,
+                                      side: BorderSide(color: c.lineStrong),
+                                    ),
+                                    child: const Text('Stop all'),
+                                  ),
+                                ),
+                                if (rs.queuedCount > 0) ...<Widget>[
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: OutlinedButton(
                               onPressed: busy
                                   ? null
                                   : widget.controller.cancelRoutineQueue,
@@ -205,7 +213,8 @@ class _RoutinesSectionState extends State<RoutinesSection> {
                   ],
                 ),
               ),
-            ],
+              ),
+            ),
 
             const SizedBox(height: 10),
             for (var i = 0; i < RyvoConstants.routineSlotCount; i++) ...<Widget>[

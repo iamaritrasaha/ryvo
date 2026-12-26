@@ -152,7 +152,24 @@ class MainActivity : FlutterActivity() {
                                 if (matched != null) {
                                     engine.voice = matched
                                 } else {
-                                    engine.language = Locale.forLanguageTag(localeTag)
+                                    // No explicit voice matched: prefer a
+                                    // voice with an explicit #female marker
+                                    // for the locale (June is always
+                                    // female) before the engine default,
+                                    // which is male on many devices.
+                                    val tag = Locale.forLanguageTag(localeTag)
+                                    val female = engine.voices?.firstOrNull {
+                                        it.name.contains("#female", ignoreCase = true) &&
+                                            it.locale.language == tag.language &&
+                                            it.locale.country == tag.country
+                                    } ?: engine.voices?.firstOrNull {
+                                        it.name.contains("#female", ignoreCase = true)
+                                    }
+                                    if (female != null) {
+                                        engine.voice = female
+                                    } else {
+                                        engine.language = tag
+                                    }
                                 }
                                 val rc = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "ryvo_june")
                                 result.success(rc == TextToSpeech.SUCCESS)

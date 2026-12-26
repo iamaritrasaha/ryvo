@@ -4,8 +4,12 @@ import 'package:material_ui/material_ui.dart';
 import 'package:ryvo/core/routine_codec.dart';
 import 'package:ryvo/core/ryvo_constants.dart';
 import 'package:ryvo/data/ryvo_prefs.dart';
+import 'package:ryvo/data/room_state.dart';
+import 'package:ryvo/june/june_conversation.dart';
+import 'package:ryvo/june/june_identity_manager.dart';
 import 'package:ryvo/june/june_lang.dart';
 import 'package:ryvo/june/june_nlu.dart';
+import 'package:ryvo/june/june_reasoning.dart';
 import 'package:ryvo/june/ryvo_gemini.dart';
 import 'package:ryvo/june/ryvo_gemini_tts.dart';
 import 'package:ryvo/june/ryvo_memory.dart';
@@ -58,33 +62,102 @@ class JuneChatMessage {
 }
 
 /// Orchestrates June: local EN/HI/BN NLU -> native Android TTS/STT -> optional Gemini.
-/// All device commands flow strictly through `RyvoRoomController` confirmation gates.
+///
+/// June's intelligence (conversation, memory, NLU, voice, Gemini chat) is
+/// fully independent of hardware. `room` is the OPTIONAL Ryvo capability:
+/// when it is null (independent June entry point) or its session is not
+/// authenticated, every room-control request is answered with a clear
+/// explanation and nothing is ever executed, claimed, or invented.
+/// All device commands flow strictly through `RyvoRoomController`
+/// confirmation gates when a controller IS available.
+///
+/// Identity: `identity` is the central `JuneIdentityManager` (who is
+/// talking to June). It decides whether this session operates in the
+/// principal context (persistent memories + history, the app's
+/// historical single-user behaviour) or an isolated, ephemeral guest
+/// context. When null, the controller uses an open-mode manager, which
+/// is behaviourally identical to the app before the identity core
+/// existed — every pre-existing construction and test keeps working.
 class JuneController extends ChangeNotifier {
   JuneController({
     required this.prefs,
-    required this.room,
+    this.room,
     required this.memoryStore,
     required this.voice,
     required this.gemini,
     this.geminiTts,
     this.stt,
+    this.greeting,
+    JuneIdentityManager? identity,
     DateTime Function()? nowFn,
-  }) : _nowFn = nowFn ?? DateTime.now {
+  }) : identity = identity ?? JuneIdentityManager.openMode(),
+       _nowFn = nowFn ?? DateTime.now {
+    // One manager, shared by controller and store: the scope decision is
+    // never duplicated.
+    memoryStore.bindIdentity(this.identity);
+    memoryStore.bindAiProvider(GeminiMemoryAiProvider(gemini));
+    this.identity.addListener(_onIdentityChanged);
     _loadHistory();
     _memories = memoryStore.load();
+    _lastMemoryScope = this.identity.memoryScope;
     _loadGeminiTtsPrefs();
   }
 
   static const int maxMessages = 50;
 
+  /// Central identity manager: who is interacting with June and which
+  /// context (principal / guest) this session may touch.
+  final JuneIdentityManager identity;
+
+  /// First message shown when no history exists yet. Defaults to the
+  /// room-assistant intro; the independent June entry point uses its own.
+  final String? greeting;
+
+  /// Action types that require an authenticated Ryvo controller.
+  static const Set<String> _hardwareActionTypes = <String>{
+    'switch',
+    'all_switches',
+    'auto_mode',
+    'timer_set',
+    'timer_cancel',
+    'timer_cancel_all',
+    'routine_save',
+    'routine_delete',
+    'routine_run',
+    'routine_stop',
+    'relay_led_sync',
+    'relay_led_brightness',
+    'relay_led_map',
+    'relay_led_enabled',
+    'relay_led_color',
+  };
+
   final RyvoPrefs prefs;
-  final RyvoRoomController room;
+
+  /// Optional hardware capability. Null when June runs independently.
+  final RyvoRoomController? room;
   final JuneMemoryStore memoryStore;
   final RyvoVoice voice;
   final RyvoGeminiClient gemini;
   final RyvoGeminiTtsClient? geminiTts;
   final RyvoSttBackend? stt;
   final DateTime Function() _nowFn;
+
+  /// June's reasoning engine (V1.0): provider-independent, Gemini-
+  /// backed initially. Gated by `gemini.hasKey` at routing time.
+  late final JuneReasoningEngine _reasoningEngine = JuneReasoningEngine(
+    provider: GeminiReasoningProvider(gemini),
+  );
+
+  /// True only when a room controller is attached AND its ESP32 session is
+  /// verified (board-confirmed node + in-memory password present).
+  /// Mirrors the exact precondition `RyvoRoomController` enforces on every
+  /// hardware call, so June never advertises a capability it cannot use.
+  bool get hardwareAvailable {
+    final r = room;
+    if (r == null) return false;
+    return r.session.isAuthenticated && r.session.sessionPassword != null;
+  }
 
   GeminiTtsPrefs _geminiTtsPrefs = const GeminiTtsPrefs();
   String _ttsStatusNote = 'Phone voice (offline)';
@@ -97,6 +170,15 @@ class JuneController extends ChangeNotifier {
   List<JuneChatMessage> _messages = <JuneChatMessage>[];
   List<JuneMemoryEntry> _memories = <JuneMemoryEntry>[];
   JuneConvMemory _convMem = JuneConvMemory();
+
+  /// Fine-grained memory scope the live context was built for; identity-
+  /// change listener compares against it so switching between principal,
+  /// guest, and isolated authorized-user scopes always swaps cleanly.
+  String _lastMemoryScope = 'principal';
+
+  /// Short-term conversational context: live topic, persona variant
+  /// rotation. Distinct from long-term memory and persisted history.
+  final JuneConvoContext _convoCtx = JuneConvoContext();
   bool _busy = false;
   bool _listening = false;
   bool _disposed = false;
@@ -105,27 +187,86 @@ class JuneController extends ChangeNotifier {
 
   List<JuneChatMessage> get messages => List<JuneChatMessage>.unmodifiable(_messages);
   List<JuneMemoryEntry> get memories => List<JuneMemoryEntry>.unmodifiable(_memories);
+  List<JuneMemoryEntry> get uncertainMemories =>
+      List<JuneMemoryEntry>.unmodifiable(memoryStore.loadUncertain());
+  List<JuneMemoryEntry> get archivedMemories =>
+      List<JuneMemoryEntry>.unmodifiable(memoryStore.loadArchived());
+  List<JuneMemoryEntry> get supersededMemories =>
+      List<JuneMemoryEntry>.unmodifiable(memoryStore.loadSuperseded());
   bool get busy => _busy;
   bool get listening => _listening;
   bool get sttAvailable => _sttAvailable;
   bool get hasPendingConfirm => _convMem.pendingConfirm != null;
 
   Future<void> init() async {
+    await identity.init();
     await gemini.init();
+    // Migrate legacy V1.0 memory arrays non-destructively and run offline
+    // lifecycle maintenance (expiration, archival, dedup, link refresh).
+    final scope = identity.memoryScope;
+    if (scope != _lastMemoryScope) {
+      _lastMemoryScope = scope;
+      _loadHistory();
+    }
+    await memoryStore.migrateIfNeeded();
+    await memoryStore.runLifecycleMaintenance();
+    _memories = memoryStore.load();
     await voice.refreshVoices();
+    // June's voice identity: report honestly when no verified female
+    // phone voice exists — never silently present a male/unverified
+    // voice as her own.
+    if (voice.isSupported && !voice.hasFemaleVoiceFor('en-IN')) {
+      _ttsStatusNote = 'Phone voice (no verified female voice)';
+    }
     if (stt != null) {
       _sttAvailable = await stt!.isAvailable();
     }
     if (!_disposed) notifyListeners();
   }
 
+  /// Reacts to identity changes (enrol, verify, lock, guest claim).
+  /// When the context SCOPE changed, the live context is swapped so a
+  /// guest never sees principal history or memories and a verified
+  /// principal gets theirs back — including every cross-context
+  /// residue: Gemini's in-turn history, the live topic, and any pending
+  /// hardware confirmation. A pure role-label change (e.g. an explicit
+  /// guest claim within the same scope) leaves the context untouched.
+  void _onIdentityChanged() {
+    if (_disposed) return;
+    final memScope = identity.memoryScope;
+    if (memScope != _lastMemoryScope) {
+      _lastMemoryScope = memScope;
+      _loadHistory();
+      _memories = memoryStore.load();
+      gemini.clearHistory();
+      _convoCtx.clearTopic();
+      _convMem = JuneConvMemory();
+      _clearConfirmButtons();
+    }
+    if (!_disposed) notifyListeners();
+  }
+
   void _loadHistory() {
+    // Guest scope: isolated and ephemeral. The principal's persisted
+    // conversation is never read into a guest session.
+    if (!identity.isPersistentContext) {
+      _messages = <JuneChatMessage>[
+        JuneChatMessage(
+          fromUser: false,
+          text: greeting ??
+              "Hi, I'm June. Ask me to switch things, set a timer, manage a "
+              'routine, or chat in English, Hindi, or Bengali.',
+          atMs: _nowFn().millisecondsSinceEpoch,
+        ),
+      ];
+      return;
+    }
     final raw = prefs.getJuneHistoryJson();
     if (raw == null || raw.isEmpty) {
       _messages = <JuneChatMessage>[
         JuneChatMessage(
           fromUser: false,
-          text:
+          text: greeting ??
               "Hi, I'm June. Ask me to switch things, set a timer, manage a "
               'routine, or chat in English, Hindi, or Bengali.',
           atMs: _nowFn().millisecondsSinceEpoch,
@@ -148,6 +289,8 @@ class JuneController extends ChangeNotifier {
   }
 
   Future<void> _saveHistory() async {
+    // Guest scope: conversation history stays in memory only.
+    if (!identity.isPersistentContext) return;
     final trimmed = _messages.length > maxMessages
         ? _messages.sublist(_messages.length - maxMessages)
         : _messages;
@@ -160,12 +303,19 @@ class JuneController extends ChangeNotifier {
     _messages = <JuneChatMessage>[];
     gemini.clearHistory();
     _convMem = JuneConvMemory();
-    await prefs.setJuneHistoryJson(null);
+    // A guest clearing "their" history must never wipe the principal's
+    // persisted conversation.
+    if (identity.isPersistentContext) {
+      await prefs.setJuneHistoryJson(null);
+    }
     if (!_disposed) notifyListeners();
   }
 
+  /// NLU context built from live room state when a controller is attached,
+  /// or from an all-unknown snapshot when June runs independently — June
+  /// never invents switch states, timers, or sensor readings.
   JuneNluContext _buildCtx() {
-    final rs = room.state;
+    final rs = room?.state ?? RoomState();
     final now = _nowFn();
     DateTime effectiveNow = now;
     if (rs.routineStatus?.synced == true && rs.routineStatus!.clock.isNotEmpty) {
@@ -191,6 +341,12 @@ class JuneController extends ChangeNotifier {
       mq2: rs.mq2,
       motion: rs.motion,
       rssi: rs.rssi,
+      fanThresh: rs.fanThresh,
+      motionTimeout: rs.motionTimeout,
+      relayLed: rs.relayLed,
+      connStatus: room != null ? rs.connStatus : null,
+      lastSeen: room != null ? rs.lastSeen : null,
+      gotAnyState: room != null ? rs.gotAnyState : null,
       memories: _memories.map((m) => m.text).toList(),
       routines: rs.routines,
       runningRoutine: run != null && run.runningSlot != null
@@ -240,6 +396,60 @@ class JuneController extends ChangeNotifier {
       final routed = JuneLang.route(text, ctx);
       final lang = routed.lang;
 
+      // Conversation layer: personality, social understanding, topic
+      // context, and follow-ups. Runs BEFORE the device NLU but never
+      // hijacks device commands — social intents are whole-utterance
+      // matches, and confirmations skip this layer entirely.
+      if (_convMem.pendingConfirm == null) {
+        final convoIntent = JuneConvo.classify(
+          raw: text,
+          normalized: routed.text,
+          ctx: _convoCtx,
+        );
+        final route = JuneConvo.plan(convoIntent, geminiHasKey: gemini.hasKey);
+        if (route == JuneConvoRoute.talk) {
+          if (convoIntent.kind == JuneConvoKind.generalQuestion) {
+            // Remember the topic even offline, so a follow-up like
+            // "which one is cheaper?" can lean on it.
+            _convoCtx.rememberTopic(text);
+          }
+          final reply = JunePersona.reply(
+            convoIntent,
+            lang,
+            _convoCtx,
+            hardwareAvailable: hardwareAvailable,
+            geminiHasKey: gemini.hasKey,
+            memoryCount: _memories.length,
+          );
+          if (convoIntent.kind == JuneConvoKind.farewell) {
+            _convoCtx.clearTopic();
+          }
+          await _appendMessage(
+            JuneChatMessage(
+              fromUser: false,
+              text: reply,
+              atMs: _nowFn().millisecondsSinceEpoch,
+              sourceTag: 'local',
+            ),
+          );
+          _speakSafe(reply, lang);
+          return;
+        }
+        if (route == JuneConvoRoute.gemini) {
+          _convoCtx.rememberTopic(text);
+          await _handleGemini(text, lang);
+          await _observeMemoryTurnSafe(text);
+          return;
+        }
+        if (route == JuneConvoRoute.reasoning) {
+          _convoCtx.rememberTopic(text);
+          await _handleReasoning(text, lang);
+          await _observeMemoryTurnSafe(text);
+          return;
+        }
+        // JuneConvoRoute.defer: continue into the device NLU below.
+      }
+
       // Run local NLU first (always offline, zero API key needed).
       final nluOut = routed.text != null
           ? JuneNlu.process(routed.text!, ctx)
@@ -264,10 +474,29 @@ class JuneController extends ChangeNotifier {
           routed.meta?.time != true &&
           gemini.hasKey) {
         await _handleGemini(text, lang);
+        await _observeMemoryTurnSafe(text);
         return;
       }
 
       if (nluOut.needsConfirmation && _convMem.pendingConfirm != null) {
+        // Hardware-unavailable gate: never ask to confirm an action that
+        // cannot be executed. Explain instead, and clear the pending confirm
+        // so a later "yes" cannot resurrect it.
+        if (!hardwareAvailable) {
+          _convMem.pendingConfirm = null;
+          _clearConfirmButtons();
+          final blocked = JuneLang.confirmBlockedNoController(lang);
+          await _appendMessage(
+            JuneChatMessage(
+              fromUser: false,
+              text: blocked,
+              atMs: _nowFn().millisecondsSinceEpoch,
+              sourceTag: 'local',
+            ),
+          );
+          _speakSafe(blocked, lang);
+          return;
+        }
         _clearConfirmButtons();
         final pc = _convMem.pendingConfirm!;
         final rendered = lang == 'en'
@@ -303,13 +532,43 @@ class JuneController extends ChangeNotifier {
 
       String replyText;
       if (exec.failed.isNotEmpty) {
-        replyText = exec.memSecretBlocked
-            ? JuneLang.secretRefusal(lang)
-            : exec.failed.first;
+        if (exec.memSecretBlocked) {
+          replyText = JuneLang.secretRefusal(lang);
+        } else if (exec.hardwareConfirmed.isNotEmpty) {
+          replyText =
+              'Confirmed: ${exec.hardwareConfirmed.join('; ')}. '
+              'Failed: ${exec.failed.join(' ')}';
+        } else {
+          replyText = exec.failed.length == 1
+              ? exec.failed.first
+              : exec.failed.join(' ');
+        }
+      } else if (exec.memoryReply != null && exec.memoryReply!.isNotEmpty) {
+        replyText = exec.memoryReply!;
+      } else if (lang == 'en' && exec.hardwareConfirmed.isNotEmpty) {
+        replyText = 'Confirmed: ${exec.hardwareConfirmed.join('; ')}.';
+      } else if (!nluOut.handled && !gemini.hasKey) {
+        // The device NLU could not resolve it and no Gemini brain is
+        // connected: answer honestly, in character, instead of a terse
+        // device-only hint.
+        replyText = JunePersona.unhandled(lang, _convoCtx);
       } else {
         replyText = lang == 'en'
             ? nluOut.reply
             : JuneLang.render(nluOut, routed.meta, ctx, lang).text;
+      }
+
+      // Autonomous local memory formation: runs strictly offline without
+      // requiring Gemini. Memory commands, secrets, greetings, questions,
+      // device imperatives, and identity claims are filtered inside.
+      if (!exec.memSecretBlocked && !nluOut.actions.any((a) => a.type.startsWith('memory_'))) {
+        await _observeMemoryTurnSafe(text);
+      }
+
+      // Never send an empty bubble: unmapped input (typically Hindi or
+      // Bengali outside the device vocabulary) still deserves an answer.
+      if (replyText.trim().isEmpty) {
+        replyText = JunePersona.unhandled(lang, _convoCtx);
       }
 
       final langTag = lang == 'hi' ? 'hi-IN' : (lang == 'bn' ? 'bn-IN' : null);
@@ -319,6 +578,15 @@ class JuneController extends ChangeNotifier {
           voice.rankedVoices.isNotEmpty &&
           !voice.hasVoiceFor(langTag)) {
         replyText = '$replyText ${JuneLang.voiceNote(lang)}';
+      } else if (langTag != null &&
+          voice.isSupported &&
+          !voice.voicePrefs.muted &&
+          voice.hasVoiceFor(langTag) &&
+          !voice.hasFemaleVoiceFor(langTag)) {
+        // The language has voices, but none verify as female: June still
+        // speaks, and honestly notes the limitation instead of
+        // pretending her female voice is in use.
+        replyText = '$replyText ${JuneLang.femaleVoiceNote(lang)}';
       }
 
       await _appendMessage(
@@ -336,23 +604,111 @@ class JuneController extends ChangeNotifier {
     }
   }
 
+  Future<void> _observeMemoryTurnSafe(String userText) async {
+    try {
+      final res = await memoryStore.observeTurn(userText);
+      if (res.changed) {
+        _memories = memoryStore.load();
+      }
+    } catch (_) {}
+  }
+
+  /// Selects a compact, identity-scoped memory slice for plain Gemini chat.
+  /// Prefers associatively relevant matches; falls back to at most 3 recent
+  /// explicit active memories in the SAME scope so small explicit notes stay
+  /// visible without ever dumping the full database.
+  List<String> _selectCompactChatMemories(
+    String userText, {
+    List<String>? retrievedIdsOut,
+  }) {
+    _memories = memoryStore.load();
+    final recall = memoryStore.recall(userText, maxResults: 5);
+    if (!recall.isEmpty) {
+      final items = recall.combined;
+      if (retrievedIdsOut != null) {
+        retrievedIdsOut.addAll(
+          items.map((i) => i.entry.id).where((id) => id.isNotEmpty),
+        );
+      }
+      return items.map((i) {
+        final e = i.entry;
+        if (e.isUncertain) return '${e.text} (uncertain)';
+        if (e.hasContradiction) return '${e.text} (conflicting note exists)';
+        return e.text;
+      }).toList();
+    }
+    final activeScope = identity.memoryScope;
+    final explicitRecent = _memories
+        .where(
+          (e) =>
+              e.identityScope == activeScope &&
+              e.status == JuneMemoryStatus.active &&
+              e.source == JuneMemorySource.explicitUser,
+        )
+        .toList();
+    if (explicitRecent.isEmpty) return const <String>[];
+    final tail = explicitRecent.length > 3
+        ? explicitRecent.sublist(explicitRecent.length - 3)
+        : explicitRecent;
+    if (retrievedIdsOut != null) {
+      retrievedIdsOut.addAll(
+        tail.map((e) => e.id).where((id) => id.isNotEmpty),
+      );
+    }
+    return tail.map((e) => e.text).toList();
+  }
+
   Future<void> _handleGemini(String userText, String lang) async {
-    final rs = room.state;
+    final hwReady = hardwareAvailable;
+    final rs = hwReady ? room!.state : RoomState();
+    final retrievedIds = <String>[];
+    final compactMemories = _selectCompactChatMemories(
+      userText,
+      retrievedIdsOut: retrievedIds,
+    );
+    if (retrievedIds.isNotEmpty) {
+      await memoryStore.recordRetrieval(retrievedIds);
+      _memories = memoryStore.load();
+    }
+    final isStale =
+        hwReady &&
+        (rs.connStatus == LiveConnStatus.offline ||
+            rs.connStatus == LiveConnStatus.reconnecting ||
+            (rs.lastSeen != null &&
+                _nowFn().difference(rs.lastSeen!) >
+                    RyvoConstants.sseStaleAfter));
     final ctx = GeminiContext(
-      names: rs.names,
+      // Never advertise switch labels or routines from an unavailable
+      // controller; Gemini must not see (or invent) room state.
+      names: hwReady ? rs.names : const <String>[],
       now: _nowFn(),
-      memories: _memories.map((m) => m.text).toList(),
-      routinesSummary: rs.routines
-          .whereType<RoutineDef>()
-          .map(
-            (r) => (
-              name: r.name,
-              time: r.time != null
-                  ? '${RoutineCodec.describeDays(r.daysMask ?? 127)} ${r.time}'
-                  : '',
-            ),
-          )
-          .toList(),
+      memories: compactMemories,
+      routinesSummary: hwReady
+          ? rs.routines
+                .whereType<RoutineDef>()
+                .map(
+                  (r) => (
+                    name: r.name,
+                    time: r.time != null
+                        ? '${RoutineCodec.describeDays(r.daysMask ?? 127)} ${r.time}'
+                        : '',
+                  ),
+                )
+                .toList()
+          : const <({String name, String time})>[],
+      roomControlAvailable: hwReady,
+      // Creator recognition is strictly a verified relationship attribute,
+      // never assumed for unknown speakers and never an access gate.
+      speakingWithPrincipal: identity.isPrincipalVerified,
+      relays: hwReady ? rs.relays : null,
+      autoMode: hwReady ? rs.autoMode : null,
+      fanThresh: hwReady ? rs.fanThresh : null,
+      motionTimeout: hwReady ? rs.motionTimeout : null,
+      relayLed: hwReady ? rs.relayLed : null,
+      bmeConnected: hwReady ? rs.bmeConnected : null,
+      mcpConnected: hwReady ? rs.mcpConnected : null,
+      connStatus: hwReady ? rs.connStatus : null,
+      isStale: isStale,
     );
 
     final res = await gemini.chat(
@@ -401,6 +757,47 @@ class JuneController extends ChangeNotifier {
     _speakSafe(res.reply, lang);
   }
 
+  /// Reasoning pipeline entry: complex requests (planning, comparison,
+  /// decisions, troubleshooting) run through June's staged reasoning
+  /// engine. Memories passed in are already scope-filtered (guest vs
+  /// principal); actions are validated and executed ONLY through the
+  /// existing authenticated capability layer with verified results.
+  Future<void> _handleReasoning(String userText, String lang) async {
+    final hwReady = hardwareAvailable;
+    _memories = memoryStore.load();
+    final retrievedIds = <String>[];
+    final outcome = await _reasoningEngine.run(
+      request: userText,
+      lang: lang,
+      topic: _convoCtx.hasLiveTopic ? _convoCtx.lastTopic : null,
+      memories: _memories.map((m) => m.text).toList(),
+      structuredMemories: _memories,
+      activeIdentityScope: identity.memoryScope,
+      onMemoriesRetrieved: retrievedIds.addAll,
+      speakingWithPrincipal: identity.isPrincipalVerified,
+      hardwareAvailable: hwReady,
+      switchNames: hwReady ? room!.state.names : const <String>[],
+      now: _nowFn(),
+      execute: (actions, l) async {
+        final r = await _executeActions(actions, l);
+        return (failed: r.failed, memSecretBlocked: r.memSecretBlocked);
+      },
+    );
+    if (retrievedIds.isNotEmpty) {
+      await memoryStore.recordRetrieval(retrievedIds);
+      _memories = memoryStore.load();
+    }
+    await _appendMessage(
+      JuneChatMessage(
+        fromUser: false,
+        text: outcome.reply,
+        atMs: _nowFn().millisecondsSinceEpoch,
+        sourceTag: 'ai',
+      ),
+    );
+    _speakSafe(outcome.reply, lang);
+  }
+
   Future<void> confirmPending(JuneChatMessage msg) async {
     if (!msg.hasPendingConfirm || _busy) return;
     _busy = true;
@@ -411,6 +808,23 @@ class JuneController extends ChangeNotifier {
 
     try {
       final nowMs = _nowFn().millisecondsSinceEpoch;
+
+      // Capability gate: a pending confirmation must re-verify that an
+      // authenticated controller is available before executing anything.
+      // (The board layer re-checks credentials on every call as well.)
+      final hw = room;
+      if (hw == null || !hardwareAvailable) {
+        await _appendMessage(
+          JuneChatMessage(
+            fromUser: false,
+            text: JuneLang.confirmBlockedNoController('en'),
+            atMs: _nowFn().millisecondsSinceEpoch,
+            sourceTag: 'local',
+          ),
+        );
+        return;
+      }
+
       if (pc == null || nowMs > msg.confirmExpiresAtMs) {
         await _appendMessage(
           JuneChatMessage(
@@ -424,7 +838,7 @@ class JuneController extends ChangeNotifier {
       }
 
       if (msg.confirmType == 'timer_all_on') {
-        final res = await room.setTimer(
+        final res = await hw.setTimer(
           target: 9,
           turnOn: true,
           seconds: msg.confirmSeconds,
@@ -441,7 +855,7 @@ class JuneController extends ChangeNotifier {
           ),
         );
       } else {
-        final res = await room.setAllRelays(turnOn: true, confirmed: true);
+        final res = await hw.setAllRelays(turnOn: true, confirmed: true);
         await _appendMessage(
           JuneChatMessage(
             fromUser: false,
@@ -472,67 +886,45 @@ class JuneController extends ChangeNotifier {
     );
   }
 
-  Future<({List<String> failed, bool memSecretBlocked})> _executeActions(
+  /// Routes NLU actions. Hardware actions require an authenticated Ryvo
+  /// controller — without one they are answered with a clear explanation,
+  /// never attempted, never reported as done. Memory actions are independent.
+  Future<
+    ({
+      List<String> failed,
+      List<String> hardwareConfirmed,
+      bool memSecretBlocked,
+      String? memoryReply,
+    })
+  >
+  _executeActions(
     List<JuneAction> actions,
     String lang,
   ) async {
     final failed = <String>[];
+    final hardwareConfirmed = <String>[];
     var secretBlocked = false;
+    String? memoryReply;
     for (final a in actions) {
+      if (_hardwareActionTypes.contains(a.type)) {
+        final outcome = await _executeHardwareAction(a, lang);
+        if (outcome.error != null) {
+          failed.add(outcome.error!);
+        } else if (outcome.confirmedText != null) {
+          hardwareConfirmed.add(outcome.confirmedText!);
+        }
+        continue;
+      }
       switch (a.type) {
-        case 'switch':
-          final idx = a.idx!;
-          final cur = room.state.relays[idx];
-          ActionResult r;
-          if (a.actionStr == 'toggle') {
-            r = await room.toggleRelay(idx);
-          } else {
-            final wantOn = a.actionStr == 'turn_on';
-            if (cur == wantOn) {
-              r = const ActionResult(ok: true);
-            } else {
-              r = await room.setRelay(idx, turnOn: wantOn);
-            }
-          }
-          if (!r.ok) failed.add(r.message ?? 'Could not update switch.');
-        case 'all_switches':
-          if (a.actionStr == 'turn_on') {
-            // Only reachable after explicit confirmation flow.
-            final r = await room.setAllRelays(turnOn: true, confirmed: true);
-            if (!r.ok) failed.add(r.message ?? 'Could not turn all on.');
-          } else {
-            final r = await room.setAllRelays(turnOn: false);
-            if (!r.ok) failed.add(r.message ?? 'Could not turn all off.');
-          }
-        case 'auto_mode':
-          final cur = room.state.autoMode;
-          ActionResult r;
-          if (a.actionStr == 'toggle' ||
-              (a.actionStr == 'turn_on' && cur != true) ||
-              (a.actionStr == 'turn_off' && cur != false)) {
-            r = await room.toggleAutoMode();
-          } else {
-            r = const ActionResult(ok: true);
-          }
-          if (!r.ok) failed.add(r.message ?? 'Could not change Auto Mode.');
-        case 'timer_set':
-          final r = await room.setTimer(
-            target: a.target!,
-            turnOn: a.actInt == 1,
-            seconds: a.seconds!,
-            confirmed: a.target == 9 && a.actInt == 1,
-          );
-          if (!r.ok) failed.add(r.message ?? 'Could not set timer.');
-        case 'timer_cancel':
-          final r = await room.cancelTimer(a.target!);
-          if (!r.ok) failed.add(r.message ?? 'Could not cancel timer.');
-        case 'timer_cancel_all':
-          final r = await room.cancelAllTimers();
-          if (!r.ok) failed.add(r.message ?? 'Could not cancel timers.');
         case 'memory_add':
-          final res = await memoryStore.add(a.text);
+          final res = await memoryStore.rememberExplicit(a.text);
           if (res.ok) {
             _memories = res.list;
+            if (res.conflicts.isNotEmpty) {
+              memoryReply =
+                  'Saved "${res.text}", though it conflicts with an earlier memory: '
+                  '"${res.conflicts.first.text}". Both are kept so you can review them in Settings.';
+            }
           } else {
             if (res.reason == 'secret') secretBlocked = true;
             failed.add(
@@ -557,58 +949,467 @@ class JuneController extends ChangeNotifier {
           } else {
             failed.add('Nothing to forget.');
           }
-        case 'routine_save':
-          final r = await room.saveRoutine(
-            slot: a.slot!,
-            name: a.name!,
-            steps: a.steps!,
-            time: a.time,
-            daysMask: a.days,
+        case 'memory_correct':
+          final res = await memoryStore.correctMemory(
+            query: a.name,
+            newContent: a.text ?? '',
           );
-          if (!r.ok) failed.add(r.message ?? 'Could not save routine.');
-        case 'routine_delete':
-          final r = await room.deleteRoutine(a.slot!);
-          if (!r.ok) failed.add(r.message ?? 'Could not delete routine.');
-        case 'routine_run':
-          final r = await room.runRoutine(a.slot!);
-          if (!r.ok) failed.add(r.message ?? 'Could not start routine.');
-        case 'routine_stop':
-          final r = await room.stopRoutines();
-          if (!r.ok) failed.add(r.message ?? 'Could not stop routine.');
+          if (res.ok) {
+            _memories = res.list;
+            memoryReply =
+                'Updated my memory from "${res.superseded?.text ?? ''}" to "${res.text}".';
+          } else if (res.reason == 'secret') {
+            secretBlocked = true;
+            failed.add(JuneLang.secretRefusal(lang));
+          } else if (res.reason == 'ambiguous') {
+            failed.add(
+              'More than one memory matches "${a.name}". Edit the right one in Settings.',
+            );
+          } else {
+            failed.add("I couldn't find a memory about ${a.name} to correct.");
+          }
+        case 'memory_recall_subject':
+          final subject = a.text ?? '';
+          final recall = memoryStore.recall(subject, maxResults: 5);
+          if (!recall.isEmpty) {
+            await memoryStore.recordRetrieval(
+              recall.combined
+                  .map((item) => item.entry.id)
+                  .where((id) => id.isNotEmpty)
+                  .toList(),
+            );
+            _memories = memoryStore.load();
+          }
+          memoryReply = memoryStore.describeRecall(subject);
+        case 'memory_review_uncertain':
+          final uncertain = memoryStore.loadUncertain();
+          if (uncertain.isEmpty) {
+            memoryReply = 'No uncertain or conflicting memories need review right now.';
+          } else {
+            final shown = uncertain
+                .take(5)
+                .map(
+                  (e) =>
+                      '${e.text}${e.hasContradiction ? ' (conflict)' : ' (low confidence)'}',
+                )
+                .join('; ');
+            final more = uncertain.length > 5
+                ? ' (and ${uncertain.length - 5} more)'
+                : '';
+            memoryReply =
+                'I have ${uncertain.length} uncertain '
+                '${uncertain.length == 1 ? 'memory' : 'memories'} to review: '
+                '$shown$more. Confirm or edit them in Settings.';
+          }
       }
     }
-    return (failed: failed, memSecretBlocked: secretBlocked);
+    return (
+      failed: failed,
+      hardwareConfirmed: hardwareConfirmed,
+      memSecretBlocked: secretBlocked,
+      memoryReply: memoryReply,
+    );
+  }
+
+  /// True when cached [RoomState] is disconnected or older than `sseStaleAfter`.
+  bool _isRoomStateStale(RoomState rs) {
+    if (rs.connStatus == LiveConnStatus.offline ||
+        rs.connStatus == LiveConnStatus.reconnecting) {
+      return true;
+    }
+    final ls = rs.lastSeen;
+    if (ls != null &&
+        _nowFn().difference(ls) > RyvoConstants.sseStaleAfter) {
+      return true;
+    }
+    return false;
+  }
+
+  /// Clarifies unreachable/timeout/disconnected failures so ESP32 errors
+  /// always explain plainly that the command could not be executed.
+  String _formatHardwareError(String raw, {required String fallback}) {
+    final msg = raw.trim().isEmpty ? fallback : raw.trim();
+    final lower = msg.toLowerCase();
+    final conn = room?.state.connStatus;
+    final connDown =
+        conn == LiveConnStatus.offline || conn == LiveConnStatus.reconnecting;
+    if (connDown ||
+        lower.contains('network error') ||
+        lower.contains('timed out') ||
+        lower.contains('unreachable') ||
+        lower.contains('could not reach') ||
+        lower.contains('http 502') ||
+        lower.contains('http 503') ||
+        lower.contains('http 504')) {
+      return 'Could not execute that command because the ESP32 appears disconnected or unreachable. $msg';
+    }
+    return msg;
+  }
+
+  /// Executes one hardware action strictly through the authenticated,
+  /// board-confirmed `RyvoRoomController` layer. Returns `{error, confirmedText}`
+  /// — never reports success until the controller confirms readback.
+  Future<({String? error, String? confirmedText})> _executeHardwareAction(
+    JuneAction a,
+    String lang,
+  ) async {
+    final hw = room;
+    // Capability gate: June runs independently; room control does not.
+    if (hw == null || !hardwareAvailable) {
+      return (error: JuneLang.noController(lang), confirmedText: null);
+    }
+    final stale = _isRoomStateStale(hw.state);
+    switch (a.type) {
+      case 'switch':
+        final idx = a.idx!;
+        final cur = hw.state.relays[idx];
+        ActionResult r;
+        if (a.actionStr == 'toggle') {
+          r = await hw.toggleRelay(idx);
+        } else {
+          final wantOn = a.actionStr == 'turn_on';
+          if (!stale && cur == wantOn) {
+            r = const ActionResult(ok: true);
+          } else {
+            r = await hw.setRelay(idx, turnOn: wantOn);
+          }
+        }
+        if (!r.ok) {
+          return (
+            error: _formatHardwareError(
+              r.message ?? '',
+              fallback: 'Could not update switch.',
+            ),
+            confirmedText: null,
+          );
+        }
+        return (error: null, confirmedText: null);
+      case 'all_switches':
+        ActionResult r;
+        if (a.actionStr == 'turn_on') {
+          // Only reachable after explicit confirmation flow.
+          r = await hw.setAllRelays(turnOn: true, confirmed: true);
+        } else {
+          r = await hw.setAllRelays(turnOn: false);
+        }
+        return r.ok
+            ? (error: null, confirmedText: null)
+            : (
+                error: _formatHardwareError(
+                  r.message ?? '',
+                  fallback: 'Could not turn all switches.',
+                ),
+                confirmedText: null,
+              );
+      case 'auto_mode':
+        final cur = hw.state.autoMode;
+        ActionResult r;
+        if (a.actionStr == 'toggle') {
+          r = await hw.toggleAutoMode();
+        } else {
+          final wantOn = a.actionStr == 'turn_on';
+          if (!stale && cur == wantOn) {
+            r = const ActionResult(ok: true);
+          } else {
+            r = await hw.setAutoMode(on: wantOn);
+          }
+        }
+        return r.ok
+            ? (error: null, confirmedText: null)
+            : (
+                error: _formatHardwareError(
+                  r.message ?? '',
+                  fallback: 'Could not change Auto Mode.',
+                ),
+                confirmedText: null,
+              );
+      case 'timer_set':
+        final r = await hw.setTimer(
+          target: a.target!,
+          turnOn: a.actInt == 1,
+          seconds: a.seconds!,
+          confirmed: a.target == 9 && a.actInt == 1,
+        );
+        return r.ok
+            ? (error: null, confirmedText: null)
+            : (
+                error: _formatHardwareError(
+                  r.message ?? '',
+                  fallback: 'Could not set timer.',
+                ),
+                confirmedText: null,
+              );
+      case 'timer_cancel':
+        final r = await hw.cancelTimer(a.target!);
+        return r.ok
+            ? (error: null, confirmedText: null)
+            : (
+                error: _formatHardwareError(
+                  r.message ?? '',
+                  fallback: 'Could not cancel timer.',
+                ),
+                confirmedText: null,
+              );
+      case 'timer_cancel_all':
+        final r = await hw.cancelAllTimers();
+        return r.ok
+            ? (error: null, confirmedText: null)
+            : (
+                error: _formatHardwareError(
+                  r.message ?? '',
+                  fallback: 'Could not cancel timers.',
+                ),
+                confirmedText: null,
+              );
+      case 'routine_save':
+        final r = await hw.saveRoutine(
+          slot: a.slot!,
+          name: a.name!,
+          steps: a.steps!,
+          time: a.time,
+          daysMask: a.days,
+        );
+        return r.ok
+            ? (error: null, confirmedText: null)
+            : (
+                error: _formatHardwareError(
+                  r.message ?? '',
+                  fallback: 'Could not save routine.',
+                ),
+                confirmedText: null,
+              );
+      case 'routine_delete':
+        final r = await hw.deleteRoutine(a.slot!);
+        return r.ok
+            ? (error: null, confirmedText: null)
+            : (
+                error: _formatHardwareError(
+                  r.message ?? '',
+                  fallback: 'Could not delete routine.',
+                ),
+                confirmedText: null,
+              );
+      case 'routine_run':
+        final r = await hw.runRoutine(a.slot!);
+        return r.ok
+            ? (error: null, confirmedText: null)
+            : (
+                error: _formatHardwareError(
+                  r.message ?? '',
+                  fallback: 'Could not start routine.',
+                ),
+                confirmedText: null,
+              );
+      case 'routine_stop':
+        final r = await hw.stopRoutines();
+        return r.ok
+            ? (error: null, confirmedText: null)
+            : (
+                error: _formatHardwareError(
+                  r.message ?? '',
+                  fallback: 'Could not stop routine.',
+                ),
+                confirmedText: null,
+              );
+      case 'relay_led_sync':
+        final wantOn = a.flag == true;
+        final r = await hw.setRelayLedSync(on: wantOn);
+        if (!r.ok) {
+          return (
+            error: _formatHardwareError(
+              r.message ?? '',
+              fallback: 'Could not update Relay LED Sync.',
+            ),
+            confirmedText: null,
+          );
+        }
+        final actual = hw.state.relayLed?.sync;
+        if (actual != wantOn) {
+          return (
+            error: 'Board did not confirm Relay LED Sync ${wantOn ? 'ON' : 'OFF'}.',
+            confirmedText: null,
+          );
+        }
+        return (
+          error: null,
+          confirmedText: 'LED synchronisation is ${actual! ? 'on' : 'off'}',
+        );
+      case 'relay_led_brightness':
+        final want = a.value!;
+        final r = await hw.setRelayLedBrightness(want);
+        if (!r.ok) {
+          return (
+            error: _formatHardwareError(
+              r.message ?? '',
+              fallback: 'Could not update LED brightness.',
+            ),
+            confirmedText: null,
+          );
+        }
+        final actual = hw.state.relayLed?.brightness;
+        if (actual != want) {
+          return (
+            error: 'Board did not confirm LED brightness = $want%.',
+            confirmedText: null,
+          );
+        }
+        return (error: null, confirmedText: 'LED brightness is $actual%');
+      case 'relay_led_map':
+        final want = a.value!;
+        final r = await hw.setRelayLedMap(want);
+        if (!r.ok) {
+          return (
+            error: _formatHardwareError(
+              r.message ?? '',
+              fallback: 'Could not update Relay LED Map.',
+            ),
+            confirmedText: null,
+          );
+        }
+        final actual = hw.state.relayLed?.mapMask;
+        if (actual != want) {
+          return (
+            error: 'Board did not confirm Relay LED Map = $want.',
+            confirmedText: null,
+          );
+        }
+        return (error: null, confirmedText: 'LED map mask is $actual');
+      case 'relay_led_enabled':
+        final ch = a.idx!;
+        final want = a.flag == true;
+        final r = await hw.setRelayLedEnabled(ch, enabled: want);
+        if (!r.ok) {
+          return (
+            error: _formatHardwareError(
+              r.message ?? '',
+              fallback: 'Could not update LED mapping for Relay ${ch + 1}.',
+            ),
+            confirmedText: null,
+          );
+        }
+        final led = hw.state.relayLed;
+        if (led?.mapMask == null || led!.mapped(ch) != want) {
+          return (
+            error:
+                'Board did not confirm LED mapping ${want ? 'enabled' : 'disabled'} for Relay ${ch + 1}.',
+            confirmedText: null,
+          );
+        }
+        final label = ch < hw.state.names.length
+            ? 'Relay ${ch + 1} (${hw.state.names[ch]})'
+            : 'Relay ${ch + 1}';
+        return (
+          error: null,
+          confirmedText:
+              '$label LED mapping is ${want ? 'enabled' : 'disabled'} (mask ${led.mapMask})',
+        );
+      case 'relay_led_color':
+        final ch = a.idx!;
+        final isOn = a.flag != false;
+        final rgb = a.value!;
+        final r = await hw.setRelayLedColor(ch, on: isOn, rgb: rgb);
+        if (!r.ok) {
+          return (
+            error: _formatHardwareError(
+              r.message ?? '',
+              fallback:
+                  'Could not update Relay ${ch + 1} LED ${isOn ? 'ON' : 'OFF'} colour.',
+            ),
+            confirmedText: null,
+          );
+        }
+        final led = hw.state.relayLed;
+        final actual = isOn ? led?.onColors[ch] : led?.offColors[ch];
+        if (actual != rgb) {
+          return (
+            error:
+                'Board did not confirm Relay ${ch + 1} LED ${isOn ? 'ON' : 'OFF'} colour.',
+            confirmedText: null,
+          );
+        }
+        final label = ch < hw.state.names.length
+            ? 'Relay ${ch + 1} (${hw.state.names[ch]})'
+            : 'Relay ${ch + 1}';
+        return (
+          error: null,
+          confirmedText:
+              '$label LED ${isOn ? 'ON' : 'OFF'} colour is ${JuneNlu.formatLedColor(actual)}',
+        );
+    }
+    return (error: 'Action not supported.', confirmedText: null);
   }
 
   Future<Map<String, dynamic>> _executeGeminiTool(GeminiToolCall call) async {
-    final rs = room.state;
+    // Defense in depth: Gemini never receives hardware tools without a
+    // controller, and any tool call is refused before touching hardware.
+    final hw = room;
+    if (hw == null || !hardwareAvailable) {
+      return <String, dynamic>{
+        'ok': false,
+        'error': 'No Ryvo controller is connected.',
+      };
+    }
+    final rs = hw.state;
+    final stale = _isRoomStateStale(rs);
     switch (call.name) {
       case 'set_switch':
         final ch = call.args['channel'] as int;
         final wantOn = call.args['state'] == 'on';
-        final r = await room.setRelay(ch - 1, turnOn: wantOn);
+        final r = await hw.setRelay(ch - 1, turnOn: wantOn);
         return r.ok
             ? <String, dynamic>{
                 'ok': true,
                 'channel': ch,
                 'name': rs.names[ch - 1],
-                'state': call.args['state'],
+                'state': hw.state.relays[ch - 1] == true ? 'on' : 'off',
               }
             : <String, dynamic>{
                 'ok': false,
-                'error': r.message ?? 'Command failed.',
+                'error': _formatHardwareError(
+                  r.message ?? '',
+                  fallback: 'Command failed.',
+                ),
               };
       case 'all_off':
-        final r = await room.setAllRelays(turnOn: false);
+        final r = await hw.setAllRelays(turnOn: false);
         return r.ok
             ? <String, dynamic>{'ok': true, 'all_switches': 'off'}
             : <String, dynamic>{
                 'ok': false,
-                'error': r.message ?? 'All off failed.',
+                'error': _formatHardwareError(
+                  r.message ?? '',
+                  fallback: 'All off failed.',
+                ),
               };
       case 'get_status':
+        final led = rs.relayLed;
+        final bmeFreshOk = rs.bmeConnected == true && !stale;
+        final tempStatus = rs.bmeConnected == false
+            ? 'not_connected'
+            : (stale
+                  ? 'stale'
+                  : (rs.temp == null ? 'unknown' : 'ok'));
+        final humStatus = rs.bmeConnected == false
+            ? 'not_connected'
+            : (stale
+                  ? 'stale'
+                  : (rs.hum == null ? 'unknown' : 'ok'));
+        final pressStatus = rs.bmeConnected == false
+            ? 'not_connected'
+            : (stale
+                  ? 'stale'
+                  : (rs.press == null ? 'unknown' : 'ok'));
+        final motionStatus = stale
+            ? 'stale'
+            : (rs.motion == null ? 'unknown' : 'ok');
+        final run = rs.routineStatus;
         return <String, dynamic>{
           'ok': true,
+          'connection': <String, dynamic>{
+            'status': rs.connStatus.name,
+            'stale': stale,
+            'last_seen_ms': rs.lastSeen?.millisecondsSinceEpoch,
+          },
           'switches': List<Map<String, dynamic>>.generate(
             RyvoConstants.switchCount,
             (i) => <String, dynamic>{
@@ -622,15 +1423,60 @@ class JuneController extends ChangeNotifier {
           'auto_mode': rs.autoMode == true
               ? 'on'
               : (rs.autoMode == false ? 'off' : 'unknown'),
+          'auto_mode_config': <String, dynamic>{
+            'fan_temp_threshold_c': rs.fanThresh,
+            'fan_off_threshold_c': rs.fanThresh != null
+                ? rs.fanThresh! - 1.5
+                : null,
+            'motion_light_timeout_s': rs.motionTimeout,
+          },
           'sensors': <String, dynamic>{
-            'bme280': rs.bmeConnected == true ? 'connected' : 'not connected',
-            'mcp23017': rs.mcpConnected == true ? 'connected' : 'not connected',
-            'temperature_c': rs.bmeConnected == true ? rs.temp : null,
-            'humidity_pct': rs.bmeConnected == true ? rs.hum : null,
-            'motion': rs.motion,
-            'mq2_voltage_v': rs.mq2,
+            'bme280': rs.bmeConnected == true
+                ? 'connected'
+                : (rs.bmeConnected == false ? 'not connected' : 'unknown'),
+            'mcp23017': rs.mcpConnected == true
+                ? 'connected'
+                : (rs.mcpConnected == false ? 'not connected' : 'unknown'),
+            'temperature_c': bmeFreshOk ? rs.temp : null,
+            'temperature_status': tempStatus,
+            'humidity_pct': bmeFreshOk ? rs.hum : null,
+            'humidity_status': humStatus,
+            'pressure_hpa': bmeFreshOk ? rs.press : null,
+            'pressure_status': pressStatus,
+            'motion': !stale ? rs.motion : null,
+            'motion_status': motionStatus,
+            'mq2_voltage_v': !stale ? rs.mq2 : null,
             'mq2_note':
                 'uncalibrated indicator only, not a safety alarm, controls nothing',
+            'wifi_rssi_dbm': !stale ? rs.rssi : null,
+          },
+          'relay_led': led == null
+              ? null
+              : <String, dynamic>{
+                  'sync': led.sync,
+                  'brightness': led.brightness,
+                  'map_mask': led.mapMask,
+                  'channels': List<Map<String, dynamic>>.generate(
+                    RyvoConstants.switchCount,
+                    (i) => <String, dynamic>{
+                      'channel': i + 1,
+                      'mapped': led.mapMask != null ? led.mapped(i) : null,
+                      'on_rgb': led.onColors[i],
+                      'on_color': JuneNlu.formatLedColor(led.onColors[i]),
+                      'off_rgb': led.offColors[i],
+                      'off_color': JuneNlu.formatLedColor(led.offColors[i]),
+                    },
+                  ),
+                },
+          'routines': <String, dynamic>{
+            'count': rs.routines.whereType<RoutineDef>().length,
+            'running': run?.runningSlot != null
+                ? <String, dynamic>{
+                    'slot': run!.runningSlot,
+                    'name': run.runningName,
+                  }
+                : null,
+            'queued': run?.queuedCount ?? 0,
           },
           'active_timers': rs
               .currentTimers(_nowFn())
@@ -647,7 +1493,7 @@ class JuneController extends ChangeNotifier {
         final target = call.args['target'] as int;
         final wantOn = call.args['state'] == 'on';
         final sec = call.args['seconds'] as int;
-        final r = await room.setTimer(
+        final r = await hw.setTimer(
           target: target,
           turnOn: wantOn,
           seconds: sec,
@@ -661,19 +1507,116 @@ class JuneController extends ChangeNotifier {
               }
             : <String, dynamic>{
                 'ok': false,
-                'error': r.message ?? 'Timer failed.',
+                'error': _formatHardwareError(
+                  r.message ?? '',
+                  fallback: 'Timer failed.',
+                ),
               };
       case 'cancel_timer':
         final target = call.args['target'] as int;
         final r = target == 9
-            ? await room.cancelAllTimers()
-            : await room.cancelTimer(target);
+            ? await hw.cancelAllTimers()
+            : await hw.cancelTimer(target);
         return r.ok
             ? <String, dynamic>{'ok': true, 'target': target, 'cancelled': true}
             : <String, dynamic>{
                 'ok': false,
-                'error': r.message ?? 'Cancel timer failed.',
+                'error': _formatHardwareError(
+                  r.message ?? '',
+                  fallback: 'Cancel timer failed.',
+                ),
               };
+      case 'set_relay_led_sync':
+        final on = call.args['on'] as bool;
+        final r = await hw.setRelayLedSync(on: on);
+        if (!r.ok) {
+          return <String, dynamic>{
+            'ok': false,
+            'error': _formatHardwareError(
+              r.message ?? '',
+              fallback: 'Could not update Relay LED Sync.',
+            ),
+          };
+        }
+        return <String, dynamic>{
+          'ok': true,
+          'sync': hw.state.relayLed?.sync,
+        };
+      case 'set_relay_led_brightness':
+        final br = call.args['brightness'] as int;
+        final r = await hw.setRelayLedBrightness(br);
+        if (!r.ok) {
+          return <String, dynamic>{
+            'ok': false,
+            'error': _formatHardwareError(
+              r.message ?? '',
+              fallback: 'Could not update Relay LED Brightness.',
+            ),
+          };
+        }
+        return <String, dynamic>{
+          'ok': true,
+          'brightness': hw.state.relayLed?.brightness,
+        };
+      case 'set_relay_led_map':
+        final mask = call.args['mask'] as int;
+        final r = await hw.setRelayLedMap(mask);
+        if (!r.ok) {
+          return <String, dynamic>{
+            'ok': false,
+            'error': _formatHardwareError(
+              r.message ?? '',
+              fallback: 'Could not update Relay LED Map.',
+            ),
+          };
+        }
+        return <String, dynamic>{
+          'ok': true,
+          'map_mask': hw.state.relayLed?.mapMask,
+        };
+      case 'set_relay_led_enabled':
+        final ch = call.args['channel'] as int;
+        final enabled = call.args['enabled'] as bool;
+        final r = await hw.setRelayLedEnabled(ch - 1, enabled: enabled);
+        if (!r.ok) {
+          return <String, dynamic>{
+            'ok': false,
+            'error': _formatHardwareError(
+              r.message ?? '',
+              fallback: 'Could not update Relay LED mapping.',
+            ),
+          };
+        }
+        final led = hw.state.relayLed;
+        return <String, dynamic>{
+          'ok': true,
+          'channel': ch,
+          'enabled': led?.mapMask != null ? led!.mapped(ch - 1) : null,
+          'map_mask': led?.mapMask,
+        };
+      case 'set_relay_led_color':
+        final ch = call.args['channel'] as int;
+        final isOn = call.args['state'] == 'on';
+        final rgb = call.args['rgb'] as int;
+        final r = await hw.setRelayLedColor(ch - 1, on: isOn, rgb: rgb);
+        if (!r.ok) {
+          return <String, dynamic>{
+            'ok': false,
+            'error': _formatHardwareError(
+              r.message ?? '',
+              fallback: 'Could not update Relay LED colour.',
+            ),
+          };
+        }
+        final led = hw.state.relayLed;
+        final actual = isOn ? led?.onColors[ch - 1] : led?.offColors[ch - 1];
+        return <String, dynamic>{
+          'ok': true,
+          'channel': ch,
+          'state': isOn ? 'on' : 'off',
+          'rgb': actual,
+          'color': JuneNlu.formatLedColor(actual),
+        };
       default:
         return const <String, dynamic>{'ok': false, 'error': 'Tool not allowed.'};
     }
@@ -696,7 +1639,7 @@ class JuneController extends ChangeNotifier {
   }
 
   Future<MemoryOpResult> addMemory(String text) async {
-    final res = await memoryStore.add(text);
+    final res = await memoryStore.rememberExplicit(text);
     if (res.ok) {
       _memories = res.list;
       notifyListeners();
@@ -704,18 +1647,144 @@ class JuneController extends ChangeNotifier {
     return res;
   }
 
+  Future<MemoryOpResult> rememberThis(
+    String text, {
+    JuneMemoryCategory? category,
+  }) async {
+    final res = await memoryStore.rememberExplicit(text, category: category);
+    if (res.ok) {
+      _memories = res.list;
+      if (!_disposed) notifyListeners();
+    }
+    return res;
+  }
+
+  Future<MemoryOpResult> forgetMemoryByQuery(String query) async {
+    final res = await memoryStore.forgetByQuery(query);
+    if (res.ok) {
+      _memories = res.list;
+      if (!_disposed) notifyListeners();
+    }
+    return res;
+  }
+
+  Future<MemoryOpResult> correctMemory({
+    String? id,
+    String? query,
+    required String newContent,
+  }) async {
+    final res = await memoryStore.correctMemory(
+      id: id,
+      query: query,
+      newContent: newContent,
+    );
+    if (res.ok) {
+      _memories = res.list;
+      if (!_disposed) notifyListeners();
+    }
+    return res;
+  }
+
+  Future<MemoryOpResult> confirmMemory(
+    String id, {
+    bool supersedeConflicts = false,
+  }) async {
+    final res = await memoryStore.confirmMemory(
+      id,
+      supersedeConflicts: supersedeConflicts,
+    );
+    if (res.ok) {
+      _memories = res.list;
+      if (!_disposed) notifyListeners();
+    }
+    return res;
+  }
+
+  Future<MemoryOpResult> restoreArchivedMemory(String id) async {
+    final res = await memoryStore.restoreArchived(id);
+    if (res.ok) {
+      _memories = res.list;
+      if (!_disposed) notifyListeners();
+    }
+    return res;
+  }
+
+  Future<JuneMemoryRecallResult> recallAbout(
+    String subject, {
+    int maxResults = 5,
+  }) async {
+    final res = memoryStore.recall(subject, maxResults: maxResults);
+    if (!res.isEmpty) {
+      await memoryStore.recordRetrieval(
+        res.combined
+            .map((i) => i.entry.id)
+            .where((id) => id.isNotEmpty)
+            .toList(),
+      );
+      _memories = memoryStore.load();
+      if (!_disposed) notifyListeners();
+    }
+    return res;
+  }
+
+  Future<String> describeRecallAbout(String subject) async {
+    await recallAbout(subject);
+    return memoryStore.describeRecall(subject);
+  }
+
   Future<void> deleteMemory(int index) async {
     final res = await memoryStore.removeAt(index);
     if (res.ok) {
       _memories = res.list;
-      notifyListeners();
+      if (!_disposed) notifyListeners();
     }
+  }
+
+  Future<MemoryOpResult> deleteMemoryById(String id) async {
+    final res = await memoryStore.removeById(id);
+    if (res.ok) {
+      _memories = res.list;
+      if (!_disposed) notifyListeners();
+    }
+    return res;
+  }
+
+  Future<MemoryOpResult> deleteMemoriesByIds(Set<String> ids) async {
+    final res = await memoryStore.removeByIds(ids);
+    if (res.ok) {
+      _memories = res.list;
+      if (!_disposed) notifyListeners();
+    }
+    return res;
+  }
+
+  Future<JuneMemoryLifecycleReport> runMemoryMaintenance() async {
+    final report = await memoryStore.runLifecycleMaintenance();
+    _memories = memoryStore.load();
+    if (!_disposed) notifyListeners();
+    return report;
+  }
+
+  Future<JuneMemoryLifecycleReport> consolidateMemoriesWithAi() async {
+    final report = await memoryStore.consolidateWithAi();
+    _memories = memoryStore.load();
+    if (!_disposed) notifyListeners();
+    return report;
+  }
+
+  Future<JuneMemoryFormationResult> extractMemoriesWithAi(String text) async {
+    final res = await memoryStore.extractWithAi(text);
+    if (res.changed) {
+      _memories = memoryStore.load();
+      if (!_disposed) notifyListeners();
+    }
+    return res;
   }
 
   Future<void> clearMemories() async {
     await memoryStore.clear();
     _memories = const <JuneMemoryEntry>[];
-    notifyListeners();
+    if (!_disposed) notifyListeners();
   }
 
   Future<void> setVoicePrefs(VoicePrefs next) async {
@@ -843,6 +1912,7 @@ class JuneController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    identity.removeListener(_onIdentityChanged);
     voice.stop();
     geminiTts?.close();
     gemini.close();

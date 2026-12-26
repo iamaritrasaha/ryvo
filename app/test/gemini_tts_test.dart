@@ -31,6 +31,13 @@ class _MemSecrets implements SecretStore {
   Future<void> deleteGeminiKey() async => gk = null;
   @override
   Future<void> deletePairKeyHex() async => pk = null;
+  String? junePass;
+  @override
+  Future<String?> readJunePrincipalPasscode() async => junePass;
+  @override
+  Future<void> writeJunePrincipalPasscode(String p) async => junePass = p;
+  @override
+  Future<void> deleteJunePrincipalPasscode() async => junePass = null;
   @override
   Future<void> deletePassword() async => pw = null;
   @override

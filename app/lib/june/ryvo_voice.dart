@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:ryvo/data/ryvo_prefs.dart';
+import 'package:ryvo/june/june_voice_identity.dart';
 
 class VoiceInfo {
   const VoiceInfo({
@@ -119,8 +120,10 @@ class RyvoVoice {
     r'(?:^|[^a-z0-9])(compact)(?:$|[^a-z0-9])',
     caseSensitive: false,
   );
+  // Female display names for ranking: known-male names (prabhat,
+  // rishi, ...) are deliberately NOT boosted — June is always female.
   static final RegExp _inRe = RegExp(
-    r'(?:^|[^a-z0-9])(neerja|prabhat|rishi|veena|heera|lekha|swara|kavya|isha|ananya)(?:$|[^a-z0-9])',
+    r'(?:^|[^a-z0-9])(neerja|veena|heera|lekha|swara|kavya|isha|ananya)(?:$|[^a-z0-9])',
     caseSensitive: false,
   );
   static final RegExp _novRe = RegExp(
@@ -308,16 +311,66 @@ class RyvoVoice {
     final engine = tts;
     if (engine == null) return const <RankedVoice>[];
     try {
-      _cachedVoices = rankVoices(await engine.getVoices());
+      final voices = await engine.getVoices();
+      _cachedVoices = rankVoices(voices);
+      // June's voice identity: when no voice was ever chosen, auto-
+      // select the verified FEMALE en-IN voice and persist it, so the
+      // engine default (a male voice on many devices) is never used
+      // silently. If no female voice verifies, keep the previous
+      // behaviour (top-ranked voice) — callers report the limitation
+      // via [hasFemaleVoiceFor].
+      if (_voicePrefs.voiceId.isEmpty) {
+        final female = JuneVoiceIdentity.selectFemaleVoice('en-IN', voices);
+        if (female != null) {
+          await _savePrefs(_voicePrefs.copyWith(voiceId: female.voiceId));
+        }
+      }
     } catch (_) {
       _cachedVoices = const <RankedVoice>[];
     }
     return _cachedVoices;
   }
 
+  /// Best FEMALE-verified voice for a language, or null when none of
+  /// the device's voices for that language verify as female.
+  RankedVoice? femaleVoiceForLang(String langTag) {
+    final want = langTag.replaceAll('_', '-').toLowerCase();
+    if (want.isEmpty) return null;
+    final base = want.split('-').first;
+    for (final v in _cachedVoices) {
+      final loc = v.voice.locale.replaceAll('_', '-').toLowerCase();
+      if (!loc.startsWith(want)) continue;
+      if (JuneVoiceIdentity.verifyVoice(v.voice.voiceId, v.voice.name) ==
+          JuneVoiceGender.female) {
+        return v;
+      }
+    }
+    if (base != want) {
+      for (final v in _cachedVoices) {
+        final loc = v.voice.locale.replaceAll('_', '-').toLowerCase();
+        if (!loc.startsWith(base)) continue;
+        if (JuneVoiceIdentity.verifyVoice(v.voice.voiceId, v.voice.name) ==
+            JuneVoiceGender.female) {
+          return v;
+        }
+      }
+    }
+    return null;
+  }
+
+  /// True when a female-verified voice exists for the language. When a
+  /// language has voices but none verify as female, June still speaks
+  /// (best available) and the limitation is REPORTED — never silently
+  /// presented as her female voice.
+  bool hasFemaleVoiceFor(String langTag) => femaleVoiceForLang(langTag) != null;
+
   RankedVoice? voiceForLang(String langTag) {
     final want = langTag.replaceAll('_', '-').toLowerCase();
     if (want.isEmpty) return null;
+    // Prefer the female-verified voice for the language: June always
+    // speaks as herself when a female voice is available.
+    final female = femaleVoiceForLang(langTag);
+    if (female != null) return female;
     final base = want.split('-').first;
     for (final v in _cachedVoices) {
       if (v.voice.locale.replaceAll('_', '-').toLowerCase().startsWith(want)) {
@@ -326,7 +379,10 @@ class RyvoVoice {
     }
     if (base != want) {
       for (final v in _cachedVoices) {
-        if (v.voice.locale.replaceAll('_', '-').toLowerCase().startsWith(base)) {
+        if (v.voice.locale
+            .replaceAll('_', '-')
+            .toLowerCase()
+            .startsWith(base)) {
           return v;
         }
       }
@@ -336,6 +392,17 @@ class RyvoVoice {
 
   bool hasVoiceFor(String langTag) => voiceForLang(langTag) != null;
 
+  /// True when the voice June will actually use verifies as female.
+  bool get selectedFemaleVerified {
+    final sel = selectedVoice;
+    if (sel == null) return false;
+    return JuneVoiceIdentity.verifyVoice(
+              sel.voice.voiceId,
+              sel.voice.name,
+            ) ==
+          JuneVoiceGender.female;
+  }
+
   RankedVoice? get selectedVoice {
     if (_cachedVoices.isEmpty) return null;
     if (_voicePrefs.voiceId.isNotEmpty) {
@@ -343,7 +410,15 @@ class RyvoVoice {
         if (v.voice.voiceId == _voicePrefs.voiceId) return v;
       }
     }
-    return _cachedVoices.first;
+    // No user selection: prefer the verified female en-IN voice before
+    // falling back to the top-ranked voice.
+    final female = femaleVoiceForLang('en-IN');
+    return female ?? _cachedVoices.first;
+  }
+
+  Future<void> _savePrefs(VoicePrefs next) async {
+    _voicePrefs = next.copyWith();
+    await _prefs.setVoicePrefsJson(jsonEncode(_voicePrefs.toJson()));
   }
 
   Future<void> setPrefs(VoicePrefs next) async {

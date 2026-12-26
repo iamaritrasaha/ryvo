@@ -75,6 +75,7 @@ packages:
   board: !include ../boards/esp32-room1.yaml
   common: !include ../common/base.yaml
   relays: !include ../modules/relays.yaml
+  relay_leds: !include ../modules/relay_leds.yaml
   wall_switches: !include ../modules/wall_switches.yaml
   sensors: !include ../modules/sensors.yaml
   auto_mode: !include ../modules/auto_mode.yaml

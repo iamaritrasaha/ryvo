@@ -1,5 +1,6 @@
 import 'package:ryvo/core/routine_codec.dart' as rc;
 import 'package:ryvo/core/ryvo_constants.dart';
+import 'package:ryvo/data/room_state.dart';
 
 class JunePendingConfirm {
   const JunePendingConfirm({
@@ -24,15 +25,22 @@ class JuneConvMemory {
     List<int>? lastRelays,
     this.lastAction,
     List<int>? lastTimerRelays,
+    List<int>? lastLedChannels,
+    this.lastLedOnState,
+    this.lastSubject,
     this.pendingConfirm,
     Map<String, int>? lastVariant,
   }) : lastRelays = List<int>.of(lastRelays ?? const <int>[]),
        lastTimerRelays = List<int>.of(lastTimerRelays ?? const <int>[]),
+       lastLedChannels = List<int>.of(lastLedChannels ?? const <int>[]),
        lastVariant = Map<String, int>.of(lastVariant ?? const <String, int>{});
 
   List<int> lastRelays;
   String? lastAction;
   List<int> lastTimerRelays;
+  List<int> lastLedChannels;
+  bool? lastLedOnState; // true = ON colour, false = OFF colour
+  String? lastSubject; // 'relay' | 'led' | 'led_brightness' | 'led_sync' | 'auto_mode'
   JunePendingConfirm? pendingConfirm;
   Map<String, int> lastVariant;
 
@@ -40,6 +48,9 @@ class JuneConvMemory {
     lastRelays: lastRelays.where((i) => i >= 0 && i <= 7).toList(),
     lastAction: lastAction,
     lastTimerRelays: lastTimerRelays.where((i) => i >= 1 && i <= 9).toList(),
+    lastLedChannels: lastLedChannels.where((i) => i >= 0 && i <= 7).toList(),
+    lastLedOnState: lastLedOnState,
+    lastSubject: lastSubject,
     pendingConfirm: pendingConfirm?.copy(),
     lastVariant: lastVariant,
   );
@@ -60,12 +71,18 @@ class JuneAction {
     this.time,
     this.days,
     this.encoded,
+    this.flag,
+    this.value,
+    this.colorName,
   });
 
   final String type;
   // switch | all_switches | auto_mode | timer_set | timer_cancel |
   // timer_cancel_all | memory_add | memory_del | memory_del_last |
-  // routine_save | routine_delete | routine_run | routine_stop
+  // memory_correct | memory_recall_subject | memory_review_uncertain |
+  // routine_save | routine_delete | routine_run | routine_stop |
+  // relay_led_sync | relay_led_brightness | relay_led_map |
+  // relay_led_enabled | relay_led_color
   final int? idx;
   final String? actionStr; // turn_on | turn_off | toggle
   final int? target; // 1..8 or 9=all
@@ -78,6 +95,9 @@ class JuneAction {
   final String? time;
   final int? days;
   final String? encoded;
+  final bool? flag; // LED sync on | enabled | color isOn
+  final int? value; // LED brightness 0-100 | map mask 0-255 | packed 0x00RRGGBB
+  final String? colorName;
 }
 
 class JuneNluContext {
@@ -96,6 +116,12 @@ class JuneNluContext {
     this.mq2,
     this.motion,
     this.rssi,
+    this.fanThresh,
+    this.motionTimeout,
+    this.relayLed,
+    this.connStatus,
+    this.lastSeen,
+    this.gotAnyState,
     this.memories = const <String>[],
     this.routines = const <rc.RoutineDef?>[],
     this.runningRoutine,
@@ -115,9 +141,37 @@ class JuneNluContext {
   final double? mq2;
   final bool? motion;
   final double? rssi;
+  final double? fanThresh;
+  final double? motionTimeout;
+  final RelayLedConfig? relayLed;
+  final LiveConnStatus? connStatus;
+  final DateTime? lastSeen;
+  final bool? gotAnyState;
   final List<String> memories;
   final List<rc.RoutineDef?> routines;
   final ({int slot, String name})? runningRoutine;
+
+  bool get isDisconnected =>
+      connStatus == LiveConnStatus.offline ||
+      connStatus == LiveConnStatus.reconnecting;
+
+  bool get isStateStale =>
+      isDisconnected ||
+      (lastSeen != null &&
+          now.difference(lastSeen!) > RyvoConstants.sseStaleAfter);
+
+  String get staleNote {
+    if (connStatus == LiveConnStatus.offline) return 'ESP32 is offline';
+    if (connStatus == LiveConnStatus.reconnecting) {
+      return 'ESP32 is reconnecting';
+    }
+    final ls = lastSeen;
+    if (ls != null) {
+      final age = now.difference(ls).inSeconds;
+      if (age > 0) return 'last update was ${JuneNlu.formatDuration(age)} ago';
+    }
+    return 'reading may be stale';
+  }
 }
 
 class JuneNluResult {
@@ -208,7 +262,7 @@ abstract final class JuneNlu {
   static final RegExp _rTm = RegExp('\\b(?:for |of )?($_db)', caseSensitive: false);
   static final RegExp _rDb = RegExp(_db);
   static final RegExp _rLd = RegExp(
-    r"\b(?:turn|switch|put|flip|toggle|kill|shut|power|set|check|show|tell|list|cancel|stop|clear|remove|delete|repeat|do|don'?t|do not|never|leave|keep|what|which|is|are|how|any|temp|humid|press|motion|mq-?2|gas|smoke|wi-?fi|signal|diag|status|timer|auto|manual|time|date|help|on|off|just|instead|only|good ?night|bedtime|leaving)\b",
+    r"\b(?:turn|switch|put|flip|toggle|kill|shut|power|set|change|enable|disable|map|unmap|dim|brighten|increase|decrease|brightness|colou?r|check|show|tell|list|cancel|stop|clear|remove|delete|repeat|do|don'?t|do not|never|leave|keep|what|which|is|are|how|any|temp|humid|press|motion|mq-?2|gas|smoke|wi-?fi|signal|diag|status|timer|auto|manual|time|date|help|on|off|just|instead|only|good ?night|bedtime|leaving)\b",
   );
   static final RegExp _rNeg = RegExp(
     r"^not (?:the |my )?|\b(?:don'?t|do not|never|avoid|skip|no need to|(?:without|stop) turning|(?:would|can|could|will) you(?: mind)? not|please not)\b|\b(?:leave|keep) .+ (?:on|off|alone|be|running|as (?:it|they) (?:is|are))\b",
@@ -228,6 +282,241 @@ abstract final class JuneNlu {
       'indicator only, not a safety alarm, and controls nothing';
   static const String _dc = 'degrees Celsius';
   static const String _uv = 'unavailable';
+
+  /// Supported named colours for Relay LED ON/OFF slots (0x00RRGGBB).
+  static const Map<String, int> ledColors = <String, int>{
+    'red': 0xFF0000,
+    'green': 0x00FF00,
+    'blue': 0x0000FF,
+    'white': 0xFFFFFF,
+    'warm white': 0xFFD7A0,
+    'cool white': 0xF0F8FF,
+    'yellow': 0xFFFF00,
+    'amber': 0xFFBF00,
+    'orange': 0xFF8000,
+    'cyan': 0x00FFFF,
+    'aqua': 0x00FFFF,
+    'teal': 0x008080,
+    'magenta': 0xFF00FF,
+    'pink': 0xFF69B4,
+    'purple': 0x800080,
+    'violet': 0x8A2BE2,
+    'indigo': 0x4B0082,
+    'lime': 0x80FF00,
+    'gold': 0xFFD700,
+    'black': 0x000000,
+  };
+
+  /// Parses a colour name (or 'off' -> black in colour context) or hex
+  /// (`#RGB`, `#RRGGBB`, `0xRRGGBB`) into a packed 0x00RRGGBB integer.
+  static ({int rgb, String name})? parseLedColor(String raw) {
+    final s = _norm(raw).replaceAll(RegExp(r'[.!?,;:]+$'), '');
+    if (s.isEmpty) return null;
+    if (s == 'off') return (rgb: 0x000000, name: 'black');
+    final direct = ledColors[s];
+    if (direct != null) return (rgb: direct, name: s);
+    final hex6 = RegExp(r'^(?:#|0x)([0-9a-f]{6})$').firstMatch(s);
+    if (hex6 != null) {
+      final v = int.parse(hex6.group(1)!, radix: 16);
+      return (rgb: v, name: '#${hex6.group(1)!.toUpperCase()}');
+    }
+    final hex3 = RegExp(r'^#([0-9a-f]{3})$').firstMatch(s);
+    if (hex3 != null) {
+      final h = hex3.group(1)!;
+      final exp = '${h[0]}${h[0]}${h[1]}${h[1]}${h[2]}${h[2]}';
+      final v = int.parse(exp, radix: 16);
+      return (rgb: v, name: '#${exp.toUpperCase()}');
+    }
+    return null;
+  }
+
+  /// Formats a packed 0x00RRGGBB colour using actual known data only.
+  static String formatLedColor(int? rgb) {
+    if (rgb == null) return 'unknown';
+    final clamped = rgb & 0xFFFFFF;
+    final hex = '#${clamped.toRadixString(16).toUpperCase().padLeft(6, '0')}';
+    if (clamped == 0) return 'black/off ($hex)';
+    for (final e in ledColors.entries) {
+      if (e.value == clamped) return '${e.key} ($hex)';
+    }
+    return hex;
+  }
+
+  /// Concise, TTS-safe description of actual [RelayLedConfig] values.
+  /// Never invents defaults for null fields.
+  static String describeRelayLedConfig(
+    RelayLedConfig? led,
+    List<String> names, {
+    bool stale = false,
+    String? staleReason,
+    int? focusChannel,
+  }) {
+    final prefix = stale
+        ? 'Note: ${staleReason ?? 'data may be stale'} (stale), showing last known LED state. '
+        : '';
+    if (led == null) {
+      return '${prefix}LED configuration is unavailable because it has not been received from the board yet.';
+    }
+    if (focusChannel != null && focusChannel >= 0 && focusChannel < 8) {
+      final label = focusChannel < names.length
+          ? 'Relay ${focusChannel + 1} (${names[focusChannel]})'
+          : 'Relay ${focusChannel + 1}';
+      final mapped = led.mapMask == null
+          ? 'mapping unknown'
+          : (led.mapped(focusChannel) ? 'mapping enabled' : 'mapping disabled');
+      final onC = formatLedColor(led.onColors[focusChannel]);
+      final offC = formatLedColor(led.offColors[focusChannel]);
+      return '$prefix$label LED: $mapped, ON colour $onC, OFF colour $offC.';
+    }
+    final syncTxt = led.sync == null
+        ? 'unknown'
+        : (led.sync! ? 'on' : 'off');
+    final brTxt = led.brightness == null ? 'unknown' : '${led.brightness}%';
+    String mapTxt;
+    if (led.mapMask == null) {
+      mapTxt = 'mapping unknown';
+    } else {
+      final disabled = <String>[];
+      final enabled = <String>[];
+      for (var i = 0; i < 8; i++) {
+        if (led.mapped(i)) {
+          enabled.add('${i + 1}');
+        } else {
+          disabled.add('${i + 1}');
+        }
+      }
+      if (disabled.isEmpty) {
+        mapTxt = 'all 8 relays mapped (mask ${led.mapMask})';
+      } else if (enabled.isEmpty) {
+        mapTxt = 'all 8 LEDs disabled (mask 0)';
+      } else {
+        mapTxt =
+            'enabled for relays ${enabled.join(', ')}, disabled for relays ${disabled.join(', ')} (mask ${led.mapMask})';
+      }
+    }
+    final knownColors = <String>[];
+    var unknownCount = 0;
+    for (var i = 0; i < 8; i++) {
+      final onC = led.onColors[i];
+      final offC = led.offColors[i];
+      if (onC == null && offC == null) {
+        unknownCount++;
+      } else {
+        knownColors.add(
+          'R${i + 1} ON ${formatLedColor(onC)} / OFF ${formatLedColor(offC)}',
+        );
+      }
+    }
+    final colorTxt = knownColors.isEmpty
+        ? 'Per-LED colours are unknown (not yet received).'
+        : 'Colours: ${knownColors.join('; ')}${unknownCount > 0 ? '; $unknownCount channel(s) unknown' : ''}.';
+    return '${prefix}LED sync is $syncTxt, brightness is $brTxt, $mapTxt. $colorTxt';
+  }
+
+  static final RegExp _rLedChannel = RegExp(
+    r'\b(?:leds?|relays?|channels?|switch(?:es)?)\s*(?:number\s+|#\s*)?(\d+)\b|\br(\d+)\b|\b('
+    '${_ord.join('|')}|${_ordS.join('|')}'
+    r')\s+(?:leds?|relays?|channels?|switch(?:es)?)\b|\b(?:leds?|relays?)\s+('
+    '${_nw.join('|')}'
+    r')\b',
+  );
+
+  static ({int rgb, String name, String raw})? _findLedColorInClause(String c) {
+    // Check hex codes first.
+    final hx = RegExp(r'(#(?:[0-9a-f]{6}|[0-9a-f]{3})|0x[0-9a-f]{6})\b').firstMatch(c);
+    if (hx != null) {
+      final p = parseLedColor(hx.group(1)!);
+      if (p != null) return (rgb: p.rgb, name: p.name, raw: hx.group(1)!);
+    }
+    // Check multi-word colour names before single words ("warm white" before "white").
+    final sortedNames = ledColors.keys.toList()
+      ..sort((a, b) => b.length.compareTo(a.length));
+    for (final name in sortedNames) {
+      final re = RegExp('\\b${RegExp.escape(name)}\\b');
+      if (re.hasMatch(c)) {
+        return (rgb: ledColors[name]!, name: name, raw: name);
+      }
+    }
+    // Allow explicit "to off" / "colour off" / "color off" -> black.
+    if (RegExp(r'\b(?:colou?r\s+(?:to\s+)?off|to\s+off)\b').hasMatch(c)) {
+      return (rgb: 0, name: 'black', raw: 'off');
+    }
+    return null;
+  }
+
+  static ({
+    List<int> xs,
+    bool oor,
+    ({String t, String n, List<int> c})? ab,
+    bool hasPronoun,
+    bool mentionsRelay,
+    bool singularPronoun,
+  })
+  _resLedTargets(String c, List<String> ns) {
+    final xs = <int>[];
+    var oor = false;
+    ({String t, String n, List<int> c})? ab;
+
+    // Ranges like "leds 1 to 3" or "relays 2 to 4".
+    var w = c.replaceAllMapped(
+      RegExp(r'\b(?:leds?|relays?|channels?|switch(?:es)?)\s+(\d+)\s*(?:to|through|-)\s*(\d+)\b'),
+      (m) {
+        final a = int.parse(m.group(1)!);
+        final b = int.parse(m.group(2)!);
+        if (a < 1 || a > 8 || b < 1 || b > 8 || b < a) {
+          oor = true;
+        } else {
+          for (var i = a - 1; i < b; i++) {
+            xs.add(i);
+          }
+        }
+        return ' ' * m.group(0)!.length;
+      },
+    );
+
+    // Explicit "LED 5" / "Relay 3" / "3rd LED" / "Relay five".
+    for (final m in _rLedChannel.allMatches(w)) {
+      final d = m.group(1) ?? m.group(2);
+      final o = m.group(3) ?? m.group(4);
+      if (d != null) {
+        final n = int.parse(d);
+        if (n >= 1 && n <= 8) {
+          xs.add(n - 1);
+        } else {
+          oor = true;
+        }
+      } else if (o != null) {
+        final n = _numMap[o];
+        if (n != null && n >= 1 && n <= 8) xs.add(n - 1);
+      }
+    }
+    w = w.replaceAll(_rLedChannel, ' ');
+
+    // Also accept "Relay 1 and 2 LEDs" / custom names / light / fan / spare.
+    final base = _resB(w, ns);
+    xs.addAll(base.xs);
+    if (base.oor) oor = true;
+    ab = base.ab;
+
+    final seen = <int>{};
+    final unique = <int>[for (final x in xs) if (seen.add(x)) x];
+    final hasPronoun = RegExp(
+      r'\b(?:it|its|that|this|same|them|those)\b',
+    ).hasMatch(c);
+    final mentionsRelay = RegExp(r'\b(?:relays?|switch(?:es)?)\b').hasMatch(c);
+    final singularPronoun = RegExp(
+      r'\b(?:it|its|that|this|same)\b',
+    ).hasMatch(c) &&
+        !RegExp(r'\b(?:them|those|all|both)\b').hasMatch(c);
+    return (
+      xs: unique,
+      oor: oor,
+      ab: ab,
+      hasPronoun: hasPronoun,
+      mentionsRelay: mentionsRelay,
+      singularPronoun: singularPronoun,
+    );
+  }
 
   static const Map<String, List<String>> _v = <String, List<String>>{
     'empty': <String>['Listening.', 'Go ahead.', 'Ready.'],
@@ -984,7 +1273,11 @@ abstract final class JuneNlu {
       if (ctx.bmeConnected == false) {
         return 'BME280 is not connected, cannot read $k.';
       }
-      return v != null ? fmt(v) : '$k $_uv.';
+      if (v == null) return '$k $_uv (no reading received yet).';
+      if (ctx.isStateStale) {
+        return 'Last known $k was ${fmt(v).replaceFirst(RegExp(r'\.$'), '')}, but it is stale (${ctx.staleNote}).';
+      }
+      return fmt(v);
     }
 
     final cl = _norm(rawText);
@@ -1161,6 +1454,8 @@ abstract final class JuneNlu {
           pSay('negA');
         } else if (h(RegExp(r'\bauto(?:matic)? ?mode\b'))) {
           rep.add('Leaving auto mode as is.');
+        } else if (h(RegExp(r'\bleds?\b|\bbrightness\b|\bsync(?:hroni[sz]ation)?\b'))) {
+          rep.add('Leaving the LED settings as they are.');
         } else if (nt.xs.isNotEmpty) {
           neg.addAll(nt.xs);
           final x = nt.xs.first;
@@ -1198,6 +1493,43 @@ abstract final class JuneNlu {
       if (h(RegExp(r'\bwho (?:made|created|built|developed|wrote|programmed|coded|designed)\b.*\byou\b|\byour (?:maker|creator|developer|author|designer)\b|who made june\b'))) {
         pSay('madeBy');
         continue;
+      }
+      if (h(RegExp(r'\b(?:review|show|list|check|which)\b.*\buncertain\s+memor(?:y|ies)\b')) ||
+          h(RegExp(r'\buncertain\s+memor(?:y|ies)\b'))) {
+        actions.add(const JuneAction(type: 'memory_review_uncertain'));
+        rep.add('Checking uncertain memories.');
+        continue;
+      }
+      final corrM = RegExp(
+        r'\b(?:correct|update|edit|change)\s+(?:my\s+|the\s+)?memor(?:y|ies)(?:\s+about)?\s+(.+?)\s+(?:to|with)\s+(.+)$',
+        caseSensitive: false,
+      ).firstMatch(c);
+      if (corrM != null) {
+        final targetQ = _trm(corrM.group(1)!);
+        final nextVal = _trm(corrM.group(2)!);
+        if (targetQ.isNotEmpty && nextVal.isNotEmpty) {
+          actions.add(
+            JuneAction(
+              type: 'memory_correct',
+              name: targetQ,
+              text: nextVal.length > 300 ? nextVal.substring(0, 300) : nextVal,
+            ),
+          );
+          rep.add('Updating my memory about $targetQ.');
+          continue;
+        }
+      }
+      final recallSubjM = RegExp(
+        r'\b(?:what\s+do\s+you\s+(?:remember|know)\s+about|tell\s+me\s+what\s+you\s+remember\s+about|recall\s+(?:memories\s+)?about)\s+(.+)$',
+        caseSensitive: false,
+      ).firstMatch(c);
+      if (recallSubjM != null) {
+        final subj = _trm(recallSubjM.group(1)!);
+        if (subj.isNotEmpty) {
+          actions.add(JuneAction(type: 'memory_recall_subject', text: subj));
+          rep.add('Checking what I remember about $subj.');
+          continue;
+        }
       }
       if (h(RegExp(r'\bwhat do you (?:remember|know)\b')) ||
           h(RegExp(r'\bdo you remember\b')) ||
@@ -1523,11 +1855,438 @@ abstract final class JuneNlu {
         });
         continue;
       }
+      // -----------------------------------------------------------------
+      // Ryvo hardware/automation knowledge (read-only, zero actions).
+      // -----------------------------------------------------------------
+      if (h(RegExp(r'\b(?:what does|how does)\b.*\bled\s+sync(?:hroni[sz]ation)?\b|\bexplain\b.*\bhow\s+led\s+sync\b'))) {
+        rep.add(
+          'Relay LED Sync mirrors Relays 1 through 8 onto an 8-LED addressable strip every 150 milliseconds using each relay\'s actual state. '
+          'Each channel has independent ON and OFF colours, a mapping enable bit, and global brightness from 0 to 100 percent. '
+          'When sync is off or a channel is unmapped, its LED stays black. '
+          'Note that the strip data pin is kept unset as a sentinel in the board config until configured.',
+        );
+        continue;
+      }
+      if (h(RegExp(r"\b(?:how does|what does)\b.*\bauto(?:matic)?\s*mode\b|\bwhy\s+(?:didn'?t|did not|isn'?t|is not)\b.*\bfan\b.*\bauto"))) {
+        final amTxt = ctx.autoMode == null
+            ? 'unknown'
+            : (ctx.autoMode! ? 'on' : 'off');
+        final bmeTxt = ctx.bmeConnected == false
+            ? 'BME280 is not connected'
+            : (ctx.bmeConnected == true ? 'BME280 is connected' : 'BME280 status is unknown');
+        final threshTxt = ctx.fanThresh != null
+            ? '${ctx.fanThresh!.toStringAsFixed(1)} $_dc (off at ${(ctx.fanThresh! - 1.5).toStringAsFixed(1)} $_dc)'
+            : 'unknown threshold';
+        final motTxt = ctx.motionTimeout != null
+            ? formatDuration(ctx.motionTimeout!.round())
+            : 'unknown timeout';
+        final staleTail = ctx.isStateStale ? ' Note: ${ctx.staleNote}.' : '';
+        rep.add(
+          'Auto mode is currently $amTxt. When on, motion turns Relay 1 (Light) on and turns it off after the motion timeout ($motTxt), '
+          'and BME280 temperature turns Relay 2 (Fan) on at or above $threshTxt with 1.5 degree hysteresis, skipping readings older than 60 seconds. '
+          '$bmeTxt.$staleTail',
+        );
+        continue;
+      }
+      if (h(RegExp(r'\bwhat\s+happens\s+(?:if|when)\b.*\b(?:esp32|ryvo|board)\b.*\b(?:wi-?fi|disconnect|offline)'))) {
+        rep.add(
+          'If Wi-Fi drops, the ESP32 does not reboot (reboot timeout is 0 seconds). Local wall switches, timers, routines, and auto mode keep running on the board, '
+          'but remote app and voice commands cannot execute while it is disconnected.',
+        );
+        continue;
+      }
+      if (h(RegExp(r'\b(?:how do|what do)\b.*\bwall\s+switch(?:es)?\b'))) {
+        final mcpTxt = ctx.mcpConnected == true
+            ? 'MCP23017 is currently connected.'
+            : (ctx.mcpConnected == false
+                  ? 'MCP23017 is not connected right now.'
+                  : 'MCP23017 connection status is unknown.');
+        rep.add(
+          'Wall switches 1 through 8 read through the MCP23017 I2C expander and toggle Relays 1 through 8. '
+          'If the expander fails or during the first 5 seconds after boot, wall switch reads are ignored. $mcpTxt',
+        );
+        continue;
+      }
+
+      // -----------------------------------------------------------------
+      // Relay LED intelligence (sync, brightness, map, enable, ON/OFF
+      // colour, configuration explanation, follow-ups & clarification).
+      // -----------------------------------------------------------------
+      final isLedMention = h(
+        RegExp(
+          r'\bleds?\b|\bbrightness\b|\bsync(?:hroni[sz]ation)?\b|\bled\s+map\b|\bled\s+mask\b',
+        ),
+      );
+      final isLedFollowUpColor =
+          !isLedMention &&
+          h(RegExp(r'\b(?:colou?rs?|on\s+colou?r|off\s+colou?r)\b')) &&
+          (mem.lastSubject == 'led' || mem.lastLedChannels.isNotEmpty);
+      final isBareColorFollowUp =
+          !isLedMention &&
+          !isLedFollowUpColor &&
+          h(RegExp(r'^(?:make|change|set|paint|turn)\s+(?:it|that|this|the same(?: one)?)(?:\s+colou?r)?\s+(?:to\s+)?[a-z0-9#]+(?:\s+[a-z0-9]+)?$')) &&
+          _findLedColorInClause(c) != null;
+      final isBareBrightFollowUp =
+          !isLedMention &&
+          h(RegExp(r'^(?:make\s+(?:it|them|that|this)\s+(?:brighter|dimmer|darker)|brighter|dimmer|dim\s+(?:it|them|that|this)|turn\s+(?:it|them)\s+(?:up|down)|(?:increase|decrease|raise|lower)\s+(?:it|the\s+brightness))$'));
+
+      if (isLedMention || isLedFollowUpColor || isBareColorFollowUp || isBareBrightFollowUp) {
+        // Guard broad preference/hypothetical/advice statements so they
+        // never accidentally trigger LED hardware writes.
+        final isAdviceOrHypo = h(
+          RegExp(
+            r'^(?:should\s+i|would\s+it|could\s+(?:i|we)\s+hypothetically|what\s+(?:if|about)\b.*\b(?:should|would)\b|i\s+(?:love|like|hate|prefer|want\s+to\s+know|think)\b|my\s+favou?rite\b)',
+          ),
+        );
+        if (isAdviceOrHypo) {
+          rep.add('I will not change the LED settings from a question or preference. Tell me directly if you want me to change them.');
+          continue;
+        }
+        // Guard pure educational questions ("tell me about LED strips").
+        if (h(RegExp(r'\b(?:tell me about|what is a|what are)\b.*\bled\s+strips?\b'))) {
+          rep.add('Ryvo supports an 8-LED addressable strip synced 1-to-1 with Relays 1 through 8, with global sync, brightness, per-channel mapping, and independent ON and OFF colours.');
+          continue;
+        }
+
+        final isLedReadQ =
+            h(RegExp(r'\b(?:explain|describe|show|list|summary|summarize|status|config(?:uration)?|settings?|how\s+(?:is|are))\b')) &&
+            !h(RegExp(r'\b(?:set|change|make|turn|switch|enable|disable|map|unmap|dim|brighten|increase|decrease|raise|lower|paint|update)\b'));
+        final isSyncQ =
+            h(RegExp(r'\bsync(?:hroni[sz]ation)?\b')) &&
+            (hadQ || h(RegExp(r'^(?:is|are|check|what)\b'))) &&
+            !h(RegExp(r'\b(?:turn|switch|enable|disable|set|toggle|flip)\b'));
+        final isBrightQ =
+            h(RegExp(r'\bbrightness\b|\bhow\s+bright\b')) &&
+            (hadQ || h(RegExp(r'^(?:what|how|check|is|tell|show)\b'))) &&
+            !h(RegExp(r'\b(?:set|change|make|turn|dim|brighten|increase|decrease|raise|lower)\b|\d+\s*(?:%|percent)'));
+        final isMapQ =
+            h(RegExp(r'\b(?:map(?:ping)?|mask|enabled|mapped|disabled)\b')) &&
+            (hadQ || h(RegExp(r'^(?:is|are|what|which|check|show)\b'))) &&
+            !h(RegExp(r'\b(?:set|change|enable|disable|map|unmap|turn|switch)\b'));
+        final isColorQ =
+            (h(RegExp(r'\bcolou?rs?\b')) || h(RegExp(r'^what\s+about\b'))) &&
+            (hadQ || h(RegExp(r'^(?:what|which|check|show|tell)\b'))) &&
+            !h(RegExp(r'\b(?:set|change|make|paint|update|turn)\b'));
+
+        // 1) Read-only LED queries / explanation.
+        if (isBrightQ) {
+          mem.lastSubject = 'led_brightness';
+          final b = ctx.relayLed?.brightness;
+          if (b == null) {
+            rep.add('Current LED brightness is unavailable (not yet received from the board).');
+          } else if (ctx.isStateStale) {
+            rep.add('Last known LED brightness was $b%, but it is stale (${ctx.staleNote}).');
+          } else {
+            rep.add('Current LED brightness is $b%.');
+          }
+          continue;
+        }
+        if (isSyncQ) {
+          mem.lastSubject = 'led_sync';
+          final s = ctx.relayLed?.sync;
+          if (s == null) {
+            rep.add('LED synchronisation status is unavailable (not yet received from the board).');
+          } else if (ctx.isStateStale) {
+            rep.add('Last known LED synchronisation was ${s ? 'on' : 'off'}, but it is stale (${ctx.staleNote}).');
+          } else {
+            rep.add('LED synchronisation is ${s ? 'on' : 'off'}.');
+          }
+          continue;
+        }
+        if (isLedReadQ || isMapQ || isColorQ) {
+          final lt = _resLedTargets(c, ns);
+          if (lt.oor) {
+            rep.add('Room 1 only has relays 1 through 8 and LEDs 1 through 8.');
+            continue;
+          }
+          if (lt.ab != null) {
+            rep.add(_askA(lt.ab!));
+            continue;
+          }
+          int? focus;
+          if (lt.xs.length == 1) {
+            focus = lt.xs.first;
+            mem.lastLedChannels = <int>[focus];
+            mem.lastRelays = <int>[focus];
+          } else if (lt.hasPronoun && !lt.mentionsRelay && mem.lastLedChannels.length == 1) {
+            focus = mem.lastLedChannels.first;
+          } else if (lt.hasPronoun && lt.mentionsRelay && mem.lastRelays.length == 1) {
+            focus = mem.lastRelays.first;
+          }
+          mem.lastSubject = 'led';
+          rep.add(
+            describeRelayLedConfig(
+              ctx.relayLed,
+              ns,
+              stale: ctx.isStateStale,
+              staleReason: ctx.staleNote,
+              focusChannel: focus,
+            ),
+          );
+          continue;
+        }
+
+        // 2) Brightness (explicit percentage or relative brighter/dimmer).
+        final isBrightCmd =
+            isBareBrightFollowUp ||
+            h(RegExp(r'\b(?:brightness|brighter|dimmer|dim|brighten)\b')) ||
+            (h(RegExp(r'\b(?:increase|decrease|raise|lower)\b')) && h(RegExp(r'\bleds?\b')));
+        if (isBrightCmd) {
+          final isRelUp = h(RegExp(r'\b(?:brighter|brighten|increase|raise|turn.*up|more bright)\b'));
+          final isRelDown = h(RegExp(r'\b(?:dimmer|darker|decrease|lower|turn.*down|less bright)\b')) ||
+              (h(RegExp(r'\bdim\b')) && !h(RegExp(r'\bto\s+-?\d')));
+          final numM = RegExp(r'(?:to|at|brightness)\s+(-?\d+(?:\.\d+)?)\s*(?:%|percent)?\b|(-?\d+(?:\.\d+)?)\s*(?:%|percent)\b').firstMatch(c);
+
+          if ((isRelUp || isRelDown) && !h(RegExp(r'\bto\s+-?\d'))) {
+            if (isBareBrightFollowUp &&
+                mem.lastSubject != 'led' &&
+                mem.lastSubject != 'led_brightness' &&
+                mem.lastSubject != 'led_sync') {
+              rep.add('Do you mean the Relay LED strip brightness? Room lights are relay on or off only, so tell me if you want to adjust the LED brightness.');
+              continue;
+            }
+            if (ctx.isStateStale) {
+              rep.add('Current LED brightness is stale (${ctx.staleNote}), so I cannot adjust it relatively. Give me an exact percentage from 0 to 100.');
+              continue;
+            }
+            final cur = ctx.relayLed?.brightness;
+            if (cur == null) {
+              rep.add('Current LED brightness is unknown, so I cannot adjust it relatively. Give me an exact percentage from 0 to 100.');
+              continue;
+            }
+            final byM = RegExp(r'\bby\s+(\d+(?:\.\d+)?)\s*(?:%|percent)?\b').firstMatch(c);
+            final step = byM != null ? double.parse(byM.group(1)!).round() : 20;
+            final delta = isRelUp ? step : -step;
+            final next = (cur + delta).clamp(0, RyvoConstants.relayLedBrightnessMax);
+            if (next == cur) {
+              rep.add('LED brightness is already at $cur%.');
+              continue;
+            }
+            mem.lastSubject = 'led_brightness';
+            actions.add(JuneAction(type: 'relay_led_brightness', value: next));
+            rep.add('Setting LED brightness to $next%.');
+            continue;
+          }
+
+          int? targetPct;
+          if (numM != null) {
+            final rawN = numM.group(1) ?? numM.group(2);
+            final parsed = double.tryParse(rawN ?? '');
+            if (parsed != null) targetPct = parsed.round();
+          } else if (h(RegExp(r'\b(?:max(?:imum)?|full)\b'))) {
+            targetPct = 100;
+          } else if (h(RegExp(r'\b(?:half|mid(?:dle)?)\b'))) {
+            targetPct = 50;
+          } else if (h(RegExp(r'\b(?:min(?:imum)?|zero)\b'))) {
+            targetPct = 0;
+          }
+          if (targetPct == null) {
+            rep.add('What brightness percentage (0 to 100) should I set for the LEDs?');
+            continue;
+          }
+          if (targetPct < 0 || targetPct > RyvoConstants.relayLedBrightnessMax) {
+            rep.add('LED brightness must be between 0% and 100%.');
+            continue;
+          }
+          mem.lastSubject = 'led_brightness';
+          actions.add(JuneAction(type: 'relay_led_brightness', value: targetPct));
+          rep.add('Setting LED brightness to $targetPct%.');
+          continue;
+        }
+
+        // 3) Global LED synchronisation switch.
+        if (h(RegExp(r'\bsync(?:hroni[sz]ation|ing)?\b'))) {
+          final act = _getAct(c);
+          if (act == null) {
+            rep.add('Turn LED synchronisation on or off?');
+            continue;
+          }
+          mem.lastSubject = 'led_sync';
+          if (act == 'toggle') {
+            final cur = ctx.relayLed?.sync;
+            if (cur == null) {
+              rep.add('Current LED sync state is unknown. Say turn LED synchronisation on or off.');
+              continue;
+            }
+            actions.add(JuneAction(type: 'relay_led_sync', flag: !cur));
+            rep.add('Turning LED synchronisation ${!cur ? 'on' : 'off'}.');
+          } else {
+            final on = act == 'turn_on';
+            actions.add(JuneAction(type: 'relay_led_sync', flag: on));
+            rep.add('Turning LED synchronisation ${on ? 'on' : 'off'}.');
+          }
+          continue;
+        }
+
+        // 4) Whole LED map mask (`set LED map to 170`, `enable/disable all LED mappings`).
+        final mapNumM = RegExp(r'\b(?:led\s+)?(?:map|mask)(?:\s+value)?\s*(?:to|=|is)?\s*(-?\d+)\b').firstMatch(c);
+        if (mapNumM != null) {
+          final mask = int.tryParse(mapNumM.group(1)!);
+          if (mask == null || mask < 0 || mask > 255) {
+            rep.add('LED map mask must be a whole number from 0 to 255.');
+            continue;
+          }
+          mem.lastSubject = 'led';
+          actions.add(JuneAction(type: 'relay_led_map', value: mask));
+          rep.add('Setting LED map mask to $mask.');
+          continue;
+        }
+        if (h(RegExp(r'\b(?:all|every)\b.*\bled\s+(?:map(?:ping)?s?|links?)\b|\b(?:map|unmap)\s+all\s+(?:relays?|leds?)\b|\b(?:enable|disable)\s+all\s+leds?\b'))) {
+          final enableAll = !h(RegExp(r'\b(?:disable|unmap|off|clear|none)\b'));
+          final mask = enableAll ? 255 : 0;
+          mem.lastSubject = 'led';
+          actions.add(JuneAction(type: 'relay_led_map', value: mask));
+          rep.add(enableAll ? 'Enabling LED mapping for all 8 relays.' : 'Disabling LED mapping for all 8 relays.');
+          continue;
+        }
+
+        // 5) Colour configuration (independent ON and OFF slots).
+        final foundColor = _findLedColorInClause(c);
+        final hasExplicitOnSlot = h(RegExp(r'\bon\s+colou?rs?\b|\bon\s+state\b|\bwhen\s+(?:it(?:\x27s|s|\s+is)\s+)?on\b|\bled\s+on\b'));
+        final hasExplicitOffSlot = h(RegExp(r'\boff\s+colou?rs?\b|\boff\s+state\b|\bwhen\s+(?:it(?:\x27s|s|\s+is)\s+)?off\b|\bled\s+off\b'));
+        final looksLikeColorCmd =
+            foundColor != null ||
+            hasExplicitOnSlot ||
+            hasExplicitOffSlot ||
+            h(RegExp(r'\bcolou?rs?\b')) ||
+            h(RegExp(r'\b(?:set|change|make|paint|update)\b.*\bleds?\b.*\bto\s+[a-z0-9#]'));
+
+        if (looksLikeColorCmd && (foundColor != null || h(RegExp(r'\b(?:set|change|make|paint|update)\b.*\bto\s+')))) {
+          // Reject unknown colour names honestly instead of guessing.
+          if (foundColor == null) {
+            final rawColM = RegExp(r'\bto\s+([a-z0-9#][a-z0-9# ]{0,24})$').firstMatch(c);
+            final badCol = rawColM != null ? _trm(rawColM.group(1)!) : '';
+            if (badCol.isNotEmpty) {
+              rep.add(
+                'I do not recognise the LED colour "$badCol". Try red, green, blue, white, warm white, yellow, orange, amber, purple, cyan, pink, black, or a hex code like #00FF88.',
+              );
+              continue;
+            }
+          }
+          if (foundColor != null) {
+            if (isBareColorFollowUp &&
+                mem.lastSubject != 'led' &&
+                mem.lastSubject != 'led_brightness' &&
+                mem.lastSubject != 'led_sync') {
+              rep.add('Which relay LED should I change to ${foundColor.name}?');
+              continue;
+            }
+            final lt = _resLedTargets(c, ns);
+            if (lt.oor) {
+              rep.add('Room 1 only has relays 1 through 8 and LEDs 1 through 8.');
+              continue;
+            }
+            if (lt.ab != null) {
+              rep.add(_askA(lt.ab!));
+              continue;
+            }
+            List<int> chs = lt.xs;
+            if (chs.isEmpty && (lt.hasPronoun || isLedFollowUpColor || isBareColorFollowUp)) {
+              final primary = lt.mentionsRelay ? mem.lastRelays : mem.lastLedChannels;
+              final secondary = lt.mentionsRelay ? mem.lastLedChannels : mem.lastRelays;
+              final chosen = primary.isNotEmpty ? primary : secondary;
+              if (lt.singularPronoun && chosen.length > 1) {
+                rep.add('Which relay LED do you mean? ${_jn(chosen.map((x) => 'Relay ${x + 1} (${ns[x]})').toList())}.');
+                continue;
+              }
+              chs = List<int>.of(chosen);
+            }
+            if (chs.isEmpty) {
+              rep.add('Which relay LED should I change to ${foundColor.name}?');
+              continue;
+            }
+            final bool isOnSlot;
+            if (hasExplicitOffSlot && !hasExplicitOnSlot) {
+              isOnSlot = false;
+            } else if (hasExplicitOnSlot && !hasExplicitOffSlot) {
+              isOnSlot = true;
+            } else if (isBareColorFollowUp && mem.lastLedOnState != null) {
+              isOnSlot = mem.lastLedOnState!;
+            } else {
+              isOnSlot = true; // e.g. "Change Relay 1 LED to blue." -> ON colour.
+            }
+            mem.lastLedChannels = List<int>.of(chs);
+            mem.lastRelays = List<int>.of(chs);
+            mem.lastLedOnState = isOnSlot;
+            mem.lastSubject = 'led';
+            for (final ch in chs) {
+              actions.add(
+                JuneAction(
+                  type: 'relay_led_color',
+                  idx: ch,
+                  flag: isOnSlot,
+                  value: foundColor.rgb,
+                  colorName: foundColor.name,
+                ),
+              );
+            }
+            final slotLbl = isOnSlot ? 'ON' : 'OFF';
+            final namesLbl = _jn(chs.map((ch) => 'Relay ${ch + 1} (${ns[ch]})').toList());
+            rep.add('Setting $namesLbl LED $slotLbl colour to ${foundColor.name}.');
+            continue;
+          }
+        }
+
+        // 6) Per-relay LED mapping enable/disable (never flips the relay!).
+        final enableHit = h(RegExp(r'\b(?:enable|map|activate|turn\s+on|switch\s+on|link|on)\b'));
+        final disableHit = h(RegExp(r'\b(?:disable|unmap|deactivate|turn\s+off|switch\s+off|unlink|off)\b'));
+        if (enableHit || disableHit) {
+          final enabled = enableHit && !disableHit
+              ? true
+              : (disableHit && !enableHit
+                    ? false
+                    : c.lastIndexOf(RegExp(r'\b(?:enable|map|on)\b')) > c.lastIndexOf(RegExp(r'\b(?:disable|unmap|off)\b')));
+          final lt = _resLedTargets(c, ns);
+          if (lt.oor) {
+            rep.add('Room 1 only has relays 1 through 8 and LEDs 1 through 8.');
+            continue;
+          }
+          if (lt.ab != null) {
+            rep.add(_askA(lt.ab!));
+            continue;
+          }
+          List<int> chs = lt.xs;
+          if (chs.isEmpty && lt.hasPronoun) {
+            final primary = lt.mentionsRelay ? mem.lastRelays : mem.lastLedChannels;
+            final secondary = lt.mentionsRelay ? mem.lastLedChannels : mem.lastRelays;
+            final chosen = primary.isNotEmpty ? primary : secondary;
+            if (lt.singularPronoun && chosen.length > 1) {
+              rep.add('Which relay LED do you mean? ${_jn(chosen.map((x) => 'Relay ${x + 1} (${ns[x]})').toList())}.');
+              continue;
+            }
+            chs = List<int>.of(chosen);
+          }
+          if (chs.isEmpty) {
+            rep.add('Which relay LED should I ${enabled ? 'enable' : 'disable'}?');
+            continue;
+          }
+          mem.lastLedChannels = List<int>.of(chs);
+          mem.lastRelays = List<int>.of(chs);
+          mem.lastSubject = 'led';
+          for (final ch in chs) {
+            actions.add(JuneAction(type: 'relay_led_enabled', idx: ch, flag: enabled));
+          }
+          final namesLbl = _jn(chs.map((ch) => 'Relay ${ch + 1} (${ns[ch]})').toList());
+          rep.add('${enabled ? 'Enabling' : 'Disabling'} LED mapping for $namesLbl.');
+          continue;
+        }
+
+        // Unspecified LED request: clarify instead of guessing.
+        rep.add('What would you like me to do with the relay LEDs? You can control sync, brightness (0 to 100%), mapping per relay, or ON and OFF colours.');
+        continue;
+      }
       if (h(RegExp(r'\b(?:auto(?:matic)?|manual) ?mode\b'))) {
         final am = ctx.autoMode;
+        mem.lastSubject = 'auto_mode';
         if ((hadQ || h(RegExp(r'\b(?:is|status|check)\b'))) &&
             !h(RegExp(r'\b(?:turn|switch|enable|disable|set|toggle|flip)\b'))) {
-          rep.add(am == null ? 'Auto mode $_uv.' : 'Auto mode is ${am ? 'on' : 'off'}.');
+          if (am == null) {
+            rep.add('Auto mode status is $_uv (not yet received from the board).');
+          } else if (ctx.isStateStale) {
+            rep.add('Last known auto mode was ${am ? 'on' : 'off'}, but it is stale (${ctx.staleNote}).');
+          } else {
+            rep.add('Auto mode is ${am ? 'on' : 'off'}.');
+          }
         } else if (h(RegExp(r'\b(?:toggle|flip)\b'))) {
           actions.add(const JuneAction(type: 'auto_mode', actionStr: 'toggle'));
           rep.add('Toggling auto mode.');
@@ -1543,8 +2302,37 @@ abstract final class JuneNlu {
         continue;
       }
 
+      if (h(RegExp(r'\bfan\s+(?:temp(?:erature)?\s+)?threshold\b'))) {
+        final ft = ctx.fanThresh;
+        if (ft == null) {
+          rep.add('Fan temperature threshold is $_uv (not yet received from the board).');
+        } else if (ctx.isStateStale) {
+          rep.add('Last known fan temperature threshold was ${ft.toStringAsFixed(1)} $_dc, but it is stale (${ctx.staleNote}).');
+        } else {
+          rep.add('Fan temperature threshold is ${ft.toStringAsFixed(1)} $_dc (turns fan off at ${(ft - 1.5).toStringAsFixed(1)} $_dc).');
+        }
+        continue;
+      }
+      if (h(RegExp(r'\bmotion\s+(?:light\s+)?timeout\b'))) {
+        final mt = ctx.motionTimeout;
+        if (mt == null) {
+          rep.add('Motion light timeout is $_uv (not yet received from the board).');
+        } else if (ctx.isStateStale) {
+          rep.add('Last known motion light timeout was ${formatDuration(mt.round())}, but it is stale (${ctx.staleNote}).');
+        } else {
+          rep.add('Motion light timeout is ${formatDuration(mt.round())}.');
+        }
+        continue;
+      }
+
       if (h(RegExp(r'\b(?:mq-?2|mq 2|gas|smoke)\b'))) {
-        rep.add('${ctx.mq2 != null ? 'MQ-2 reads ${ctx.mq2!.toStringAsFixed(2)} volts.' : 'MQ-2 $_uv.'} Note: $_mqNote.');
+        if (ctx.mq2 == null) {
+          rep.add('MQ-2 reading is $_uv (no reading received yet). Note: $_mqNote.');
+        } else if (ctx.isStateStale) {
+          rep.add('Last known MQ-2 reading was ${ctx.mq2!.toStringAsFixed(2)} volts, but it is stale (${ctx.staleNote}). Note: $_mqNote.');
+        } else {
+          rep.add('MQ-2 reads ${ctx.mq2!.toStringAsFixed(2)} volts. Note: $_mqNote.');
+        }
         continue;
       }
       if (h(RegExp(r'\b(?:temp(?:erature)?|how (?:hot|warm|cold)|degrees)\b'))) {
@@ -1560,7 +2348,13 @@ abstract final class JuneNlu {
         continue;
       }
       if (h(RegExp(r'\b(?:motion|movement|pir|occupancy)\b'))) {
-        rep.add(ctx.motion == null ? 'Motion $_uv.' : (ctx.motion! ? 'Motion detected.' : 'No motion.'));
+        if (ctx.motion == null) {
+          rep.add('Motion status is $_uv (no reading received yet).');
+        } else if (ctx.isStateStale) {
+          rep.add('Last known motion state was ${ctx.motion! ? 'motion detected' : 'no motion'}, but it is stale (${ctx.staleNote}).');
+        } else {
+          rep.add(ctx.motion! ? 'Motion detected.' : 'No motion.');
+        }
         continue;
       }
       if (h(RegExp(r'\b(?:diag(?:nostic)?s?|hardware|health|bme(?:280)?|mcp(?:23017)?|wi-?fi|signal|rssi|sensors?)\b'))) {
@@ -1581,33 +2375,66 @@ abstract final class JuneNlu {
           if (ctx.bmeConnected == true && ctx.hum != null) b.add('${ctx.hum!.round()} percent humidity');
           b.add('${ctx.mq2 != null ? 'MQ-2 ${ctx.mq2!.toStringAsFixed(2)} volts, ' : ''}$_mqNote');
         }
+        if (ctx.isStateStale) {
+          b.add('Note: readings may be stale (${ctx.staleNote})');
+        }
         rep.add('${b.join('. ')}.');
         continue;
       }
 
-      if (h(RegExp(r"^(?:status|room status|summary|report)$|\b(?:what(?:'s|s| is) (?:on|off)|which (?:switches|relays) are (?:on|off)|anything on)\b"))) {
+      if (h(RegExp(r"^(?:status|room status|summary|report)$|\b(?:what(?:'s|s| is) (?:currently |now |right now )?(?:on|off)|which (?:switches|relays) are (?:currently |now |right now )?(?:on|off)|what (?:switches|relays) are (?:currently |now |right now )?(?:on|off)|anything (?:currently )?on|are any (?:switches|relays) (?:currently )?on|show (?:relay|switch) status)\b"))) {
         final on = <String>[];
         final off = <String>[];
+        final unk = <String>[];
         for (var x = 0; x < 8; x++) {
-          if (rl[x] == true) on.add(ns[x]);
-          if (rl[x] == false) off.add(ns[x]);
+          if (rl[x] == true) {
+            on.add(ns[x]);
+          } else if (rl[x] == false) {
+            off.add(ns[x]);
+          } else {
+            unk.add(ns[x]);
+          }
         }
         final known = on.length + off.length;
+        final stalePrefix = ctx.isStateStale
+            ? 'Note: ${ctx.staleNote}, showing last known state. '
+            : '';
+        final unkTail = unk.isNotEmpty && known > 0
+            ? ' Unknown: ${_jn(unk)}.'
+            : '';
         if (h(RegExp(r'\boff\b'))) {
-          rep.add(known == 0 ? 'Switch states $_uv.' : (off.isNotEmpty ? 'Off: ${_jn(off)}.' : 'All known on.'));
+          rep.add(
+            known == 0
+                ? '${stalePrefix}Switch states $_uv (not yet received from the board).'
+                : (off.isNotEmpty
+                      ? '${stalePrefix}Off: ${_jn(off)}.$unkTail'
+                      : '${stalePrefix}All known relays are on.$unkTail'),
+          );
         } else if (h(RegExp(r'\bon\b'))) {
-          rep.add(known == 0 ? 'Switch states $_uv.' : (on.isNotEmpty ? 'On: ${_jn(on)}.' : 'All switches off.'));
+          rep.add(
+            known == 0
+                ? '${stalePrefix}Switch states $_uv (not yet received from the board).'
+                : (on.isNotEmpty
+                      ? '${stalePrefix}On: ${_jn(on)}.$unkTail'
+                      : '${stalePrefix}All known switches are off.$unkTail'),
+          );
         } else {
+          final led = ctx.relayLed;
           final p = <String>[
-            known == 0 ? 'Switch states $_uv' : (on.isNotEmpty ? 'On: ${_jn(on)}' : 'All switches off'),
+            known == 0
+                ? 'Switch states $_uv'
+                : (on.isNotEmpty ? 'On: ${_jn(on)}' : 'All known switches off'),
+            if (unk.isNotEmpty && known > 0) 'unknown: ${_jn(unk)}',
             if (ctx.autoMode != null) 'auto mode is ${ctx.autoMode! ? 'on' : 'off'}',
             if (ctx.bmeConnected == false)
               'BME280 is not connected'
             else if (ctx.temp != null)
               '${ctx.temp!.toStringAsFixed(1)} $_dc',
+            if (led?.sync != null) 'LED sync is ${led!.sync! ? 'on' : 'off'}',
+            if (led?.brightness != null) 'LED brightness ${led!.brightness}%',
             if (tm.isNotEmpty) '${tm.length} timer${tm.length == 1 ? '' : 's'} active',
           ];
-          rep.add('${p.join('. ')}.');
+          rep.add('$stalePrefix${p.join('. ')}.');
         }
         continue;
       }
@@ -1623,8 +2450,20 @@ abstract final class JuneNlu {
           rep.add(_askA(tgt.ab!));
         } else {
           mem.lastRelays = List<int>.of(tgt.xs);
-          rep.add('${tgt.xs.map((x) => '${ns[x]} is ${rl[x] == true ? 'on' : (rl[x] == false ? 'off' : _uv)}').join(', ')}.');
+          mem.lastSubject = 'relay';
+          final stalePrefix = ctx.isStateStale
+              ? 'Note: ${ctx.staleNote}. Last known: '
+              : '';
+          rep.add('$stalePrefix${tgt.xs.map((x) => '${ns[x]} is ${rl[x] == true ? 'on' : (rl[x] == false ? 'off' : _uv)}').join(', ')}.');
         }
+        continue;
+      }
+      if (isQ && tgt.pro && mem.lastRelays.isNotEmpty && h(RegExp(r'^what\s+about\b'))) {
+        final stalePrefix = ctx.isStateStale
+            ? 'Note: ${ctx.staleNote}. Last known: '
+            : '';
+        mem.lastSubject = 'relay';
+        rep.add('$stalePrefix${mem.lastRelays.map((x) => '${ns[x]} is ${rl[x] == true ? 'on' : (rl[x] == false ? 'off' : _uv)}').join(', ')}.');
         continue;
       }
       if (tgt.oor || tgt.ab != null || tgt.bad) {
@@ -1639,6 +2478,7 @@ abstract final class JuneNlu {
           } else if (act == 'turn_off') {
             aSw('turn_off');
             sL(_all, 'all_off');
+            mem.lastSubject = 'relay';
             pSay('allOff');
           } else {
             rep.add('I can turn all off or ask before all on.');
@@ -1658,6 +2498,7 @@ abstract final class JuneNlu {
           sw(x, act);
         }
         sL(ef, act);
+        mem.lastSubject = 'relay';
         final e = tgt.ex.isNotEmpty ? ' except ${_nof(tgt.ex, ns)}' : '';
         final n = tgt.ex.isNotEmpty && ef.length == 8 - tgt.ex.length ? 'everything' : _nof(ef, ns);
         if (act == 'toggle') {

@@ -114,6 +114,13 @@ class _MemSecrets implements SecretStore {
   Future<void> deleteGeminiKey() async => gk = null;
   @override
   Future<void> deletePairKeyHex() async => pk = null;
+  String? junePass;
+  @override
+  Future<String?> readJunePrincipalPasscode() async => junePass;
+  @override
+  Future<void> writeJunePrincipalPasscode(String p) async => junePass = p;
+  @override
+  Future<void> deleteJunePrincipalPasscode() async => junePass = null;
   @override
   Future<void> deletePassword() async => pw = null;
   @override
@@ -349,14 +356,21 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Camera permission denied'), findsOneWidget);
-    expect(find.text('Type code instead'), findsOneWidget);
+    expect(find.text('TYPE THE CODE INSTEAD'), findsOneWidget);
+    expect(find.textContaining('AES'), findsNothing);
   });
 
-  testWidgets('PairWizardScreen renders AP/LAN switch, QR scan, and encrypted Wi-Fi label', (tester) async {
+  testWidgets('PairWizardScreen walks step-by-step with Advanced hotspot and zero AES wording', (tester) async {
+    tester.view.physicalSize = const Size(412, 915);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
     SharedPreferences.setMockInitialValues(<String, Object>{});
     final prefs = await RyvoPrefs.load();
     await tester.pumpWidget(
       MaterialApp(
+        theme: ThemeData.dark(),
         home: PairWizardScreen(
           prefs: prefs,
           secrets: _MemSecrets(),
@@ -365,7 +379,55 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Scan QR code (uses camera only now)'), findsOneWidget);
-    expect(find.text('HOME WI-FI (SENT ENCRYPTED VIA AES-256-GCM)'), findsOneWidget);
+
+    // Header stays top-aligned (no dead vertical gap on tall screens).
+    expect(tester.getTopLeft(find.text('RYVO')).dy, lessThan(60));
+
+    // Step 1: Scan QR + small "Add a second phone" link + "Type the code instead"
+    expect(find.text('Scan the pairing QR code'), findsOneWidget);
+    expect(find.text('SCAN QR CODE'), findsOneWidget);
+    expect(find.text('Type the code instead'), findsOneWidget);
+    expect(find.text('Add a second phone'), findsOneWidget);
+    expect(find.textContaining('AES'), findsNothing);
+
+    // Step 1b: Type the code instead
+    await tester.tap(find.text('Type the code instead'));
+    await tester.pumpAndSettle();
+    expect(find.text('Type the setup code'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).first, '23456789ABCDEFGHJKMN');
+    await tester.tap(find.text('CONTINUE TO WI-FI'));
+    await tester.pumpAndSettle();
+
+    // Step 2: Choose Wi-Fi, hotspot address hidden under collapsed Advanced, no AES wording
+    expect(find.text('Choose your Wi-Fi'), findsOneWidget);
+    expect(find.textContaining('AES'), findsNothing);
+    expect(find.text('SETUP HOTSPOT ADDRESS'), findsNothing);
+    await tester.tap(find.text('ADVANCED'));
+    await tester.pumpAndSettle();
+    expect(find.text('SETUP HOTSPOT ADDRESS'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).first, 'Home-WiFi');
+    await tester.ensureVisible(find.text('CONTINUE'));
+    await tester.tap(find.text('CONTINUE'));
+    await tester.pumpAndSettle();
+
+    // Step 3: Name this phone + presets
+    expect(find.text('Name this phone'), findsOneWidget);
+    expect(find.text('Bedroom'), findsOneWidget);
+    expect(find.text('PAIR PHONE'), findsOneWidget);
+    expect(find.textContaining('AES'), findsNothing);
+
+    // Back out to Step 1 and verify small "Add a second phone" link switches mode
+    await tester.tap(find.byTooltip('Back'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Back'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Back'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Add a second phone'));
+    await tester.tap(find.text('Add a second phone'));
+    await tester.pumpAndSettle();
+    expect(find.text('Join from a paired phone'), findsOneWidget);
+    expect(find.text('1. CODE'), findsOneWidget);
+    expect(find.textContaining('AES'), findsNothing);
   });
 }

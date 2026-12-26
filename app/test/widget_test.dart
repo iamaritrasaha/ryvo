@@ -24,6 +24,13 @@ class _MemorySecretStore implements SecretStore {
   Future<void> deleteGeminiKey() async => geminiKey = null;
   @override
   Future<void> deletePairKeyHex() async => pairKey = null;
+  String? junePass;
+  @override
+  Future<String?> readJunePrincipalPasscode() async => junePass;
+  @override
+  Future<void> writeJunePrincipalPasscode(String p) async => junePass = p;
+  @override
+  Future<void> deleteJunePrincipalPasscode() async => junePass = null;
   @override
   Future<void> deletePassword() async => password = null;
   @override
@@ -185,6 +192,10 @@ void main() {
         ),
       );
       await ctrl.boot();
+      await tester.pumpAndSettle();
+
+      // Lower the arc to reveal the Ryvo connect & sign-in panel.
+      await tester.tap(find.byKey(const ValueKey<String>('arc-hit-lower')));
       await tester.pumpAndSettle();
 
       await tester.tap(find.text('Ryvo Room 1'));
@@ -429,4 +440,44 @@ void main() {
       expect(timerPosts, isEmpty);
     },
   );
+
+  testWidgets('Launch splash holds for at least 1.6s before transitioning', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final prefs = await RyvoPrefs.load();
+    final ctrl = RyvoSessionController(
+      prefs: prefs,
+      secrets: _MemorySecretStore(),
+      api: RyvoApiClient(
+        httpClient: MockClient((_) async => http.Response('{}', 401)),
+      ),
+      discovery: _FakeDiscovery(),
+    );
+
+    await tester.pumpWidget(
+      RyvoApp(
+        controller: ctrl,
+        enableRoomTimers: false,
+        minSplashDuration: const Duration(milliseconds: 1600),
+      ),
+    );
+    await ctrl.boot();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.byKey(const ValueKey<String>('gate-boot')), findsOneWidget);
+    final rot1 = tester.widget<RotationTransition>(
+      find.byType(RotationTransition).first,
+    ).turns.value;
+    await tester.pump(const Duration(milliseconds: 600));
+    final rot2 = tester.widget<RotationTransition>(
+      find.byType(RotationTransition).first,
+    ).turns.value;
+    expect(rot2, isNot(equals(rot1)));
+    expect(find.byKey(const ValueKey<String>('arc-hit-upper')), findsNothing);
+
+    await tester.pump(const Duration(milliseconds: 900));
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.byKey(const ValueKey<String>('arc-hit-upper')), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('arc-hit-lower')), findsOneWidget);
+  });
 }

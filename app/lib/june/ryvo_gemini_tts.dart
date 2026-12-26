@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:ryvo/core/local_http_policy.dart';
 import 'package:ryvo/data/secure_store.dart';
+import 'package:ryvo/june/june_voice_identity.dart';
 import 'package:ryvo/june/ryvo_memory.dart';
 
 class GeminiTtsVoiceOption {
@@ -22,9 +23,13 @@ class GeminiTtsVoiceOption {
 }
 
 class GeminiTtsPrefs {
+  // June's Gemini voice is her identity: the default is the verified
+  // female `Gacrux` (documented female, mature, calm), and stored names
+  // are always sanitized against the all-female registry — a corrupted
+  // or hand-edited preference can never make June use a male voice.
   const GeminiTtsPrefs({
     this.enabled = false,
-    this.voiceName = 'Aoede',
+    this.voiceName = JuneVoiceIdentity.geminiDefaultVoice,
     this.model = RyvoGeminiTtsClient.defaultModel,
   });
 
@@ -35,7 +40,9 @@ class GeminiTtsPrefs {
   GeminiTtsPrefs copyWith({bool? enabled, String? voiceName, String? model}) =>
       GeminiTtsPrefs(
         enabled: enabled ?? this.enabled,
-        voiceName: voiceName ?? this.voiceName,
+        voiceName: JuneVoiceIdentity.sanitizeGeminiVoice(
+          voiceName ?? this.voiceName,
+        ),
         model: model ?? this.model,
       );
 
@@ -47,13 +54,15 @@ class GeminiTtsPrefs {
 
   static GeminiTtsPrefs fromJson(Object? raw) {
     if (raw is! Map) return const GeminiTtsPrefs();
-    final rawVoice = raw['voiceName'] is String ? raw['voiceName'] as String : 'Aoede';
+    final rawVoice = raw['voiceName'] is String
+        ? raw['voiceName'] as String
+        : JuneVoiceIdentity.geminiDefaultVoice;
     final rawModel = raw['model'] is String
         ? raw['model'] as String
         : RyvoGeminiTtsClient.defaultModel;
     return GeminiTtsPrefs(
       enabled: raw['enabled'] == true,
-      voiceName: rawVoice.isNotEmpty ? rawVoice : 'Aoede',
+      voiceName: JuneVoiceIdentity.sanitizeGeminiVoice(rawVoice),
       model: RyvoGeminiTtsClient.sanitizeModelId(rawModel),
     );
   }

@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:ryvo/core/ryvo_constants.dart';
 import 'package:ryvo/core/ryvo_theme.dart';
 import 'package:ryvo/core/switch_config_codec.dart';
+import 'package:ryvo/data/room_state.dart';
 import 'package:ryvo/data/ryvo_sources.dart';
 import 'package:ryvo/data/ryvo_wifi_client.dart';
 import 'package:ryvo/state/ryvo_room_controller.dart';
@@ -272,6 +273,8 @@ class _RyvoSettingsSheetState extends State<RyvoSettingsSheet> {
                       const SizedBox(height: 14),
                       _buildSwitchesSection(c),
                       const SizedBox(height: 14),
+                      _buildRelayLedSection(c),
+                      const SizedBox(height: 14),
                       _buildDataSourcesSection(c),
                       const SizedBox(height: 14),
                       _buildWifiSection(c),
@@ -296,8 +299,94 @@ class _RyvoSettingsSheetState extends State<RyvoSettingsSheet> {
     );
   }
 
-  Widget _buildAppearanceSection(RyvoColors c) {
-    final mode = widget.session.themeMode;
+  // -------------------------------------------------------------------
+  // Relay LED Synchronisation: per-LED ON/OFF colours, mapping enable,
+  // global sync and brightness. Writes go through the authenticated
+  // room controller capability methods only.
+  // -------------------------------------------------------------------
+  Widget _buildRelayLedSection(RyvoColors c) {
+    final led = widget.room.state.relayLed;
+    return _SectionCard(
+      title: 'Relay LED Sync',
+      badge: led == null
+          ? 'Not detected'
+          : (led.sync == true ? 'Synced' : 'Off'),
+      badgeColor: led == null
+          ? c.ink3
+          : (led.sync == true ? c.ok : c.warn),
+      child: led == null
+          ? Text(
+              'Relay LED entities were not reported by this board. The '
+              'feature needs firmware with modules/relay_leds.yaml.',
+              style: TextStyle(fontSize: 12, height: 1.35, color: c.ink3),
+            )
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Text(
+                  'Each LED mirrors its relay. Colours, mapping and '
+                  'brightness are saved to Ryvo NVS and survive reboots.',
+                  style: TextStyle(fontSize: 12, height: 1.35, color: c.ink3),
+                ),
+                const SizedBox(height: 10),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  title: Text(
+                    'Synchronise LEDs with relays',
+                    style: TextStyle(fontSize: 13, color: c.ink),
+                  ),
+                  value: led.sync == true,
+                  activeThumbColor: c.accent,
+                  onChanged: (on) => widget.room.setRelayLedSync(on: on),
+                ),
+                const SizedBox(height: 2),
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Text(
+                        'BRIGHTNESS ${led.brightness ?? 100}%',
+                        style: RyvoTheme.monoBase.copyWith(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w700,
+                          color: c.ink2,
+                        ),
+                      ),
+                    ),
+                    _LedStepButton(
+                      icon: Icons.remove,
+                      onTap: () => widget.room.setRelayLedBrightness(
+                        ((led.brightness ?? 100) - 5)
+                            .clamp(0, RyvoConstants.relayLedBrightnessMax),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    _LedStepButton(
+                      icon: Icons.add,
+                      onTap: () => widget.room.setRelayLedBrightness(
+                        ((led.brightness ?? 100) + 5)
+                            .clamp(0, RyvoConstants.relayLedBrightnessMax),
+                      ),
+                    ),
+                  ],
+                ),
+                const Divider(height: 16),
+                for (var i = 0; i < RyvoConstants.switchCount; i++) ...<Widget>[
+                  _RelayLedRow(
+                    channel: i,
+                    name: widget.room.state.names[i],
+                    config: led,
+                    room: widget.room,
+                  ),
+                  if (i != RyvoConstants.switchCount - 1)
+                    const SizedBox(height: 6),
+                ],
+              ],
+            ),
+    );
+  }
+
+  Widget _buildAppearanceSection(RyvoColors c) {    final mode = widget.session.themeMode;
     return _SectionCard(
       title: 'Appearance',
       badge: switch (mode) {
@@ -487,34 +576,70 @@ class _RyvoSettingsSheetState extends State<RyvoSettingsSheet> {
           Row(
             children: <Widget>[
               Expanded(
-                child: TextField(
-                  controller: _latCtrl,
-                  keyboardType: const TextInputType.numberWithOptions(
-                    signed: true,
-                    decimal: true,
-                  ),
-                  style: RyvoTheme.monoBase.copyWith(fontSize: 12.5, color: c.ink),
-                  decoration: const InputDecoration(
-                    labelText: 'Latitude',
-                    hintText: '22.5726',
-                    isDense: true,
-                  ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      'LATITUDE',
+                      style: RyvoTheme.monoBase.copyWith(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.7,
+                        color: c.ink3,
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    TextField(
+                      controller: _latCtrl,
+                      keyboardType: const TextInputType.numberWithOptions(
+                        signed: true,
+                        decimal: true,
+                      ),
+                      style: RyvoTheme.monoBase.copyWith(
+                        fontSize: 12.5,
+                        color: c.ink,
+                      ),
+                      decoration: const InputDecoration(
+                        hintText: '22.5726',
+                        isDense: true,
+                        contentPadding: EdgeInsets.fromLTRB(12, 11, 12, 11),
+                      ),
+                    ),
+                  ],
                 ),
               ),
               const SizedBox(width: 8),
               Expanded(
-                child: TextField(
-                  controller: _lonCtrl,
-                  keyboardType: const TextInputType.numberWithOptions(
-                    signed: true,
-                    decimal: true,
-                  ),
-                  style: RyvoTheme.monoBase.copyWith(fontSize: 12.5, color: c.ink),
-                  decoration: const InputDecoration(
-                    labelText: 'Longitude',
-                    hintText: '88.3639',
-                    isDense: true,
-                  ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      'LONGITUDE',
+                      style: RyvoTheme.monoBase.copyWith(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.7,
+                        color: c.ink3,
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    TextField(
+                      controller: _lonCtrl,
+                      keyboardType: const TextInputType.numberWithOptions(
+                        signed: true,
+                        decimal: true,
+                      ),
+                      style: RyvoTheme.monoBase.copyWith(
+                        fontSize: 12.5,
+                        color: c.ink,
+                      ),
+                      decoration: const InputDecoration(
+                        hintText: '88.3639',
+                        isDense: true,
+                        contentPadding: EdgeInsets.fromLTRB(12, 11, 12, 11),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ],
@@ -752,13 +877,25 @@ class _RyvoSettingsSheetState extends State<RyvoSettingsSheet> {
               ),
           ],
           const SizedBox(height: 8),
+          Text(
+            'NETWORK NAME (SSID)',
+            style: RyvoTheme.monoBase.copyWith(
+              fontSize: 10,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.7,
+              color: c.ink3,
+            ),
+          ),
+          const SizedBox(height: 5),
           TextField(
             controller: _wifiSsidCtrl,
             enabled: !_wifi.connecting,
             autocorrect: false,
+            style: RyvoTheme.monoBase.copyWith(fontSize: 12.5, color: c.ink),
             decoration: const InputDecoration(
-              labelText: 'Network Name (SSID)',
+              hintText: 'Enter Wi-Fi SSID',
               isDense: true,
+              contentPadding: EdgeInsets.fromLTRB(12, 11, 12, 11),
             ),
             onChanged: (_) => setState(() => _wifiLocked = false),
           ),
@@ -774,23 +911,49 @@ class _RyvoSettingsSheetState extends State<RyvoSettingsSheet> {
                 ? null
                 : (v) => setState(() => _wifiHidden = v ?? false),
           ),
+          Text(
+            'WI-FI PASSWORD',
+            style: RyvoTheme.monoBase.copyWith(
+              fontSize: 10,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.7,
+              color: c.ink3,
+            ),
+          ),
+          const SizedBox(height: 5),
           TextField(
             controller: _wifiPassCtrl,
             enabled: !_wifi.connecting,
             obscureText: _obscureWifi,
             autocorrect: false,
             enableSuggestions: false,
+            style: RyvoTheme.monoBase.copyWith(fontSize: 12.5, color: c.ink),
             decoration: InputDecoration(
-              labelText: 'Wi-Fi Password',
               hintText: 'Blank for open network',
               isDense: true,
-              suffixIcon: TextButton(
-                onPressed: () => setState(() => _obscureWifi = !_obscureWifi),
-                child: Text(
-                  _obscureWifi ? 'SHOW' : 'HIDE',
-                  style: RyvoTheme.monoBase.copyWith(
-                    fontSize: 10,
-                    color: c.ink3,
+              contentPadding: const EdgeInsets.fromLTRB(12, 11, 12, 11),
+              suffixIconConstraints: const BoxConstraints(
+                minWidth: 0,
+                minHeight: 0,
+              ),
+              suffixIcon: Padding(
+                padding: const EdgeInsets.only(right: 10),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(4),
+                  onTap: () => setState(() => _obscureWifi = !_obscureWifi),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 4,
+                    ),
+                    child: Text(
+                      _obscureWifi ? 'SHOW' : 'HIDE',
+                      style: RyvoTheme.monoBase.copyWith(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: c.accent,
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -1034,6 +1197,256 @@ class _MiniInfo extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------
+// Relay LED Sync: one row per relay with ON/OFF colour swatches and a
+// mapping toggle, plus the shared preset palette. All writes go
+// through the authenticated room-controller capability methods.
+// ---------------------------------------------------------------------
+
+/// Packed 0x00RRGGBB firmware value -> Flutter colour.
+Color _ledPackedToColor(int packed) {
+  return Color(0xFF000000 | (packed & 0xFFFFFF));
+}
+
+class _LedStepButton extends StatelessWidget {
+  const _LedStepButton({required this.icon, required this.onTap});
+
+  final IconData icon;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = RyvoColors.of(context);
+    return SizedBox(
+      width: 32,
+      height: 32,
+      child: OutlinedButton(
+        onPressed: onTap,
+        style: OutlinedButton.styleFrom(
+          padding: EdgeInsets.zero,
+          minimumSize: const Size(0, 32),
+          side: BorderSide(color: c.lineStrong),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+        ),
+        child: Icon(icon, size: 15, color: c.ink2),
+      ),
+    );
+  }
+}
+
+class _LedColorSwatch extends StatelessWidget {
+  const _LedColorSwatch({
+    required this.label,
+    required this.packed,
+    required this.onTap,
+  });
+
+  final String label;
+  final int packed;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = RyvoColors.of(context);
+    return InkWell(
+      borderRadius: BorderRadius.circular(7),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+        decoration: BoxDecoration(
+          color: c.tile,
+          borderRadius: BorderRadius.circular(7),
+          border: Border.all(color: c.lineStrong),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Container(
+              width: 13,
+              height: 13,
+              decoration: BoxDecoration(
+                color: _ledPackedToColor(packed),
+                borderRadius: BorderRadius.circular(4),
+                border: Border.all(color: c.lineStrong),
+              ),
+            ),
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: RyvoTheme.monoBase.copyWith(
+                fontSize: 9,
+                fontWeight: FontWeight.w700,
+                color: c.ink2,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _RelayLedRow extends StatelessWidget {
+  const _RelayLedRow({
+    required this.channel,
+    required this.name,
+    required this.config,
+    required this.room,
+  });
+
+  final int channel;
+  final String name;
+  final RelayLedConfig config;
+  final RyvoRoomController room;
+
+  Future<void> _pickColor(BuildContext context, {required bool on}) async {
+    final current =
+        (on ? config.onColors[channel] : config.offColors[channel]) ??
+            (on ? 0x00FF00 : 0x000000);
+    final picked = await showDialog<int>(
+      context: context,
+      builder: (ctx) => _RelayLedPaletteDialog(
+        title: 'LED ${channel + 1} ${on ? 'ON' : 'OFF'} colour',
+        current: current,
+      ),
+    );
+    if (picked != null && context.mounted) {
+      await room.setRelayLedColor(channel, on: on, rgb: picked);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = RyvoColors.of(context);
+    final mapped = config.mapped(channel);
+    return Opacity(
+      opacity: config.sync == true ? 1.0 : 0.45,
+      child: Row(
+        children: <Widget>[
+          SizedBox(
+            width: 24,
+            child: Text(
+              '0${channel + 1}',
+              style:
+                  RyvoTheme.monoBase.copyWith(fontSize: 10.5, color: c.ink3),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              name,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 13, color: c.ink),
+            ),
+          ),
+          _LedColorSwatch(
+            label: 'ON',
+            packed: config.onColors[channel] ?? 0x00FF00,
+            onTap: () => _pickColor(context, on: true),
+          ),
+          const SizedBox(width: 6),
+          _LedColorSwatch(
+            label: 'OFF',
+            packed: config.offColors[channel] ?? 0x000000,
+            onTap: () => _pickColor(context, on: false),
+          ),
+          const SizedBox(width: 8),
+          SizedBox(
+            width: 32,
+            height: 32,
+            child: OutlinedButton(
+              onPressed: () =>
+                  room.setRelayLedEnabled(channel, enabled: !mapped),
+              style: OutlinedButton.styleFrom(
+                padding: EdgeInsets.zero,
+                minimumSize: const Size(0, 32),
+                backgroundColor: mapped ? c.accentSoft : c.tile,
+                side: BorderSide(color: mapped ? c.accent : c.lineStrong),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(8),
+                ),
+              ),
+              child: Icon(
+                mapped ? Icons.lightbulb : Icons.lightbulb_outline,
+                size: 16,
+                color: mapped ? c.accent : c.ink3,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Preset palette for one LED colour in the app's dialog style.
+/// Pops with the picked packed 0x00RRGGBB value, or null on cancel.
+class _RelayLedPaletteDialog extends StatelessWidget {
+  const _RelayLedPaletteDialog({required this.title, required this.current});
+
+  final String title;
+  final int current;
+
+  static const List<int> _presets = <int>[
+    0x000000, // off / black
+    0xFFFFFF, // white
+    0xFF0000, // red
+    0xFF6A00, // orange
+    0xFFD000, // amber
+    0xFFEE00, // yellow
+    0x64DD17, // lime
+    0x00FF00, // green (firmware default ON)
+    0x00B894, // teal
+    0x00BCD4, // cyan
+    0x2196F3, // blue
+    0x3D5AFE, // indigo
+    0x9C27B0, // purple
+    0xE040FB, // magenta
+    0xFF80AB, // pink
+    0xFFB74D, // warm
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final c = RyvoColors.of(context);
+    return AlertDialog(
+      backgroundColor: c.plate,
+      title: Text(title, style: TextStyle(color: c.ink)),
+      content: SizedBox(
+        width: 300,
+        child: Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: <Widget>[
+            for (final preset in _presets)
+              InkWell(
+                borderRadius: BorderRadius.circular(8),
+                onTap: () => Navigator.of(context).pop(preset),
+                child: Container(
+                  width: 42,
+                  height: 42,
+                  decoration: BoxDecoration(
+                    color: _ledPackedToColor(preset),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: preset == current ? c.accent : c.lineStrong,
+                      width: preset == current ? 2 : 1,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+      ],
     );
   }
 }

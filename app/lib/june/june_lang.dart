@@ -131,6 +131,24 @@ abstract final class JuneLang {
 
     add('लाइट|লাইট|बत्ती|बत्ति|बल्ब|বাতি|বাল্ব|light|lite|batti|bati|baati|bulb', 'light');
     add('पंखा|पंखी|फ्यान|ফ্যান|পাখা|পাখি|fan|pankha|pankhha|pakha|pakhha|pakhi', 'fan');
+    add('रिले|রিলে|relay', 'relay');
+    add('एलईडी|এলইডি|led', 'led');
+    add('ब्राइटनेस|रोशनी|चमक|উজ্জ্বলতা|ব্রাইটনেস|brightness', 'brightness');
+    add('सिंक|सिंक्रोनाइजेशन|सिंक्रोनाइज़ेशन|সিঙ্ক|সিংক্রোনাইজেশন|synchronisation|synchronization|sync', 'sync');
+    add('मैपिंग|मैप|ম্যাপিং|ম্যাপ|mapping', 'mapping');
+    add('रंग|कलर|রঙ|রং|কালার|colour|color', 'color');
+    add('नीला|नीले|नीली|নীল|neela|nila', 'blue');
+    add('लाल|লাল|laal|lal', 'red');
+    add('हरा|हरे|हरी|সবুজ|hara|sobuj|shobuj', 'green');
+    add('सफेद|सफ़ेद|সাদা|safed|sada|shada', 'white');
+    add('पीला|पीले|হলুদ|peela|pila|holud', 'yellow');
+    add('काला|काले|কালো|kaala|kala|kalo', 'black');
+    add('नारंगी|কমলা|narangi|komola', 'orange');
+    add('बैंगनी|বেগুনি|baingani|beguni', 'purple');
+    add('गुलाबी|গোলাপি|gulabi|golapi', 'pink');
+    add('प्रतिशत|শতাংশ|percent', 'percent');
+    add('ऑटो|অটো|auto', 'auto');
+    add('मोड|মোড|mode', 'mode');
     add('चालू|चालु|चलाओ|चला|ऑन|অন|চালু|on|chalu|chaloo', 'on');
     add('बंद|ऑफ|অফ|বন্ধ|off|band|bandh|bund|bondho|bondh', 'off');
     add('और|aur', 'and');
@@ -552,11 +570,43 @@ abstract final class JuneLang {
       ? '(इस फ़ोन में हिंदी आवाज़ नहीं है, इसलिए यह जवाब बोल नहीं पाऊँगी।)'
       : '(এই ফোনে বাংলা ভয়েস নেই, তাই এই উত্তরটা পড়ে শোনাতে পারছি না।)';
 
+  /// Honest limitation note: the language HAS voices on this phone, but
+  /// none of them verify as female. June still speaks with the best
+  /// available voice — she never pretends it is her female voice.
+  static String femaleVoiceNote(String lang) => lang == 'hi'
+      ? '(इस फ़ोन में जून की जैसी कोई पुष्ट महिला हिंदी आवाज़ नहीं मिली, '
+            'इसलिए यह जवाब बोलते समय मेरी आवाज़ अलग सुनाई दे सकती है।)'
+      : (lang == 'bn'
+            ? '(এই ফোনে জুনের মতো কোনো যাচাই করা নারী বাংলা ভয়েস পাইনি, '
+                  'তাই এই উত্তর বলার সময় আমার গলা আলাদা শোনাতে পারে।)'
+            : "(I couldn't find a verified female voice for this language "
+                  'on this phone, so my voice may sound different for '
+                  'this reply.)');
+
   static String secretRefusal(String lang) => lang == 'hi'
       ? 'पासवर्ड, पिन या कीज़ कुछ भी मैं याद नहीं रखती।'
       : (lang == 'bn'
             ? 'পাসওয়ার্ড, পিন বা কি কিছুই আমি মনে রাখি না।'
             : "I won't store passwords or keys in my memory.");
+
+  /// Localized explanation used when the user asks for a room-control or
+  /// room-status action while no authenticated Ryvo controller is attached.
+  static String noController(String lang) => lang == 'hi'
+      ? 'इसके लिए रायवो कंट्रोलर चाहिए। किसी रायवो बोर्ड से कनेक्ट होकर साइन इन '
+        'करें, फिर मैं आपका कमरा कंट्रोल कर सकूँगी।'
+      : (lang == 'bn'
+            ? 'এর জন্য একটা রাইভো কন্ট্রোলার দরকার। কোনো রাইভো বোর্ডে কানেক্ট '
+              'করে সাইন ইন করলে আমি তোমার ঘর কন্ট্রোল করতে পারব।'
+            : 'That needs a Ryvo controller. Connect and sign in to a Ryvo '
+              'board first, then I can control your room.');
+
+  /// Localized label for hardware-unavailable confirm refusals.
+  static String confirmBlockedNoController(String lang) => lang == 'hi'
+      ? 'अभी कोई रायवो कंट्रोलर कनेक्टेड नहीं है, इसलिए मैं यह कर नहीं सकती।'
+      : (lang == 'bn'
+            ? 'এখন কোনো রাইভো কন্ট্রোলার কানেক্টেড নেই, তাই এটা করতে পারছি না।'
+            : 'No Ryvo controller is connected right now, so I cannot do '
+              'that.');
 
   static String _jnL(List<String> xs, String lang) {
     final and = lang == 'hi' ? 'और' : 'এবং';
@@ -626,6 +676,10 @@ abstract final class JuneLang {
           reps.add(hi ? 'भूल गया।' : 'ভুলে গেলাম।');
         case 'memory_del_last':
           reps.add(hi ? 'मिटा दिया।' : 'মুছে দিলাম।');
+        case 'memory_correct':
+          reps.add(hi ? 'याददाश्त अपडेट कर दी।' : 'স্মৃতি আপডেট করলাম।');
+        case 'memory_recall_subject' || 'memory_review_uncertain':
+          reps.add(out.reply);
         case 'routine_save':
           final steps = (a.steps ?? const <RoutineStep>[])
               .map((s) {
@@ -658,6 +712,40 @@ abstract final class JuneLang {
           reps.add(hi ? '$n $act हो जाएगा $d में।' : '$d পরে $n $act হবে।');
         case 'timer_cancel' || 'timer_cancel_all':
           reps.add(hi ? 'टाइमर रद्द कर दिया।' : 'টাইমার বাতিল করলাম।');
+        case 'relay_led_sync':
+          final on = a.flag == true;
+          reps.add(
+            hi
+                ? 'एलईडी सिंक ${on ? 'चालू' : 'बंद'} कर दिया।'
+                : 'এলইডি সিঙ্ক ${on ? 'চালু' : 'বন্ধ'} করলাম।',
+          );
+        case 'relay_led_brightness':
+          final pct = numL(a.value ?? 0, lang);
+          reps.add(
+            hi ? 'एलईडी ब्राइटनेस $pct% सेट कर दी।' : 'এলইডি ব্রাইটনেস $pct% সেট করলাম।',
+          );
+        case 'relay_led_map':
+          final mask = numL(a.value ?? 0, lang);
+          reps.add(
+            hi ? 'एलईडी मैप मास्क $mask सेट कर दिया।' : 'এলইডি ম্যাপ মাস্ক $mask সেট করলাম।',
+          );
+        case 'relay_led_enabled':
+          final ch = numL((a.idx ?? 0) + 1, lang);
+          final en = a.flag == true;
+          reps.add(
+            hi
+                ? 'रिले $ch की एलईडी मैपिंग ${en ? 'चालू' : 'बंद'} कर दी।'
+                : 'রিলে $ch-এর এলইডি ম্যাপিং ${en ? 'চালু' : 'বন্ধ'} করলাম।',
+          );
+        case 'relay_led_color':
+          final ch = numL((a.idx ?? 0) + 1, lang);
+          final slot = a.flag == false ? (hi ? 'बंद (OFF)' : 'বন্ধ (OFF)') : (hi ? 'चालू (ON)' : 'চালু (ON)');
+          final col = a.colorName ?? JuneNlu.formatLedColor(a.value);
+          reps.add(
+            hi
+                ? 'रिले $ch की एलईडी का $slot रंग $col सेट कर दिया।'
+                : 'রিলে $ch-এর এলইডি-র $slot রঙ $col সেট করলাম।',
+          );
       }
     }
 

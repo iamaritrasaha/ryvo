@@ -14,6 +14,8 @@ class RyvoPrefs {
   static const String _kDataSourcesPrefs = 'ryvo_data_sources_prefs';
   static const String _kWeatherCache = 'ryvo_weather_cache';
   static const String _kJuneMemories = 'ryvo_june_memories';
+  static const String _kJuneMemoriesBackup = 'ryvo_june_memories_v1_backup';
+  static const String _kJuneMemoriesScopePrefix = 'ryvo_june_memories_scope_';
   static const String _kJuneHistory = 'ryvo_june_history';
   static const String _kVoicePrefs = 'ryvo_voice_prefs';
   static const String _kGeminiModel = 'ryvo_gemini_model';
@@ -109,6 +111,57 @@ class RyvoPrefs {
     } else {
       await _prefs.setString(_kJuneMemories, value);
     }
+  }
+
+  /// Preserves the raw V1.0 memories payload during migration so original
+  /// user data is never lost if a migration needs inspection or recovery.
+  String? getJuneMemoriesBackupJson() => _prefs.getString(_kJuneMemoriesBackup);
+
+  Future<void> setJuneMemoriesBackupJson(String? value) async {
+    if (value == null) {
+      await _prefs.remove(_kJuneMemoriesBackup);
+    } else {
+      await _prefs.setString(_kJuneMemoriesBackup, value);
+    }
+  }
+
+  /// Reads persisted memories for an identity scope.
+  /// Only `'principal'` and `'authorized:<id>'` are persisted; guest and
+  /// unrecognized scopes always return null so ephemeral data never touches
+  /// disk or reads principal storage.
+  String? getJuneScopedMemoriesJson(String scope) {
+    if (scope == 'principal') return getJuneMemoriesJson();
+    final key = _authorizedScopeKey(scope);
+    if (key == null) return null;
+    return _prefs.getString(key);
+  }
+
+  /// Writes persisted memories for an identity scope.
+  /// Only `'principal'` and `'authorized:<id>'` are persisted; guest and
+  /// unrecognized scopes are hard no-ops.
+  Future<void> setJuneScopedMemoriesJson(String scope, String? value) async {
+    if (scope == 'principal') {
+      await setJuneMemoriesJson(value);
+      return;
+    }
+    final key = _authorizedScopeKey(scope);
+    if (key == null) return;
+    if (value == null) {
+      await _prefs.remove(key);
+    } else {
+      await _prefs.setString(key, value);
+    }
+  }
+
+  static String? _authorizedScopeKey(String scope) {
+    if (!scope.startsWith('authorized:')) return null;
+    final rawId = scope.substring('authorized:'.length).trim();
+    if (rawId.isEmpty) return null;
+    final safe = rawId
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9_-]'), '_');
+    if (safe.isEmpty) return null;
+    return '$_kJuneMemoriesScopePrefix$safe';
   }
 
   String? getJuneHistoryJson() => _prefs.getString(_kJuneHistory);

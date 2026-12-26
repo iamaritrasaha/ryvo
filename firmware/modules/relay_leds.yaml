@@ -1,0 +1,393 @@
+# ---------------------------------------------------------------------
+# Relay LED Synchronisation: the 8-LED strip mirrors the 8 relays.
+# ---------------------------------------------------------------------
+# One LED per relay: LED N shows Relay N's ON colour when Relay N is on
+# and its OFF colour when it is off. The strip's physical wiring is a
+# board property: pin, chipset and RGB order come from the
+# relay_led_strip_* substitutions in boards/esp32-room1.yaml (the pin
+# is an intentional INVALID sentinel there until the real data pin is
+# set). The light entity itself lives HERE so only nodes that opt into
+# this module pay for that sentinel - the recovery/public nodes that
+# do not include relay_leds stay flashable untouched. The
+# esp32_rmt_led_strip platform is ESP32-only; an ESP8266 board would
+# need its own light (e.g. neopixelbus) and must not include this
+# module as-is.
+#
+# Authoritative design:
+#   - ONE lambda (`update_relay_leds`) owns the relay->LED mapping. No
+#     relay handler, timer, routine or wall switch paints LEDs itself.
+#   - A 150 ms interval reads the ACTUAL relay states (`id(relay_N).state`),
+#     so every change path is covered: manual/web/REST commands, Auto
+#     Mode, timers (native engine calls `relays[i]->turn_on()`), routine
+#     steps, wall switches and boot restoration.
+#   - A frame hash deduplicates: nothing repaints unless the relay
+#     bitmap or the configuration actually changed. Config entities
+#     set a dirty flag so colour/brightness/mask edits repaint on the
+#     next tick even when relay states did not change.
+#   - When "Relay LED Sync" is off (or an LED's map bit is 0) its LED
+#     is painted black - synchronisation disabled is a visible, honest
+#     state, never a stale frame.
+#
+# Persistence: every configuration number uses `restore_value: true`
+# (ESP32 NVS flash, same mechanism as Switch Names / Hidden Switches),
+# and the sync switch uses the switch core's RESTORE_DEFAULT_ON rtc.
+# After a reboot the interval's first tick paints the restored relay
+# states with the restored colours.
+#
+# NVS storage keys are user data - never rename these entities.
+# Entity names are API surface - do not rename.
+
+light:
+  # internal: true keeps the strip off the REST/native API surface so
+  # nothing can paint it or bypass the authoritative mapping. ALWAYS_OFF
+  # on boot: the first interval tick paints the true relay states.
+  - platform: esp32_rmt_led_strip
+    id: relay_led_strip
+    name: "Relay LED Strip"
+    internal: true
+    pin: ${relay_led_strip_pin}
+    num_leds: 8
+    chipset: ${relay_led_strip_chipset}
+    rgb_order: ${relay_led_strip_rgb_order}
+    restore_mode: ALWAYS_OFF
+    default_transition_length: 0s
+
+globals:
+  # Repaint force flag: set by every config entity's set_action, so a
+  # colour/brightness/mask edit repaints even with unchanged relays.
+  - id: relay_led_dirty
+    type: bool
+    restore_value: false
+    initial_value: 'true'
+  # Last painted frame signature (relay bitmap + full config hash).
+  - id: relay_led_last_hash
+    type: int
+    restore_value: false
+    initial_value: '-1'
+
+script:
+  # The single authoritative relay-to-LED state mapping.
+  - id: update_relay_leds
+    then:
+      - lambda: |-
+          const bool sync = id(relay_led_sync).state;
+          const uint32_t map = (uint32_t) id(relay_led_map).state;
+          const uint32_t on[8] = {
+            (uint32_t) id(relay_led_1_on).state, (uint32_t) id(relay_led_2_on).state,
+            (uint32_t) id(relay_led_3_on).state, (uint32_t) id(relay_led_4_on).state,
+            (uint32_t) id(relay_led_5_on).state, (uint32_t) id(relay_led_6_on).state,
+            (uint32_t) id(relay_led_7_on).state, (uint32_t) id(relay_led_8_on).state
+          };
+          const uint32_t off[8] = {
+            (uint32_t) id(relay_led_1_off).state, (uint32_t) id(relay_led_2_off).state,
+            (uint32_t) id(relay_led_3_off).state, (uint32_t) id(relay_led_4_off).state,
+            (uint32_t) id(relay_led_5_off).state, (uint32_t) id(relay_led_6_off).state,
+            (uint32_t) id(relay_led_7_off).state, (uint32_t) id(relay_led_8_off).state
+          };
+          const bool relays[8] = {
+            id(relay_1).state, id(relay_2).state, id(relay_3).state, id(relay_4).state,
+            id(relay_5).state, id(relay_6).state, id(relay_7).state, id(relay_8).state
+          };
+          const float brightness = esphome::clamp((float) id(relay_led_brightness).state, 0.0f, 100.0f) / 100.0f;
+
+          // Frame signature: repainting only on real change keeps the
+          // 150 ms tick effectively free when nothing happened.
+          uint32_t hash = (sync ? 0x9E3779B9u : 0u) ^ (map * 2654435761u);
+          hash = hash * 1000003u + (uint32_t) (brightness * 255.0f);
+          uint32_t bits = 0;
+          for (int i = 0; i < 8; i++) {
+            bits |= relays[i] ? (1u << i) : 0u;
+            hash = hash * 1000003u + on[i] * 3u + off[i];
+          }
+          hash = (hash * 31u) ^ bits;
+          const bool dirty = id(relay_led_dirty);
+          if (!dirty && hash == (uint32_t) id(relay_led_last_hash))
+            return;
+          id(relay_led_dirty) = false;
+          id(relay_led_last_hash) = (int) hash;
+
+          auto *out = (esphome::light::AddressableLight *) id(relay_led_strip).get_output();
+          const uint8_t scale = (uint8_t) esphome::clamp((int) (brightness * 255.0f + 0.5f), 0, 255);
+          for (int i = 0; i < 8; i++) {
+            uint32_t c = 0;  // sync off or LED unmapped -> black
+            if (sync && ((map >> i) & 1u)) {
+              c = relays[i] ? on[i] : off[i];
+            }
+            const uint8_t r = esphome::esp_scale8((uint8_t) ((c >> 16) & 0xFF), scale);
+            const uint8_t g = esphome::esp_scale8((uint8_t) ((c >> 8) & 0xFF), scale);
+            const uint8_t b = esphome::esp_scale8((uint8_t) (c & 0xFF), scale);
+            (*out)[i] = esphome::Color(r, g, b, 0);
+          }
+          out->schedule_show();
+
+# Fast tick: reads actual relay states and repaints on change. This
+# single loop is why no relay/timer/routine handler needs LED code.
+interval:
+  - interval: 150ms
+    then:
+      - script.execute: update_relay_leds
+
+switch:
+  # Global synchronisation enable. Off = the whole strip goes black.
+  - platform: template
+    id: relay_led_sync
+    name: "Relay LED Sync"
+    icon: "mdi:led-strip"
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    turn_on_action:
+      - lambda: 'id(relay_led_dirty) = true;'
+      - script.execute: sync_nvs_soon
+    turn_off_action:
+      - lambda: 'id(relay_led_dirty) = true;'
+      - script.execute: sync_nvs_soon
+
+number:
+  # Global brightness, 0-100 percent.
+  - platform: template
+    id: relay_led_brightness
+    name: "Relay LED Brightness"
+    mode: box
+    min_value: 0
+    max_value: 100
+    step: 5
+    initial_value: 100
+    optimistic: true
+    restore_value: true
+    set_action:
+      - lambda: 'id(relay_led_dirty) = true;'
+      - script.execute: sync_nvs_soon
+
+  # Per-LED mapping enable: bit N (0-based) = LED N+1 follows Relay N+1.
+  # Default 255 = all eight mapped.
+  - platform: template
+    id: relay_led_map
+    name: "Relay LED Map"
+    mode: box
+    min_value: 0
+    max_value: 255
+    step: 1
+    initial_value: 255
+    optimistic: true
+    restore_value: true
+    set_action:
+      - lambda: 'id(relay_led_dirty) = true;'
+      - script.execute: sync_nvs_soon
+
+  # Per-LED colours, packed 0x00RRGGBB (0-16777215).
+  # ON defaults to green (0x00FF00 = 65280), OFF to black (0).
+  - platform: template
+    id: relay_led_1_on
+    name: "Relay LED 1 ON"
+    mode: box
+    min_value: 0
+    max_value: 16777215
+    step: 1
+    initial_value: 65280
+    optimistic: true
+    restore_value: true
+    set_action:
+      - lambda: 'id(relay_led_dirty) = true;'
+      - script.execute: sync_nvs_soon
+  - platform: template
+    id: relay_led_1_off
+    name: "Relay LED 1 OFF"
+    mode: box
+    min_value: 0
+    max_value: 16777215
+    step: 1
+    initial_value: 0
+    optimistic: true
+    restore_value: true
+    set_action:
+      - lambda: 'id(relay_led_dirty) = true;'
+      - script.execute: sync_nvs_soon
+
+  - platform: template
+    id: relay_led_2_on
+    name: "Relay LED 2 ON"
+    mode: box
+    min_value: 0
+    max_value: 16777215
+    step: 1
+    initial_value: 65280
+    optimistic: true
+    restore_value: true
+    set_action:
+      - lambda: 'id(relay_led_dirty) = true;'
+      - script.execute: sync_nvs_soon
+  - platform: template
+    id: relay_led_2_off
+    name: "Relay LED 2 OFF"
+    mode: box
+    min_value: 0
+    max_value: 16777215
+    step: 1
+    initial_value: 0
+    optimistic: true
+    restore_value: true
+    set_action:
+      - lambda: 'id(relay_led_dirty) = true;'
+      - script.execute: sync_nvs_soon
+
+  - platform: template
+    id: relay_led_3_on
+    name: "Relay LED 3 ON"
+    mode: box
+    min_value: 0
+    max_value: 16777215
+    step: 1
+    initial_value: 65280
+    optimistic: true
+    restore_value: true
+    set_action:
+      - lambda: 'id(relay_led_dirty) = true;'
+      - script.execute: sync_nvs_soon
+  - platform: template
+    id: relay_led_3_off
+    name: "Relay LED 3 OFF"
+    mode: box
+    min_value: 0
+    max_value: 16777215
+    step: 1
+    initial_value: 0
+    optimistic: true
+    restore_value: true
+    set_action:
+      - lambda: 'id(relay_led_dirty) = true;'
+      - script.execute: sync_nvs_soon
+
+  - platform: template
+    id: relay_led_4_on
+    name: "Relay LED 4 ON"
+    mode: box
+    min_value: 0
+    max_value: 16777215
+    step: 1
+    initial_value: 65280
+    optimistic: true
+    restore_value: true
+    set_action:
+      - lambda: 'id(relay_led_dirty) = true;'
+      - script.execute: sync_nvs_soon
+  - platform: template
+    id: relay_led_4_off
+    name: "Relay LED 4 OFF"
+    mode: box
+    min_value: 0
+    max_value: 16777215
+    step: 1
+    initial_value: 0
+    optimistic: true
+    restore_value: true
+    set_action:
+      - lambda: 'id(relay_led_dirty) = true;'
+      - script.execute: sync_nvs_soon
+
+  - platform: template
+    id: relay_led_5_on
+    name: "Relay LED 5 ON"
+    mode: box
+    min_value: 0
+    max_value: 16777215
+    step: 1
+    initial_value: 65280
+    optimistic: true
+    restore_value: true
+    set_action:
+      - lambda: 'id(relay_led_dirty) = true;'
+      - script.execute: sync_nvs_soon
+  - platform: template
+    id: relay_led_5_off
+    name: "Relay LED 5 OFF"
+    mode: box
+    min_value: 0
+    max_value: 16777215
+    step: 1
+    initial_value: 0
+    optimistic: true
+    restore_value: true
+    set_action:
+      - lambda: 'id(relay_led_dirty) = true;'
+      - script.execute: sync_nvs_soon
+
+  - platform: template
+    id: relay_led_6_on
+    name: "Relay LED 6 ON"
+    mode: box
+    min_value: 0
+    max_value: 16777215
+    step: 1
+    initial_value: 65280
+    optimistic: true
+    restore_value: true
+    set_action:
+      - lambda: 'id(relay_led_dirty) = true;'
+      - script.execute: sync_nvs_soon
+  - platform: template
+    id: relay_led_6_off
+    name: "Relay LED 6 OFF"
+    mode: box
+    min_value: 0
+    max_value: 16777215
+    step: 1
+    initial_value: 0
+    optimistic: true
+    restore_value: true
+    set_action:
+      - lambda: 'id(relay_led_dirty) = true;'
+      - script.execute: sync_nvs_soon
+
+  - platform: template
+    id: relay_led_7_on
+    name: "Relay LED 7 ON"
+    mode: box
+    min_value: 0
+    max_value: 16777215
+    step: 1
+    initial_value: 65280
+    optimistic: true
+    restore_value: true
+    set_action:
+      - lambda: 'id(relay_led_dirty) = true;'
+      - script.execute: sync_nvs_soon
+  - platform: template
+    id: relay_led_7_off
+    name: "Relay LED 7 OFF"
+    mode: box
+    min_value: 0
+    max_value: 16777215
+    step: 1
+    initial_value: 0
+    optimistic: true
+    restore_value: true
+    set_action:
+      - lambda: 'id(relay_led_dirty) = true;'
+      - script.execute: sync_nvs_soon
+
+  - platform: template
+    id: relay_led_8_on
+    name: "Relay LED 8 ON"
+    mode: box
+    min_value: 0
+    max_value: 16777215
+    step: 1
+    initial_value: 65280
+    optimistic: true
+    restore_value: true
+    set_action:
+      - lambda: 'id(relay_led_dirty) = true;'
+      - script.execute: sync_nvs_soon
+  - platform: template
+    id: relay_led_8_off
+    name: "Relay LED 8 OFF"
+    mode: box
+    min_value: 0
+    max_value: 16777215
+    step: 1
+    initial_value: 0
+    optimistic: true
+    restore_value: true
+    set_action:
+      - lambda: 'id(relay_led_dirty) = true;'
+      - script.execute: sync_nvs_soon
