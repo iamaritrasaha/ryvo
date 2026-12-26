@@ -18,16 +18,23 @@ import 'package:shared_preferences/shared_preferences.dart';
 class _MemSecrets implements SecretStore {
   String? pw;
   String? gk;
+  String? pk;
   @override
   Future<void> deleteGeminiKey() async => gk = null;
+  @override
+  Future<void> deletePairKeyHex() async => pk = null;
   @override
   Future<void> deletePassword() async => pw = null;
   @override
   Future<String?> readGeminiKey() async => gk;
   @override
+  Future<String?> readPairKeyHex() async => pk;
+  @override
   Future<String?> readPassword() async => pw;
   @override
   Future<void> writeGeminiKey(String apiKey) async => gk = apiKey;
+  @override
+  Future<void> writePairKeyHex(String k) async => pk = k;
   @override
   Future<void> writePassword(String password) async => pw = password;
 }

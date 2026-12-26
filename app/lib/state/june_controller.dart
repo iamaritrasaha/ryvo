@@ -7,6 +7,7 @@ import 'package:ryvo/data/ryvo_prefs.dart';
 import 'package:ryvo/june/june_lang.dart';
 import 'package:ryvo/june/june_nlu.dart';
 import 'package:ryvo/june/ryvo_gemini.dart';
+import 'package:ryvo/june/ryvo_gemini_tts.dart';
 import 'package:ryvo/june/ryvo_memory.dart';
 import 'package:ryvo/june/ryvo_voice.dart';
 import 'package:ryvo/state/ryvo_room_controller.dart';
@@ -65,11 +66,13 @@ class JuneController extends ChangeNotifier {
     required this.memoryStore,
     required this.voice,
     required this.gemini,
+    this.geminiTts,
     this.stt,
     DateTime Function()? nowFn,
   }) : _nowFn = nowFn ?? DateTime.now {
     _loadHistory();
     _memories = memoryStore.load();
+    _loadGeminiTtsPrefs();
   }
 
   static const int maxMessages = 50;
@@ -79,8 +82,17 @@ class JuneController extends ChangeNotifier {
   final JuneMemoryStore memoryStore;
   final RyvoVoice voice;
   final RyvoGeminiClient gemini;
+  final RyvoGeminiTtsClient? geminiTts;
   final RyvoSttBackend? stt;
   final DateTime Function() _nowFn;
+
+  GeminiTtsPrefs _geminiTtsPrefs = const GeminiTtsPrefs();
+  String _ttsStatusNote = 'Phone voice (offline)';
+  bool _previewingVoice = false;
+
+  GeminiTtsPrefs get geminiTtsPrefs => _geminiTtsPrefs;
+  String get ttsStatusNote => _ttsStatusNote;
+  bool get previewingVoice => _previewingVoice;
 
   List<JuneChatMessage> _messages = <JuneChatMessage>[];
   List<JuneMemoryEntry> _memories = <JuneMemoryEntry>[];
@@ -724,11 +736,107 @@ class JuneController extends ChangeNotifier {
 
   Future<void> removeGeminiKey() async {
     await gemini.removeKey();
+    geminiTts?.clearCache();
+    if (_geminiTtsPrefs.enabled) {
+      _ttsStatusNote = 'Phone voice (no Gemini key)';
+    }
     if (!_disposed) notifyListeners();
   }
 
+  void _loadGeminiTtsPrefs() {
+    final raw = prefs.getGeminiTtsPrefsJson();
+    if (raw == null || raw.isEmpty) return;
+    try {
+      _geminiTtsPrefs = GeminiTtsPrefs.fromJson(jsonDecode(raw));
+    } catch (_) {}
+    _ttsStatusNote = _geminiTtsPrefs.enabled
+        ? 'Gemini voice (${_geminiTtsPrefs.voiceName})'
+        : 'Phone voice (offline)';
+  }
+
+  Future<void> setGeminiTtsPrefs(GeminiTtsPrefs next) async {
+    _geminiTtsPrefs = next;
+    await prefs.setGeminiTtsPrefsJson(jsonEncode(next.toJson()));
+    _ttsStatusNote = next.enabled
+        ? (gemini.hasKey
+              ? 'Gemini voice (${next.voiceName})'
+              : 'Phone voice (no Gemini key)')
+        : 'Phone voice (offline)';
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> previewGeminiVoice({
+    required String voiceName,
+    required String langKey,
+  }) async {
+    final sample =
+        RyvoGeminiTtsClient.previewLanguages[langKey]?.sample ??
+        RyvoGeminiTtsClient.previewLanguages['en']!.sample;
+    await stopAllVoice();
+    final ttsClient = geminiTts;
+    if (ttsClient == null || !gemini.hasKey) {
+      _ttsStatusNote = 'Phone voice (no Gemini key)';
+      if (!_disposed) notifyListeners();
+      final tag = langKey == 'hi' ? 'hi-IN' : (langKey == 'bn' ? 'bn-IN' : 'en-IN');
+      await voice.speak(sample, force: true, langTag: tag);
+      return;
+    }
+    _previewingVoice = true;
+    _ttsStatusNote = 'Previewing $voiceName…';
+    if (!_disposed) notifyListeners();
+    final res = await ttsClient.speakAndPlay(
+      text: sample,
+      voiceName: voiceName,
+      model: _geminiTtsPrefs.model,
+      useCache: true,
+    );
+    _previewingVoice = false;
+    if (res.ok) {
+      _ttsStatusNote = 'Gemini voice ($voiceName)';
+    } else {
+      _ttsStatusNote = res.message.isNotEmpty ? res.message : 'Phone voice fallback';
+      final tag = langKey == 'hi' ? 'hi-IN' : (langKey == 'bn' ? 'bn-IN' : 'en-IN');
+      await voice.speak(sample, force: true, langTag: tag);
+    }
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> stopAllVoice() async {
+    await voice.stop();
+    await geminiTts?.stop();
+    if (_previewingVoice) {
+      _previewingVoice = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
   void _speakSafe(String text, String lang) {
+    if (voice.voicePrefs.muted) return;
     final tag = lang == 'hi' ? 'hi-IN' : (lang == 'bn' ? 'bn-IN' : null);
+    final ttsClient = geminiTts;
+    if (_geminiTtsPrefs.enabled && ttsClient != null && gemini.hasKey) {
+      final clean = RyvoVoice.sanitizeForSpeech(text);
+      if (clean.isEmpty) return;
+      ttsClient
+          .speakAndPlay(
+            text: clean,
+            voiceName: _geminiTtsPrefs.voiceName,
+            model: _geminiTtsPrefs.model,
+          )
+          .then((res) {
+            if (res.ok) {
+              _ttsStatusNote = 'Gemini voice (${_geminiTtsPrefs.voiceName})';
+            } else {
+              _ttsStatusNote = res.message.isNotEmpty
+                  ? res.message
+                  : 'Phone voice (fallback)';
+              voice.speak(text, langTag: tag);
+            }
+            if (!_disposed) notifyListeners();
+          });
+      return;
+    }
+    _ttsStatusNote = 'Phone voice (offline)';
     voice.speak(text, langTag: tag);
   }
 
@@ -736,6 +844,7 @@ class JuneController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     voice.stop();
+    geminiTts?.close();
     gemini.close();
     super.dispose();
   }

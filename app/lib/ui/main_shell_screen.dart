@@ -7,6 +7,7 @@ import 'package:ryvo/data/ryvo_sources.dart';
 import 'package:ryvo/data/ryvo_sse_client.dart';
 import 'package:ryvo/june/android_speech.dart';
 import 'package:ryvo/june/ryvo_gemini.dart';
+import 'package:ryvo/june/ryvo_gemini_tts.dart';
 import 'package:ryvo/june/ryvo_memory.dart';
 import 'package:ryvo/june/ryvo_voice.dart';
 import 'package:ryvo/state/june_controller.dart';
@@ -68,6 +69,9 @@ class _MainShellScreenState extends State<MainShellScreen>
         prefs: widget.controller.prefs,
         secrets: widget.controller.secrets,
       ),
+      geminiTts: widget.enableRoomTimers
+          ? RyvoGeminiTtsClient(secrets: widget.controller.secrets)
+          : null,
       stt: widget.enableRoomTimers ? AndroidSttBackend() : null,
     );
     _ota = RyvoOtaController(

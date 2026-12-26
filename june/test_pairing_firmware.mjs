@@ -1,0 +1,66 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const root = path.resolve(import.meta.dirname, '..');
+const pubYaml = fs.readFileSync(path.join(root, 'firmware/nodes/ryvo-room1-public.yaml'), 'utf8');
+const otaYaml = fs.readFileSync(path.join(root, 'firmware/modules/ota_update_paired.yaml'), 'utf8');
+const pairHdr = fs.readFileSync(path.join(root, 'firmware/modules/ryvo_pairing.h'), 'utf8');
+const apiHdr = fs.readFileSync(path.join(root, 'firmware/modules/ryvo_pairing_api.h'), 'utf8');
+const wifiHdr = fs.readFileSync(path.join(root, 'firmware/modules/ryvo_wifi_manager.h'), 'utf8');
+
+// 1. Public paired-only node must have zero secrets, zero web control page, zero Basic Auth, zero captive portal, zero api/native ota.
+const pubActive = pubYaml
+  .split(/\r?\n/)
+  .filter((line) => !line.trimStart().startsWith('#'))
+  .join('\n');
+assert.ok(!pubActive.includes('!secret'), 'ryvo-room1-public.yaml must contain zero !secret refs');
+assert.ok(!/^web_server:/m.test(pubActive), 'web_server: must be removed from paired node');
+assert.ok(!/^captive_portal:/m.test(pubActive), 'captive_portal: must be removed from paired node');
+assert.ok(!/^api:/m.test(pubActive), 'native api: must be omitted from paired node');
+assert.ok(!/^ota:/m.test(pubActive), 'native ota: must be omitted from paired node');
+assert.ok(pubActive.includes('RYVO_PAIRED_ONLY=1'), 'RYVO_PAIRED_ONLY flag required');
+assert.ok(pubActive.includes('_ryvo'), 'mDNS _ryvo service must be advertised');
+assert.ok(!pubActive.includes('setup_code'), 'no hardcoded setup_code allowed');
+assert.ok(!pubActive.includes('pair_key'), 'no hardcoded pair_key allowed');
+
+// 2. Paired OTA module omits un-paired web_server upload handler.
+assert.ok(!otaYaml.includes('platform: web_server'), 'ota_update_paired.yaml must omit web_server OTA');
+assert.ok(otaYaml.includes('verify_ssl: true'), 'GitHub OTA must verify TLS');
+assert.ok(otaYaml.includes('update_interval: never'), 'must never poll in background');
+
+// 3. Pairing core enforces per-board random secrets, P-256 ECDH, AES-256-GCM, replay protection, and 10 s GPIO0 reset.
+for (const token of [
+  'ID_HASH',
+  'AP_HASH',
+  'SC_HASH',
+  'PR_HASH',
+  'MBEDTLS_ECP_DP_SECP256R1',
+  'esp_aes_gcm_auth_decrypt',
+  'esp_aes_gcm_crypt_and_tag',
+  'ct_equal',
+  'seq <= s->last_seq',
+  'GPIO_NUM_0',
+  'RESET_HOLD_MS',
+  'factory_reset()',
+  'MAX_PAIR_FAILS',
+  'is_softap_client',
+  'commit_pending_pair',
+  'clear_pending_pair',
+]) {
+  assert.ok(pairHdr.includes(token), `ryvo_pairing.h missing required guard/primitive: ${token}`);
+}
+
+// 4. API handler rejects non-/ryvo/v1/* paths and verifies SHA-256 before committing OTA.
+assert.ok(apiHdr.includes('Ryvo web control is disabled'), 'non-API paths must return disabled notice');
+assert.ok(apiHdr.includes('sha256_mismatch'), 'streaming OTA must verify SHA-256');
+assert.ok(apiHdr.includes('esp_ota_abort'), 'streaming OTA must abort on verification failure');
+assert.ok(apiHdr.includes('esp_ota_set_boot_partition'), 'must set boot partition only after verify');
+assert.ok(apiHdr.includes('close_revoked'), 'revoked phone SSE stream must close immediately');
+assert.ok(apiHdr.includes('routine_stop'), 'all_off must trigger routine_stop first');
+
+// 5. Wi-Fi manager skips SETUP_HTML & HTTP routes when RYVO_PAIRED_ONLY is defined.
+assert.ok(wifiHdr.includes('#ifndef RYVO_PAIRED_ONLY'), 'ryvo_wifi_manager.h must gate HTTP/SETUP_HTML under RYVO_PAIRED_ONLY');
+assert.ok(wifiHdr.includes('clear_saved_wifi'), 'ryvo_wifi_manager.h must provide clear_saved_wifi for reset');
+
+console.log('test_pairing_firmware: PASS');

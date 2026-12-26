@@ -385,11 +385,41 @@ class Manager {
   void register_early() {
     if (this->early_registered_) return;
     this->early_registered_ = true;
+#ifndef RYVO_PAIRED_ONLY
     if (esphome::web_server_base::global_web_server_base != nullptr) {
       esphome::web_server_base::global_web_server_base->add_handler_without_auth(&this->setup_handler_);
       esphome::web_server_base::global_web_server_base->add_handler(&this->http_handler_);
       ESP_LOGI(TAG, "Onboarding portal, /wifisave interceptor & authenticated /ryvo/wifi/* registered");
     }
+#endif
+  }
+
+  void set_callbacks(void (*on_commit)(), void (*on_clear)()) {
+    this->on_commit_cb_ = on_commit;
+    this->on_clear_cb_ = on_clear;
+  }
+
+  void clear_saved_wifi() {
+    SavedWifiRecord blank{};
+    this->pref_.save(&blank);
+    esphome::global_preferences->sync();
+    auto *wifi = esphome::wifi::global_wifi_component;
+    if (wifi != nullptr) {
+      wifi->save_wifi_sta("", "");
+      wifi->clear_sta();
+      if (wifi->has_ap()) {
+        wifi->set_ap_timeout(1);
+      }
+    }
+    esp_wifi_disconnect();
+    std::lock_guard<std::mutex> lock(this->mu_);
+    wipe_bytes(&this->candidate_, sizeof(this->candidate_));
+    this->has_saved_ = false;
+    this->saved_ssid_.clear();
+    this->target_ssid_.clear();
+    this->phase_ = Phase::IDLE;
+    this->error_.clear();
+    this->last_result_.clear();
   }
 
   void init() {
@@ -1090,6 +1120,7 @@ class Manager {
     std::lock_guard<std::mutex> lock(this->mu_);
     this->has_saved_ = true;
     this->saved_ssid_ = cand.ssid;
+    if (this->on_commit_cb_ != nullptr) this->on_commit_cb_();
     return true;
   }
 
@@ -1171,6 +1202,7 @@ class Manager {
       this->error_ = reason;
       this->last_result_ = "failed";
     }
+    if (this->on_clear_cb_ != nullptr) this->on_clear_cb_();
 
     ESP_LOGW(TAG, "Wi-Fi change failed (%s); restoring previous network", reason);
     if (wifi != nullptr && !this->prev_sta_.get_ssid().empty()) {
@@ -1324,8 +1356,12 @@ class Manager {
     uint32_t last_ms{0};
   };
   ProbeSlot probe_seen_[6]{};
+  void (*on_commit_cb_)(){nullptr};
+  void (*on_clear_cb_)(){nullptr};
+#ifndef RYVO_PAIRED_ONLY
   SetupHandler setup_handler_{this};
   HttpHandler http_handler_{this};
+#endif
 
   std::mutex mu_;
   Phase phase_{Phase::IDLE};
@@ -1367,6 +1403,15 @@ inline Manager &instance() {
 inline void register_early() { instance().register_early(); }
 inline void init() { instance().init(); }
 inline void tick() { instance().tick(); }
+inline void set_callbacks(void (*on_commit)(), void (*on_clear)()) { instance().set_callbacks(on_commit, on_clear); }
+inline void clear_saved_wifi() { instance().clear_saved_wifi(); }
+inline bool start_scan(std::string &err) { return instance().start_scan(err); }
+inline bool queue_connect(const std::string &ssid, const std::string &password, bool hidden, std::string &err) {
+  return instance().queue_connect(ssid, password, hidden, err);
+}
+inline bool request_cancel(std::string &err) { return instance().request_cancel(err); }
+inline std::string build_status_json() { return instance().build_status_json(); }
+inline std::string build_scan_json() { return instance().build_scan_json(); }
 
 }  // namespace ryvo_wifi
 
@@ -1375,5 +1420,7 @@ namespace ryvo_wifi {
 inline void register_early() {}
 inline void init() {}
 inline void tick() {}
+inline void set_callbacks(void (*)(), void (*)()) {}
+inline void clear_saved_wifi() {}
 }  // namespace ryvo_wifi
 #endif

@@ -1,8 +1,12 @@
 package com.iamaritrasaha.ryvo
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.MediaPlayer
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
@@ -16,12 +20,27 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.math.BigInteger
 import java.net.Inet4Address
+import java.security.KeyFactory
+import java.security.KeyPairGenerator
+import java.security.MessageDigest
+import java.security.interfaces.ECPublicKey
+import java.security.spec.ECGenParameterSpec
+import java.security.spec.PKCS8EncodedKeySpec
+import java.security.spec.X509EncodedKeySpec
 import java.util.ArrayDeque
+import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
+import javax.crypto.Cipher
+import javax.crypto.KeyAgreement
+import javax.crypto.Mac
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 /**
  * Hosts the native Android NSD (mDNS) discovery channel for finding Ryvo boards.
@@ -34,8 +53,12 @@ class MainActivity : FlutterActivity() {
         private const val TTS_CHANNEL = "com.iamaritrasaha.ryvo/tts"
         private const val STT_CHANNEL = "com.iamaritrasaha.ryvo/stt"
         private const val FILE_PICKER_CHANNEL = "com.iamaritrasaha.ryvo/file_picker"
+        private const val CRYPTO_CHANNEL = "com.iamaritrasaha.ryvo/crypto"
+        private const val AUDIO_CHANNEL = "com.iamaritrasaha.ryvo/audio"
         private const val REQ_STT = 9012
         private const val REQ_PICK_BIN = 9013
+        private const val REQ_CAMERA = 9014
+        private const val RYVO_SERVICE_TYPE = "_ryvo._tcp."
         private const val ESPHOME_SERVICE_TYPE = "_esphomelib._tcp."
         private const val HTTP_SERVICE_TYPE = "_http._tcp."
     }
@@ -48,8 +71,10 @@ class MainActivity : FlutterActivity() {
     private var tts: TextToSpeech? = null
     @Volatile
     private var ttsReady = false
+    private var mediaPlayer: MediaPlayer? = null
     private var pendingSttResult: MethodChannel.Result? = null
     private var pendingFileResult: MethodChannel.Result? = null
+    private var pendingCameraResult: MethodChannel.Result? = null
 
     @Volatile
     private var discovering = false
@@ -204,6 +229,207 @@ class MainActivity : FlutterActivity() {
                     result.notImplemented()
                 }
             }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CRYPTO_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                try {
+                    when (call.method) {
+                        "generateEcdhP256" -> {
+                            val kpg = KeyPairGenerator.getInstance("EC")
+                            kpg.initialize(ECGenParameterSpec("secp256r1"))
+                            val kp = kpg.generateKeyPair()
+                            val ecPub = kp.public as ECPublicKey
+                            val x = bigIntTo32(ecPub.w.affineX)
+                            val y = bigIntTo32(ecPub.w.affineY)
+                            val sec1 = ByteArray(65)
+                            sec1[0] = 0x04
+                            System.arraycopy(x, 0, sec1, 1, 32)
+                            System.arraycopy(y, 0, sec1, 33, 32)
+                            result.success(
+                                mapOf(
+                                    "privPkcs8" to kp.private.encoded,
+                                    "pubSec1" to sec1,
+                                )
+                            )
+                        }
+                        "ecdhShared" -> {
+                            val privBytes = call.argument<ByteArray>("privPkcs8")!!
+                            val peerSec1 = call.argument<ByteArray>("peerPubSec1")!!
+                            require(peerSec1.size == 65 && peerSec1[0] == 0x04.toByte()) { "Invalid P-256 point" }
+                            val kf = KeyFactory.getInstance("EC")
+                            val priv = kf.generatePrivate(PKCS8EncodedKeySpec(privBytes))
+                            // Wrap raw 65-byte uncompressed SEC1 point into X.509 SPKI for secp256r1.
+                            val spkiHeader = byteArrayOf(
+                                0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2A, 0x86.toByte(),
+                                0x48, 0xCE.toByte(), 0x3D, 0x02, 0x01, 0x06, 0x08, 0x2A,
+                                0x86.toByte(), 0x48, 0xCE.toByte(), 0x3D, 0x03, 0x01, 0x07,
+                                0x03, 0x42, 0x00,
+                            )
+                            val spki = ByteArray(spkiHeader.size + peerSec1.size)
+                            System.arraycopy(spkiHeader, 0, spki, 0, spkiHeader.size)
+                            System.arraycopy(peerSec1, 0, spki, spkiHeader.size, peerSec1.size)
+                            val pub = kf.generatePublic(X509EncodedKeySpec(spki))
+                            val ka = KeyAgreement.getInstance("ECDH")
+                            ka.init(priv)
+                            ka.doPhase(pub, true)
+                            result.success(ka.generateSecret())
+                        }
+                        "hmacSha256" -> {
+                            val key = call.argument<ByteArray>("key")!!
+                            val msg = call.argument<ByteArray>("msg")!!
+                            val mac = Mac.getInstance("HmacSHA256")
+                            mac.init(SecretKeySpec(key, "HmacSHA256"))
+                            result.success(mac.doFinal(msg))
+                        }
+                        "aesGcmEncrypt" -> {
+                            val key = call.argument<ByteArray>("key")!!
+                            val nonce = call.argument<ByteArray>("nonce")!!
+                            val aad = call.argument<ByteArray>("aad") ?: ByteArray(0)
+                            val pt = call.argument<ByteArray>("pt") ?: ByteArray(0)
+                            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                            cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
+                            if (aad.isNotEmpty()) cipher.updateAAD(aad)
+                            result.success(cipher.doFinal(pt))
+                        }
+                        "aesGcmDecrypt" -> {
+                            val key = call.argument<ByteArray>("key")!!
+                            val nonce = call.argument<ByteArray>("nonce")!!
+                            val aad = call.argument<ByteArray>("aad") ?: ByteArray(0)
+                            val ct = call.argument<ByteArray>("ct")!!
+                            try {
+                                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                                cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
+                                if (aad.isNotEmpty()) cipher.updateAAD(aad)
+                                result.success(cipher.doFinal(ct))
+                            } catch (_: Exception) {
+                                result.success(null)
+                            }
+                        }
+                        "sha256Bytes" -> {
+                            val bytes = call.argument<ByteArray>("bytes") ?: ByteArray(0)
+                            val md = MessageDigest.getInstance("SHA-256")
+                            result.success(md.digest(bytes))
+                        }
+                        "sha256File" -> {
+                            val path = call.argument<String>("path")!!
+                            resolveExecutor.execute {
+                                try {
+                                    val md = MessageDigest.getInstance("SHA-256")
+                                    FileInputStream(File(path)).use { fis ->
+                                        val buf = ByteArray(16 * 1024)
+                                        while (true) {
+                                            val n = fis.read(buf)
+                                            if (n <= 0) break
+                                            md.update(buf, 0, n)
+                                        }
+                                    }
+                                    val digest = md.digest()
+                                    mainHandler.post { result.success(digest) }
+                                } catch (e: Exception) {
+                                    mainHandler.post { result.error("io", e.message, null) }
+                                }
+                            }
+                        }
+                        "requestCameraPermission" -> {
+                            if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                                result.success(true)
+                            } else if (pendingCameraResult != null) {
+                                result.success(false)
+                            } else {
+                                pendingCameraResult = result
+                                requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_CAMERA)
+                            }
+                        }
+                        else -> result.notImplemented()
+                    }
+                } catch (e: Exception) {
+                    result.error("crypto_error", e.message ?: "Crypto failure", null)
+                }
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, AUDIO_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "playWav" -> {
+                        val wav = call.argument<ByteArray>("bytes")
+                        if (wav == null || wav.size < 44) {
+                            result.success(false)
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            stopAudio()
+                            val file = File(cacheDir, "ryvo_tts.wav")
+                            FileOutputStream(file).use { it.write(wav) }
+                            val mp = MediaPlayer().apply {
+                                setAudioAttributes(
+                                    AudioAttributes.Builder()
+                                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                        .build()
+                                )
+                                setDataSource(file.absolutePath)
+                                setOnCompletionListener {
+                                    stopAudio()
+                                }
+                                setOnErrorListener { _, _, _ ->
+                                    stopAudio()
+                                    true
+                                }
+                                prepare()
+                                start()
+                            }
+                            mediaPlayer = mp
+                            result.success(true)
+                        } catch (_: Exception) {
+                            stopAudio()
+                            result.success(false)
+                        }
+                    }
+                    "stop" -> {
+                        stopAudio()
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun bigIntTo32(v: BigInteger): ByteArray {
+        val raw = v.toByteArray()
+        val out = ByteArray(32)
+        if (raw.size <= 32) {
+            System.arraycopy(raw, 0, out, 32 - raw.size, raw.size)
+        } else {
+            System.arraycopy(raw, raw.size - 32, out, 0, 32)
+        }
+        return out
+    }
+
+    private fun stopAudio() {
+        try {
+            mediaPlayer?.stop()
+        } catch (_: Exception) {}
+        try {
+            mediaPlayer?.release()
+        } catch (_: Exception) {}
+        mediaPlayer = null
+        try {
+            File(cacheDir, "ryvo_tts.wav").delete()
+        } catch (_: Exception) {}
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_CAMERA) {
+            val cb = pendingCameraResult
+            pendingCameraResult = null
+            val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+            cb?.success(granted)
+        }
     }
 
     @Deprecated("Deprecated in Java")
@@ -280,6 +506,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         stopDiscovery()
+        stopAudio()
         try {
             tts?.stop()
             tts?.shutdown()
@@ -289,6 +516,8 @@ class MainActivity : FlutterActivity() {
         pendingSttResult = null
         pendingFileResult?.success(null)
         pendingFileResult = null
+        pendingCameraResult?.success(false)
+        pendingCameraResult = null
         resolveExecutor.shutdownNow()
         super.onDestroy()
     }
@@ -303,6 +532,7 @@ class MainActivity : FlutterActivity() {
         acquireMulticastLock()
         discovering = true
 
+        startBrowse(manager, RYVO_SERVICE_TYPE)
         startBrowse(manager, ESPHOME_SERVICE_TYPE)
         startBrowse(manager, HTTP_SERVICE_TYPE)
     }

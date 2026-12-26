@@ -1,9 +1,12 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Minimal permissions for Stage 1: LAN/HTTPS networking and mDNS discovery. -->
-    <!-- No location permission and no microphone permission in Stage 1. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- Minimal permissions: LAN/HTTPS networking, mDNS discovery, and camera strictly for QR pairing scan. -->
+    <!-- No location permission, no microphone permission, and no storage permission. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <application
         android:label="Ryvo"

@@ -1,0 +1,74 @@
+# ---------------------------------------------------------------------
+# Mutually Authenticated Pairing & Paired-Only API (ESP32, ESP-IDF)
+# ---------------------------------------------------------------------
+# Replaces web_ui.yaml (web_server:), captive_portal:, api:, and native
+# ota:. Serves strictly /ryvo/v1/* over web_server_base (port 80).
+# Requires -DRYVO_PAIRED_ONLY=1 in the node's platformio_options.
+# ---------------------------------------------------------------------
+
+esphome:
+  includes:
+    - ../modules/ryvo_pairing.h
+    - ../modules/ryvo_pairing_api.h
+  on_boot:
+    - priority: 600
+      then:
+        - lambda: |-
+            ryvo_pairing::apply_boot_security();
+            ryvo_pairing_api::register_early();
+    - priority: -100
+      then:
+        - lambda: |-
+            ryvo_pairing::init_reset_button();
+            ryvo_pairing_api::EntityBindings b{};
+            b.relays[0] = id(relay_1);
+            b.relays[1] = id(relay_2);
+            b.relays[2] = id(relay_3);
+            b.relays[3] = id(relay_4);
+            b.relays[4] = id(relay_5);
+            b.relays[5] = id(relay_6);
+            b.relays[6] = id(relay_7);
+            b.relays[7] = id(relay_8);
+            b.auto_mode = id(auto_mode);
+            b.fan_temp_threshold = id(fan_temp_threshold);
+            b.motion_light_timeout = id(motion_light_timeout);
+            b.hidden_switches = id(hidden_switches_cfg);
+            b.switch_names = id(switch_names_cfg);
+            b.timer_command = id(timer_command_cfg);
+            b.timer_cancel_all = id(timer_cancel_all);
+            b.active_timers = id(active_timers);
+            b.routine_slots[0] = id(routine_slot_1);
+            b.routine_slots[1] = id(routine_slot_2);
+            b.routine_slots[2] = id(routine_slot_3);
+            b.routine_slots[3] = id(routine_slot_4);
+            b.routine_slots[4] = id(routine_slot_5);
+            b.routine_slots[5] = id(routine_slot_6);
+            b.routine_runs[0] = id(routine_run_1);
+            b.routine_runs[1] = id(routine_run_2);
+            b.routine_runs[2] = id(routine_run_3);
+            b.routine_runs[3] = id(routine_run_4);
+            b.routine_runs[4] = id(routine_run_5);
+            b.routine_runs[5] = id(routine_run_6);
+            b.routine_stop = id(routine_stop);
+            b.routine_queue_cancel = id(routine_queue_cancel);
+            b.routine_state = id(routine_state);
+            b.temp = id(room_temperature);
+            b.hum = id(room_humidity);
+            b.press = id(room_pressure);
+            b.mq2 = id(mq2_voltage);
+            b.rssi = id(wifi_rssi);
+            b.motion = id(motion_sensor);
+            b.bme_conn = id(bme280_connected);
+            b.mcp_conn = id(mcp23017_connected);
+            b.fw_update = id(firmware_update);
+            b.check_updates = id(check_updates_button);
+            b.upd_progress = id(update_download_progress);
+            b.upd_status = id(update_status);
+            ryvo_pairing_api::bind_entities(b);
+
+interval:
+  - interval: 200ms
+    then:
+      - lambda: |-
+          ryvo_pairing::tick();
+          ryvo_pairing_api::tick();
