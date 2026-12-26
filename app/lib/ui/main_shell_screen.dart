@@ -4,8 +4,15 @@ import 'package:ryvo/core/ryvo_theme.dart';
 import 'package:ryvo/data/room_state.dart';
 import 'package:ryvo/data/ryvo_sources.dart';
 import 'package:ryvo/data/ryvo_sse_client.dart';
+import 'package:ryvo/june/android_speech.dart';
+import 'package:ryvo/june/ryvo_gemini.dart';
+import 'package:ryvo/june/ryvo_memory.dart';
+import 'package:ryvo/june/ryvo_voice.dart';
+import 'package:ryvo/state/june_controller.dart';
 import 'package:ryvo/state/ryvo_room_controller.dart';
 import 'package:ryvo/state/ryvo_session_controller.dart';
+import 'package:ryvo/ui/widgets/june_settings_sections.dart';
+import 'package:ryvo/ui/widgets/june_view.dart';
 import 'package:ryvo/ui/widgets/room_plate_view.dart';
 import 'package:ryvo/ui/widgets/ryvo_chrome.dart';
 import 'package:ryvo/ui/widgets/settings_sheet.dart';
@@ -31,6 +38,7 @@ class _MainShellScreenState extends State<MainShellScreen>
     with WidgetsBindingObserver {
   late final RyvoRoomController _room;
   late final DataSourcesController _sources;
+  late final JuneController _june;
   int _tabIndex = 0;
   bool _editing = false;
   List<String> _draftNames = List<String>.of(RyvoConstants.defaultSwitchNames);
@@ -45,7 +53,22 @@ class _MainShellScreenState extends State<MainShellScreen>
       sse: (widget.sseFactory ?? HttpRyvoSseClient.new)(),
       enableTimers: widget.enableRoomTimers,
     );
+    _june = JuneController(
+      prefs: widget.controller.prefs,
+      room: _room,
+      memoryStore: JuneMemoryStore(widget.controller.prefs),
+      voice: RyvoVoice(
+        widget.controller.prefs,
+        tts: widget.enableRoomTimers ? AndroidTtsBackend() : null,
+      ),
+      gemini: RyvoGeminiClient(
+        prefs: widget.controller.prefs,
+        secrets: widget.controller.secrets,
+      ),
+      stt: widget.enableRoomTimers ? AndroidSttBackend() : null,
+    );
     _room.start();
+    _june.init();
     if (widget.enableRoomTimers && _sources.shouldAutoRefresh()) {
       _sources.fetchWeather();
     }
@@ -64,6 +87,7 @@ class _MainShellScreenState extends State<MainShellScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _june.dispose();
     _sources.dispose();
     _room.dispose();
     super.dispose();
@@ -78,6 +102,10 @@ class _MainShellScreenState extends State<MainShellScreen>
         session: widget.controller,
         room: _room,
         sources: _sources,
+        juneSections: buildJuneSettingsSections(
+          context: context,
+          june: _june,
+        ),
       ),
     );
   }
@@ -441,7 +469,7 @@ class _MainShellScreenState extends State<MainShellScreen>
                           },
                           onResetDefaultNames: _resetDefaultNames,
                         )
-                      : const _JuneStage5Placeholder(),
+                      : JuneView(june: _june, room: _room),
                 ),
 
                 // Footer
@@ -540,48 +568,6 @@ class _TabButton extends StatelessWidget {
               letterSpacing: 0.9,
               color: active ? c.ink : c.ink3,
             ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _JuneStage5Placeholder extends StatelessWidget {
-  const _JuneStage5Placeholder();
-
-  @override
-  Widget build(BuildContext context) {
-    final c = RyvoColors.of(context);
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Container(
-          padding: const EdgeInsets.all(18),
-          decoration: BoxDecoration(
-            color: c.plate,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: c.line),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Text(
-                'June arrives in Stage 5',
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w700,
-                  color: c.ink,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                'Local commands (English, Hindi, Bengali), native Android '
-                'speech, and optional Gemini chat will live here.',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 13, height: 1.45, color: c.ink2),
-              ),
-            ],
           ),
         ),
       ),

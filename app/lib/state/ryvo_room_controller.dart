@@ -467,6 +467,17 @@ class RyvoRoomController extends ChangeNotifier {
 
   /// Sets all 8 relays ON (requires `confirmed: true`) or OFF (presses
   /// `Routine Stop` FIRST to stop any running routine and clear the queue).
+  /// Sets a single relay to an explicit ON/OFF target and waits for confirmation.
+  Future<ActionResult> setRelay(int index, {required bool turnOn}) async {
+    if (index < 0 || index >= RyvoConstants.switchCount) {
+      return const ActionResult(ok: false, message: 'Invalid switch channel.');
+    }
+    if (_state.busy[index] || _state.allBusy) {
+      return const ActionResult(ok: false, message: 'Switch is busy.');
+    }
+    return _setRelayConfirmed(index, turnOn);
+  }
+
   Future<ActionResult> setAllRelays({
     required bool turnOn,
     bool confirmed = false,

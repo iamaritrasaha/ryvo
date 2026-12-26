@@ -1,17 +1,22 @@
 package com.iamaritrasaha.ryvo
 
+import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.speech.RecognizerIntent
+import android.speech.tts.TextToSpeech
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.net.Inet4Address
 import java.util.ArrayDeque
+import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 
@@ -23,6 +28,9 @@ import java.util.concurrent.Executors
 class MainActivity : FlutterActivity() {
     companion object {
         private const val DISCOVERY_CHANNEL = "com.iamaritrasaha.ryvo/discovery"
+        private const val TTS_CHANNEL = "com.iamaritrasaha.ryvo/tts"
+        private const val STT_CHANNEL = "com.iamaritrasaha.ryvo/stt"
+        private const val REQ_STT = 9012
         private const val ESPHOME_SERVICE_TYPE = "_esphomelib._tcp."
         private const val HTTP_SERVICE_TYPE = "_http._tcp."
     }
@@ -32,6 +40,10 @@ class MainActivity : FlutterActivity() {
     private var discoveryChannel: MethodChannel? = null
     private var nsdManager: NsdManager? = null
     private var multicastLock: WifiManager.MulticastLock? = null
+    private var tts: TextToSpeech? = null
+    @Volatile
+    private var ttsReady = false
+    private var pendingSttResult: MethodChannel.Result? = null
 
     @Volatile
     private var discovering = false
@@ -60,10 +72,136 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+
+        tts = TextToSpeech(applicationContext) { status ->
+            ttsReady = status == TextToSpeech.SUCCESS
+        }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, TTS_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "getVoices" -> {
+                        val engine = tts
+                        if (!ttsReady || engine == null) {
+                            result.success(emptyList<Map<String, Any>>())
+                        } else {
+                            val list = try {
+                                engine.voices?.map { v ->
+                                    mapOf(
+                                        "voiceId" to v.name,
+                                        "name" to v.name,
+                                        "locale" to v.locale.toLanguageTag(),
+                                        "localService" to !v.isNetworkConnectionRequired,
+                                    )
+                                } ?: emptyList()
+                            } catch (_: Exception) {
+                                emptyList()
+                            }
+                            result.success(list)
+                        }
+                    }
+                    "speak" -> {
+                        val engine = tts
+                        val text = call.argument<String>("text") ?: ""
+                        if (!ttsReady || engine == null || text.isBlank()) {
+                            result.success(false)
+                        } else {
+                            val localeTag = call.argument<String>("locale") ?: "en-IN"
+                            val voiceId = call.argument<String>("voiceId") ?: ""
+                            val rate = (call.argument<Double>("rate") ?: 0.98).toFloat().coerceIn(0.6f, 1.6f)
+                            val pitch = (call.argument<Double>("pitch") ?: 1.02).toFloat().coerceIn(0.7f, 1.4f)
+                            try {
+                                engine.setSpeechRate(rate)
+                                engine.setPitch(pitch)
+                                val matched = if (voiceId.isNotEmpty()) {
+                                    engine.voices?.firstOrNull { it.name == voiceId }
+                                } else {
+                                    null
+                                }
+                                if (matched != null) {
+                                    engine.voice = matched
+                                } else {
+                                    engine.language = Locale.forLanguageTag(localeTag)
+                                }
+                                val rc = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "ryvo_june")
+                                result.success(rc == TextToSpeech.SUCCESS)
+                            } catch (_: Exception) {
+                                result.success(false)
+                            }
+                        }
+                    }
+                    "stop" -> {
+                        try {
+                            tts?.stop()
+                        } catch (_: Exception) {}
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, STT_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "isAvailable" -> {
+                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                        result.success(intent.resolveActivity(packageManager) != null)
+                    }
+                    "listen" -> {
+                        if (pendingSttResult != null) {
+                            result.error("busy", "Speech recognition is already active.", null)
+                            return@setMethodCallHandler
+                        }
+                        val locale = call.argument<String>("locale") ?: "en-IN"
+                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale)
+                            putExtra(RecognizerIntent.EXTRA_PROMPT, "Talk to June")
+                        }
+                        if (intent.resolveActivity(packageManager) == null) {
+                            result.success(null)
+                            return@setMethodCallHandler
+                        }
+                        pendingSttResult = result
+                        try {
+                            @Suppress("DEPRECATION")
+                            startActivityForResult(intent, REQ_STT)
+                        } catch (_: Exception) {
+                            pendingSttResult = null
+                            result.success(null)
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_STT) {
+            val cb = pendingSttResult
+            pendingSttResult = null
+            if (cb != null) {
+                val spoken = if (resultCode == Activity.RESULT_OK) {
+                    data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+                } else {
+                    null
+                }
+                cb.success(spoken)
+            }
+        }
     }
 
     override fun onDestroy() {
         stopDiscovery()
+        try {
+            tts?.stop()
+            tts?.shutdown()
+        } catch (_: Exception) {}
+        tts = null
+        pendingSttResult?.success(null)
+        pendingSttResult = null
         resolveExecutor.shutdownNow()
         super.onDestroy()
     }

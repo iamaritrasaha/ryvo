@@ -13,6 +13,10 @@ class RyvoPrefs {
   static const String _kDeviceMac = 'ryvo_device_mac';
   static const String _kDataSourcesPrefs = 'ryvo_data_sources_prefs';
   static const String _kWeatherCache = 'ryvo_weather_cache';
+  static const String _kJuneMemories = 'ryvo_june_memories';
+  static const String _kJuneHistory = 'ryvo_june_history';
+  static const String _kVoicePrefs = 'ryvo_voice_prefs';
+  static const String _kGeminiModel = 'ryvo_gemini_model';
 
   final SharedPreferences _prefs;
 
@@ -91,5 +95,37 @@ class RyvoPrefs {
     } else {
       await _prefs.setString(_kWeatherCache, value);
     }
+  }
+
+  String? getJuneMemoriesJson() => _prefs.getString(_kJuneMemories);
+
+  Future<void> setJuneMemoriesJson(String? value) async {
+    if (value == null) {
+      await _prefs.remove(_kJuneMemories);
+    } else {
+      await _prefs.setString(_kJuneMemories, value);
+    }
+  }
+
+  String? getJuneHistoryJson() => _prefs.getString(_kJuneHistory);
+
+  Future<void> setJuneHistoryJson(String? value) async {
+    if (value == null) {
+      await _prefs.remove(_kJuneHistory);
+    } else {
+      await _prefs.setString(_kJuneHistory, value);
+    }
+  }
+
+  String? getVoicePrefsJson() => _prefs.getString(_kVoicePrefs);
+
+  Future<void> setVoicePrefsJson(String value) async {
+    await _prefs.setString(_kVoicePrefs, value);
+  }
+
+  String? getGeminiModel() => _prefs.getString(_kGeminiModel);
+
+  Future<void> setGeminiModel(String value) async {
+    await _prefs.setString(_kGeminiModel, value);
   }
 }
