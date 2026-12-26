@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:ryvo/core/ryvo_constants.dart';
 import 'package:ryvo/core/ryvo_theme.dart';
 import 'package:ryvo/data/room_state.dart';
+import 'package:ryvo/data/ryvo_ota_client.dart';
 import 'package:ryvo/data/ryvo_sources.dart';
 import 'package:ryvo/data/ryvo_sse_client.dart';
 import 'package:ryvo/june/android_speech.dart';
@@ -11,6 +12,7 @@ import 'package:ryvo/june/ryvo_voice.dart';
 import 'package:ryvo/state/june_controller.dart';
 import 'package:ryvo/state/ryvo_room_controller.dart';
 import 'package:ryvo/state/ryvo_session_controller.dart';
+import 'package:ryvo/ui/widgets/firmware_update_card.dart';
 import 'package:ryvo/ui/widgets/june_settings_sections.dart';
 import 'package:ryvo/ui/widgets/june_view.dart';
 import 'package:ryvo/ui/widgets/room_plate_view.dart';
@@ -39,6 +41,7 @@ class _MainShellScreenState extends State<MainShellScreen>
   late final RyvoRoomController _room;
   late final DataSourcesController _sources;
   late final JuneController _june;
+  late final RyvoOtaController _ota;
   int _tabIndex = 0;
   bool _editing = false;
   List<String> _draftNames = List<String>.of(RyvoConstants.defaultSwitchNames);
@@ -67,6 +70,10 @@ class _MainShellScreenState extends State<MainShellScreen>
       ),
       stt: widget.enableRoomTimers ? AndroidSttBackend() : null,
     );
+    _ota = RyvoOtaController(
+      session: widget.controller,
+      uptimeGetter: () => _room.state.uptimeSeconds ?? 0,
+    );
     _room.start();
     _june.init();
     if (widget.enableRoomTimers && _sources.shouldAutoRefresh()) {
@@ -87,6 +94,7 @@ class _MainShellScreenState extends State<MainShellScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _ota.dispose();
     _june.dispose();
     _sources.dispose();
     _room.dispose();
@@ -94,6 +102,7 @@ class _MainShellScreenState extends State<MainShellScreen>
   }
 
   void _openSettingsSheet() {
+    _ota.refreshStatus();
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -106,6 +115,7 @@ class _MainShellScreenState extends State<MainShellScreen>
           context: context,
           june: _june,
         ),
+        firmwareSection: FirmwareUpdateCard(ota: _ota),
       ),
     );
   }

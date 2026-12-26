@@ -9,11 +9,14 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.OpenableColumns
 import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.io.FileOutputStream
 import java.net.Inet4Address
 import java.util.ArrayDeque
 import java.util.Locale
@@ -30,7 +33,9 @@ class MainActivity : FlutterActivity() {
         private const val DISCOVERY_CHANNEL = "com.iamaritrasaha.ryvo/discovery"
         private const val TTS_CHANNEL = "com.iamaritrasaha.ryvo/tts"
         private const val STT_CHANNEL = "com.iamaritrasaha.ryvo/stt"
+        private const val FILE_PICKER_CHANNEL = "com.iamaritrasaha.ryvo/file_picker"
         private const val REQ_STT = 9012
+        private const val REQ_PICK_BIN = 9013
         private const val ESPHOME_SERVICE_TYPE = "_esphomelib._tcp."
         private const val HTTP_SERVICE_TYPE = "_http._tcp."
     }
@@ -44,6 +49,7 @@ class MainActivity : FlutterActivity() {
     @Volatile
     private var ttsReady = false
     private var pendingSttResult: MethodChannel.Result? = null
+    private var pendingFileResult: MethodChannel.Result? = null
 
     @Volatile
     private var discovering = false
@@ -174,6 +180,30 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, FILE_PICKER_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                if (call.method == "pickBin") {
+                    if (pendingFileResult != null) {
+                        result.error("busy", "File picker is already open.", null)
+                        return@setMethodCallHandler
+                    }
+                    pendingFileResult = result
+                    try {
+                        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "*/*"
+                        }
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(intent, REQ_PICK_BIN)
+                    } catch (_: Exception) {
+                        pendingFileResult = null
+                        result.success(null)
+                    }
+                } else {
+                    result.notImplemented()
+                }
+            }
     }
 
     @Deprecated("Deprecated in Java")
@@ -190,6 +220,61 @@ class MainActivity : FlutterActivity() {
                 }
                 cb.success(spoken)
             }
+            return
+        }
+        if (requestCode == REQ_PICK_BIN) {
+            val cb = pendingFileResult
+            pendingFileResult = null
+            if (cb == null) return
+            val uri = if (resultCode == Activity.RESULT_OK) data?.data else null
+            if (uri == null) {
+                cb.success(null)
+                return
+            }
+            resolveExecutor.execute {
+                try {
+                    var displayName = "firmware.bin"
+                    var sizeBytes = 0L
+                    contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                                displayName = cursor.getString(nameIdx)
+                            }
+                            val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                            if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                                sizeBytes = cursor.getLong(sizeIdx)
+                            }
+                        }
+                    }
+                    // Copy into app cache so Dart reads from disk (avoids 1 MB Binder cap).
+                    val dst = File(cacheDir, "ryvo_ota_upload.bin")
+                    var copied = 0L
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        FileOutputStream(dst).use { output ->
+                            val buf = ByteArray(16 * 1024)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                output.write(buf, 0, n)
+                                copied += n
+                            }
+                        }
+                    }
+                    val finalSize = if (sizeBytes > 0) sizeBytes else copied
+                    mainHandler.post {
+                        cb.success(
+                            mapOf(
+                                "path" to dst.absolutePath,
+                                "name" to displayName,
+                                "size" to finalSize,
+                            )
+                        )
+                    }
+                } catch (_: Exception) {
+                    mainHandler.post { cb.success(null) }
+                }
+            }
         }
     }
 
@@ -202,6 +287,8 @@ class MainActivity : FlutterActivity() {
         tts = null
         pendingSttResult?.success(null)
         pendingSttResult = null
+        pendingFileResult?.success(null)
+        pendingFileResult = null
         resolveExecutor.shutdownNow()
         super.onDestroy()
     }
