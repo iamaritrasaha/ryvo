@@ -1,0 +1,278 @@
+package com.iamaritrasaha.ryvo
+
+import android.content.Context
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+import java.net.Inet4Address
+import java.util.ArrayDeque
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+
+/**
+ * Hosts the native Android NSD (mDNS) discovery channel for finding Ryvo boards.
+ * Browses `_esphomelib._tcp.` (for TXT metadata: friendly_name, project_name,
+ * project_version, mac, board) and `_http._tcp.` (for the web server port).
+ */
+class MainActivity : FlutterActivity() {
+    companion object {
+        private const val DISCOVERY_CHANNEL = "com.iamaritrasaha.ryvo/discovery"
+        private const val ESPHOME_SERVICE_TYPE = "_esphomelib._tcp."
+        private const val HTTP_SERVICE_TYPE = "_http._tcp."
+    }
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val resolveExecutor = Executors.newSingleThreadExecutor()
+    private var discoveryChannel: MethodChannel? = null
+    private var nsdManager: NsdManager? = null
+    private var multicastLock: WifiManager.MulticastLock? = null
+
+    @Volatile
+    private var discovering = false
+    private val discoveryListeners = CopyOnWriteArrayList<NsdManager.DiscoveryListener>()
+    private val activeCallbacks = CopyOnWriteArrayList<NsdManager.ServiceInfoCallback>()
+
+    // Serialized resolve queue for Android < 14 (API < 34) where concurrent resolveService fails.
+    private val resolveQueue = ArrayDeque<NsdServiceInfo>()
+    private var resolvingLegacy = false
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        nsdManager = getSystemService(Context.NSD_SERVICE) as? NsdManager
+        val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, DISCOVERY_CHANNEL)
+        discoveryChannel = channel
+        channel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "startDiscovery" -> {
+                    startDiscovery()
+                    result.success(null)
+                }
+                "stopDiscovery" -> {
+                    stopDiscovery()
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        stopDiscovery()
+        resolveExecutor.shutdownNow()
+        super.onDestroy()
+    }
+
+    private fun startDiscovery() {
+        stopDiscovery()
+        val manager = nsdManager ?: run {
+            emitError("Network discovery service unavailable on this device.")
+            return
+        }
+
+        acquireMulticastLock()
+        discovering = true
+
+        startBrowse(manager, ESPHOME_SERVICE_TYPE)
+        startBrowse(manager, HTTP_SERVICE_TYPE)
+    }
+
+    private fun startBrowse(manager: NsdManager, serviceType: String) {
+        val listener = object : NsdManager.DiscoveryListener {
+            override fun onDiscoveryStarted(regType: String) {}
+
+            override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                if (!discovering) return
+                resolveService(manager, serviceInfo)
+            }
+
+            override fun onServiceLost(serviceInfo: NsdServiceInfo) {
+                if (!discovering) return
+                mainHandler.post {
+                    discoveryChannel?.invokeMethod(
+                        "onServiceLost",
+                        mapOf(
+                            "serviceName" to serviceInfo.serviceName,
+                            "serviceType" to serviceInfo.serviceType,
+                        )
+                    )
+                }
+            }
+
+            override fun onDiscoveryStopped(serviceType: String) {}
+
+            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                emitError("Discovery failed ($serviceType, error $errorCode).")
+            }
+
+            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
+        }
+
+        discoveryListeners.add(listener)
+        try {
+            manager.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener)
+        } catch (e: Exception) {
+            emitError("Could not start discovery for $serviceType: ${e.message ?: "unknown error"}")
+        }
+    }
+
+    private fun resolveService(manager: NsdManager, serviceInfo: NsdServiceInfo) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val callback = object : NsdManager.ServiceInfoCallback {
+                override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {}
+
+                override fun onServiceUpdated(updated: NsdServiceInfo) {
+                    if (!discovering) return
+                    emitResolved(updated)
+                }
+
+                override fun onServiceLost() {
+                    if (!discovering) return
+                    mainHandler.post {
+                        discoveryChannel?.invokeMethod(
+                            "onServiceLost",
+                            mapOf(
+                                "serviceName" to serviceInfo.serviceName,
+                                "serviceType" to serviceInfo.serviceType,
+                            )
+                        )
+                    }
+                }
+
+                override fun onServiceInfoCallbackUnregistered() {}
+            }
+            activeCallbacks.add(callback)
+            try {
+                manager.registerServiceInfoCallback(serviceInfo, resolveExecutor, callback)
+            } catch (_: Exception) {
+                // Ignore transient registration errors for vanishing services.
+            }
+        } else {
+            synchronized(resolveQueue) {
+                resolveQueue.addLast(serviceInfo)
+                drainLegacyResolveQueue(manager)
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun drainLegacyResolveQueue(manager: NsdManager) {
+        if (resolvingLegacy || !discovering) return
+        val next = resolveQueue.pollFirst() ?: return
+        resolvingLegacy = true
+        try {
+            manager.resolveService(next, object : NsdManager.ResolveListener {
+                override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                    synchronized(resolveQueue) {
+                        resolvingLegacy = false
+                        drainLegacyResolveQueue(manager)
+                    }
+                }
+
+                override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
+                    if (discovering) emitResolved(serviceInfo)
+                    synchronized(resolveQueue) {
+                        resolvingLegacy = false
+                        drainLegacyResolveQueue(manager)
+                    }
+                }
+            })
+        } catch (_: Exception) {
+            resolvingLegacy = false
+            drainLegacyResolveQueue(manager)
+        }
+    }
+
+    private fun emitResolved(info: NsdServiceInfo) {
+        val ipv4: String? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            info.hostAddresses
+                .firstOrNull { it is Inet4Address && !it.isLoopbackAddress }
+                ?.hostAddress
+                ?: info.hostAddresses.firstOrNull()?.hostAddress
+        } else {
+            @Suppress("DEPRECATION")
+            info.host?.hostAddress
+        }
+
+        val txt = mutableMapOf<String, String>()
+        info.attributes?.forEach { (key, value) ->
+            if (value != null) {
+                txt[key] = String(value, Charsets.UTF_8)
+            }
+        }
+
+        val payload = mapOf<String, Any?>(
+            "serviceName" to info.serviceName,
+            "serviceType" to info.serviceType,
+            "ip" to ipv4,
+            "port" to info.port,
+            "txt" to txt,
+        )
+
+        mainHandler.post {
+            discoveryChannel?.invokeMethod("onServiceFound", payload)
+        }
+    }
+
+    private fun stopDiscovery() {
+        discovering = false
+        val manager = nsdManager
+        if (manager != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                activeCallbacks.forEach { cb ->
+                    try {
+                        manager.unregisterServiceInfoCallback(cb)
+                    } catch (_: Exception) {}
+                }
+            }
+            activeCallbacks.clear()
+
+            discoveryListeners.forEach { listener ->
+                try {
+                    manager.stopServiceDiscovery(listener)
+                } catch (_: Exception) {}
+            }
+        }
+        discoveryListeners.clear()
+        synchronized(resolveQueue) {
+            resolveQueue.clear()
+            resolvingLegacy = false
+        }
+        releaseMulticastLock()
+    }
+
+    private fun acquireMulticastLock() {
+        try {
+            if (multicastLock == null) {
+                val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                multicastLock = wifi?.createMulticastLock("ryvo_mdns_lock")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (multicastLock?.isHeld == false) {
+                multicastLock?.acquire()
+            }
+        } catch (_: Exception) {
+            // Non-fatal: manual IP and .local hostname still work.
+        }
+    }
+
+    private fun releaseMulticastLock() {
+        try {
+            if (multicastLock?.isHeld == true) {
+                multicastLock?.release()
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun emitError(message: String) {
+        mainHandler.post {
+            discoveryChannel?.invokeMethod("onDiscoveryError", message)
+        }
+    }
+}

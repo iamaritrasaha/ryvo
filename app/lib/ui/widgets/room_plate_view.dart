@@ -1,0 +1,1137 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:ryvo/core/ryvo_constants.dart';
+import 'package:ryvo/core/ryvo_theme.dart';
+import 'package:ryvo/data/room_state.dart';
+import 'package:ryvo/state/ryvo_room_controller.dart';
+
+/// Interactive Room Plate matching the approved Light & Dark preview.
+class RoomPlateView extends StatefulWidget {
+  const RoomPlateView({
+    super.key,
+    required this.controller,
+    required this.editing,
+    required this.draftNames,
+    required this.onDraftNameChanged,
+    required this.onResetDefaultNames,
+  });
+
+  final RyvoRoomController controller;
+  final bool editing;
+  final List<String> draftNames;
+  final void Function(int index, String value) onDraftNameChanged;
+  final VoidCallback onResetDefaultNames;
+
+  @override
+  State<RoomPlateView> createState() => _RoomPlateViewState();
+}
+
+class _RoomPlateViewState extends State<RoomPlateView> {
+  bool _detailsOpen = false;
+  bool _showAllOnConfirm = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = RyvoColors.of(context);
+    final s = widget.controller.state;
+
+    final visibleIndices = <int>[
+      for (var i = 0; i < RyvoConstants.switchCount; i++)
+        if (widget.editing || !s.hidden[i]) i,
+    ];
+    final onCount = visibleIndices.where((i) => s.relays[i] == true).length;
+
+    return ListView(
+      padding: EdgeInsets.zero,
+      children: <Widget>[
+        // Error banner
+        if (widget.controller.errorMessage != null)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 11),
+            decoration: BoxDecoration(
+              color: c.dangerSoft,
+              border: Border(bottom: BorderSide(color: c.dangerLine)),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        'Command failed',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: c.danger,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        widget.controller.errorMessage!,
+                        style: TextStyle(fontSize: 12.5, color: c.danger),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 10),
+                OutlinedButton(
+                  onPressed: widget.controller.clearError,
+                  style: OutlinedButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    foregroundColor: c.danger,
+                    side: BorderSide(color: c.dangerLine),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                  ),
+                  child: const Text(
+                    'Dismiss',
+                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+        // 2x2 Telemetry grid
+        Container(
+          decoration: BoxDecoration(
+            color: c.plate,
+            border: Border(bottom: BorderSide(color: c.line)),
+          ),
+          child: Column(
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: _MetricCell(
+                      label: 'Temp',
+                      source: 'BME280',
+                      value: _formatTemp(s),
+                      sub: 'Indoor',
+                      missing: s.bmeConnected == false || s.temp == null,
+                      warnMissing: s.bmeConnected == false,
+                      borderRight: true,
+                      borderBottom: true,
+                    ),
+                  ),
+                  Expanded(
+                    child: _MetricCell(
+                      label: 'Humidity',
+                      source: 'BME280',
+                      value: _formatHum(s),
+                      sub: 'Indoor',
+                      missing: s.bmeConnected == false || s.hum == null,
+                      warnMissing: s.bmeConnected == false,
+                      borderBottom: true,
+                    ),
+                  ),
+                ],
+              ),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: _MetricCell(
+                      label: 'Motion',
+                      source: 'GPIO27',
+                      value: s.motion == true
+                          ? 'Motion'
+                          : (s.motion == false ? 'Clear' : '—'),
+                      sub: s.motion == true
+                          ? 'detected'
+                          : (s.motion == false ? 'idle' : 'waiting…'),
+                      accentValue: s.motion == true,
+                      missing: s.motion == null,
+                      borderRight: true,
+                    ),
+                  ),
+                  Expanded(
+                    child: _MetricCell(
+                      label: 'Gas Voltage',
+                      source: 'MQ-2',
+                      value: s.mq2 != null
+                          ? '${s.mq2!.toStringAsFixed(2)} V'
+                          : (s.gotAnyState ? 'not connected' : '—'),
+                      sub: 'Not a safety alarm',
+                      missing: s.mq2 == null,
+                      warnMissing: s.gotAnyState && s.mq2 == null,
+                      warnSub: true,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+
+        // Auto Mode strip
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 12),
+          decoration: BoxDecoration(
+            color: c.bg,
+            border: Border(bottom: BorderSide(color: c.line)),
+          ),
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Row(
+                      children: <Widget>[
+                        Text(
+                          'Auto Mode',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w700,
+                            color: c.ink,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          s.autoBusy
+                              ? 'CONFIRMING…'
+                              : (s.autoMode == null
+                                    ? '—'
+                                    : (s.autoMode!
+                                          ? 'ON · AUTO'
+                                          : 'OFF · MANUAL')),
+                          style: RyvoTheme.monoBase.copyWith(
+                            fontSize: 10.5,
+                            color: c.ink3,
+                            letterSpacing: 0.5,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Motion controls light. Temp controls fan. MQ-2 controls nothing.',
+                      style: TextStyle(fontSize: 11.5, color: c.ink3),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              _PillToggle(
+                value: s.autoMode == true,
+                busy: s.autoBusy || s.allBusy,
+                onTap: widget.controller.toggleAutoMode,
+              ),
+            ],
+          ),
+        ),
+
+        // Collapsible Node Details & Diagnostics
+        Container(
+          decoration: BoxDecoration(
+            color: c.plate,
+            border: Border(bottom: BorderSide(color: c.line)),
+          ),
+          child: Column(
+            children: <Widget>[
+              InkWell(
+                onTap: () => setState(() => _detailsOpen = !_detailsOpen),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 15,
+                    vertical: 10,
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: <Widget>[
+                      Text(
+                        'NODE DETAILS & DIAGNOSTICS',
+                        style: RyvoTheme.monoBase.copyWith(
+                          fontSize: 10.5,
+                          letterSpacing: 0.7,
+                          color: c.ink2,
+                        ),
+                      ),
+                      Text(
+                        _detailsOpen ? '−' : '+',
+                        style: RyvoTheme.monoBase.copyWith(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: c.ink2,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              if (_detailsOpen)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(15, 2, 15, 14),
+                  child: Column(
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: _DetailBox(
+                              label: 'Pressure',
+                              value: s.bmeConnected == false
+                                  ? 'not connected'
+                                  : (s.press != null
+                                        ? '${s.press!.round()} hPa'
+                                        : '—'),
+                              warn: s.bmeConnected == false,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: _DetailBox(
+                              label: 'Wi-Fi Signal',
+                              value: s.rssi != null
+                                  ? '${s.rssi!.round()} dBm'
+                                  : '—',
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: _DetailBox(
+                              label: 'BME280 Sensor',
+                              value: s.bmeConnected == true
+                                  ? 'connected'
+                                  : (s.bmeConnected == false
+                                        ? 'not connected'
+                                        : '—'),
+                              warn: s.bmeConnected == false,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: _DetailBox(
+                              label: 'MCP23017 Switches',
+                              value: s.mcpConnected == true
+                                  ? 'connected'
+                                  : (s.mcpConnected == false
+                                        ? 'not connected'
+                                        : '—'),
+                              warn: s.mcpConnected == false,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: _StepperBox(
+                              label: RyvoConstants.entityFanThreshold,
+                              value: s.fanThresh != null
+                                  ? '${s.fanThresh!.toStringAsFixed(1)} °C'
+                                  : '—',
+                              busy: s.fanThreshBusy,
+                              onDelta: (d) => widget.controller.adjustNumber(
+                                entityName: RyvoConstants.entityFanThreshold,
+                                delta: d * 0.5,
+                                minVal: 18,
+                                maxVal: 40,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: _StepperBox(
+                              label: RyvoConstants.entityMotionTimeout,
+                              value: s.motionTimeout != null
+                                  ? '${s.motionTimeout!.round()} s'
+                                  : '—',
+                              busy: s.motionTimeoutBusy,
+                              onDelta: (d) => widget.controller.adjustNumber(
+                                entityName: RyvoConstants.entityMotionTimeout,
+                                delta: d * 10,
+                                minVal: 10,
+                                maxVal: 600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+
+        // 8-Channel Switch Plate
+        Padding(
+          padding: const EdgeInsets.fromLTRB(15, 14, 15, 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: <Widget>[
+                  Text(
+                    '8-CHANNEL SWITCH PLATE',
+                    style: RyvoTheme.monoBase.copyWith(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.8,
+                      color: c.ink2,
+                    ),
+                  ),
+                  Text(
+                    '$onCount / ${visibleIndices.length} ON',
+                    style: RyvoTheme.monoBase.copyWith(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: c.ink3,
+                    ),
+                  ),
+                ],
+              ),
+              if (widget.editing) ...<Widget>[
+                const SizedBox(height: 8),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: <Widget>[
+                    Flexible(
+                      child: Text(
+                        'Tap Done to save names on Ryvo (all phones)',
+                        style: TextStyle(fontSize: 11.5, color: c.ink2),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: widget.onResetDefaultNames,
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        foregroundColor: c.ink2,
+                      ),
+                      child: Text(
+                        'Reset defaults',
+                        style: RyvoTheme.monoBase.copyWith(
+                          fontSize: 11,
+                          decoration: TextDecoration.underline,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+              const SizedBox(height: 10),
+              Container(
+                decoration: BoxDecoration(
+                  color: c.line,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: c.lineStrong),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: _SwitchGrid(
+                  indices: visibleIndices,
+                  state: s,
+                  editing: widget.editing,
+                  draftNames: widget.draftNames,
+                  onToggle: (i) => widget.controller.toggleRelay(i),
+                  onDraftNameChanged: widget.onDraftNameChanged,
+                ),
+              ),
+
+              // Explicit All On confirmation card
+              if (_showAllOnConfirm) ...<Widget>[
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(13),
+                  decoration: BoxDecoration(
+                    color: c.accentSoft,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: c.accent, width: 1.5),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Text(
+                        'Turn on all 8 switches? Make sure connected loads are '
+                        'safe before confirming.',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          height: 1.35,
+                          color: c.ink,
+                        ),
+                      ),
+                      const SizedBox(height: 11),
+                      Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: OutlinedButton(
+                              onPressed: s.allBusy
+                                  ? null
+                                  : () => setState(
+                                      () => _showAllOnConfirm = false,
+                                    ),
+                              style: OutlinedButton.styleFrom(
+                                minimumSize: const Size(0, 42),
+                                backgroundColor: c.plate,
+                                side: BorderSide(color: c.lineStrong),
+                                foregroundColor: c.ink,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                              ),
+                              child: Text(
+                                'CANCEL',
+                                style: RyvoTheme.monoBase.copyWith(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 9),
+                          Expanded(
+                            child: FilledButton(
+                              onPressed: s.allBusy
+                                  ? null
+                                  : () async {
+                                      setState(() => _showAllOnConfirm = false);
+                                      await widget.controller.setAllRelays(
+                                        turnOn: true,
+                                        confirmed: true,
+                                      );
+                                    },
+                              style: FilledButton.styleFrom(
+                                minimumSize: const Size(0, 42),
+                                backgroundColor: c.accent,
+                                foregroundColor: c.accentInk,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                              ),
+                              child: Text(
+                                'CONFIRM ALL ON',
+                                style: RyvoTheme.monoBase.copyWith(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+
+              // Honest board-confirmation status note
+              if (widget.controller.noticeMessage != null) ...<Widget>[
+                const SizedBox(height: 10),
+                Text(
+                  widget.controller.noticeMessage!,
+                  textAlign: TextAlign.center,
+                  style: RyvoTheme.monoBase.copyWith(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: widget.controller.noticeIsError ? c.danger : c.ok,
+                  ),
+                ),
+              ],
+
+              const SizedBox(height: 12),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: SizedBox(
+                      height: 48,
+                      child: FilledButton(
+                        onPressed: s.allBusy
+                            ? null
+                            : () async {
+                                if (_showAllOnConfirm) {
+                                  setState(() => _showAllOnConfirm = false);
+                                }
+                                await widget.controller.setAllRelays(
+                                  turnOn: false,
+                                );
+                              },
+                        style: FilledButton.styleFrom(
+                          backgroundColor: c.ink,
+                          foregroundColor: c.bg,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
+                        child: Text(
+                          'ALL OFF',
+                          style: RyvoTheme.monoBase.copyWith(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 1.0,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: SizedBox(
+                      height: 48,
+                      child: OutlinedButton(
+                        onPressed: s.allBusy
+                            ? null
+                            : () => setState(() => _showAllOnConfirm = true),
+                        style: OutlinedButton.styleFrom(
+                          backgroundColor: c.plate,
+                          foregroundColor: c.accent,
+                          side: BorderSide(color: c.accent, width: 1.5),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
+                        child: Text(
+                          'ALL ON',
+                          style: RyvoTheme.monoBase.copyWith(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 1.0,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  static String _formatTemp(RoomState s) {
+    if (s.bmeConnected == false) return 'not connected';
+    if (s.temp != null) return '${s.temp!.toStringAsFixed(1)} °C';
+    return '—';
+  }
+
+  static String _formatHum(RoomState s) {
+    if (s.bmeConnected == false) return 'not connected';
+    if (s.hum != null) return '${s.hum!.round()}%';
+    return '—';
+  }
+}
+
+class _SwitchGrid extends StatelessWidget {
+  const _SwitchGrid({
+    required this.indices,
+    required this.state,
+    required this.editing,
+    required this.draftNames,
+    required this.onToggle,
+    required this.onDraftNameChanged,
+  });
+
+  final List<int> indices;
+  final RoomState state;
+  final bool editing;
+  final List<String> draftNames;
+  final ValueChanged<int> onToggle;
+  final void Function(int index, String value) onDraftNameChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = <Widget>[];
+    for (var p = 0; p < indices.length; p += 2) {
+      if (p > 0) rows.add(const SizedBox(height: 1));
+      final left = indices[p];
+      final right = p + 1 < indices.length ? indices[p + 1] : null;
+      rows.add(
+        IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Expanded(child: _buildTile(left)),
+              const SizedBox(width: 1),
+              Expanded(
+                child: right != null
+                    ? _buildTile(right)
+                    : Container(color: RyvoColors.of(context).bgSubtle),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    return Column(children: rows);
+  }
+
+  Widget _buildTile(int i) {
+    return _SwitchTile(
+      key: ValueKey<String>('switch-tile-$i'),
+      channelIndex: i,
+      name: state.names[i],
+      draftName: draftNames[i],
+      isOn: state.relays[i],
+      busy: state.busy[i],
+      editing: editing,
+      onTap: () => onToggle(i),
+      onDraftChanged: (v) => onDraftNameChanged(i, v),
+    );
+  }
+}
+
+class _SwitchTile extends StatefulWidget {
+  const _SwitchTile({
+    super.key,
+    required this.channelIndex,
+    required this.name,
+    required this.draftName,
+    required this.isOn,
+    required this.busy,
+    required this.editing,
+    required this.onTap,
+    required this.onDraftChanged,
+  });
+
+  final int channelIndex;
+  final String name;
+  final String draftName;
+  final bool? isOn;
+  final bool busy;
+  final bool editing;
+  final VoidCallback onTap;
+  final ValueChanged<String> onDraftChanged;
+
+  @override
+  State<_SwitchTile> createState() => _SwitchTileState();
+}
+
+class _SwitchTileState extends State<_SwitchTile> {
+  late TextEditingController _nameCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameCtrl = TextEditingController(text: widget.draftName);
+  }
+
+  @override
+  void didUpdateWidget(covariant _SwitchTile oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.editing && !oldWidget.editing) {
+      _nameCtrl.text = widget.draftName;
+    } else if (widget.editing &&
+        widget.draftName != _nameCtrl.text &&
+        widget.draftName != oldWidget.draftName) {
+      _nameCtrl.text = widget.draftName;
+    }
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = RyvoColors.of(context);
+    final on = widget.isOn == true;
+    final stateLabel = widget.busy
+        ? '…'
+        : (widget.isOn == null ? '—' : (on ? 'ON' : 'OFF'));
+
+    final content = AnimatedOpacity(
+      duration: const Duration(milliseconds: 120),
+      opacity: widget.busy ? 0.65 : 1.0,
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 102),
+        color: on ? c.tileOn : c.tile,
+        padding: const EdgeInsets.fromLTRB(13, 13, 13, 12),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: <Widget>[
+                Text(
+                  (widget.channelIndex + 1).toString().padLeft(2, '0'),
+                  style: RyvoTheme.monoBase.copyWith(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: on ? c.accent : c.ink3,
+                  ),
+                ),
+                Container(
+                  width: 24,
+                  height: 5,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(2),
+                    color: on ? c.accent : c.ledOff,
+                    boxShadow: on
+                        ? <BoxShadow>[
+                            BoxShadow(color: c.accentSoft, blurRadius: 8, spreadRadius: 1),
+                          ]
+                        : null,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            if (widget.editing)
+              TextField(
+                controller: _nameCtrl,
+                maxLength: RyvoConstants.switchNameMaxChars,
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: c.ink,
+                ),
+                decoration: InputDecoration(
+                  counterText: '',
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 7,
+                  ),
+                  fillColor: c.plate,
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(6),
+                    borderSide: BorderSide(color: c.accent),
+                  ),
+                ),
+                onChanged: widget.onDraftChanged,
+              )
+            else
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      widget.name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 16.5,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.25,
+                        height: 1.15,
+                        color: c.ink,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    stateLabel,
+                    style: RyvoTheme.monoBase.copyWith(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.7,
+                      color: on ? c.accent : c.ink3,
+                    ),
+                  ),
+                ],
+              ),
+          ],
+        ),
+      ),
+    );
+
+    if (widget.editing) return content;
+    return Material(
+      color: on ? c.tileOn : c.tile,
+      child: InkWell(
+        onTap: widget.busy ? null : widget.onTap,
+        child: content,
+      ),
+    );
+  }
+}
+
+class _PillToggle extends StatelessWidget {
+  const _PillToggle({
+    required this.value,
+    required this.busy,
+    required this.onTap,
+  });
+
+  final bool value;
+  final bool busy;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = RyvoColors.of(context);
+    return Semantics(
+      toggled: value,
+      label: 'Toggle Auto Mode',
+      child: GestureDetector(
+        onTap: busy ? null : onTap,
+        child: AnimatedOpacity(
+          duration: const Duration(milliseconds: 120),
+          opacity: busy ? 0.6 : 1.0,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 150),
+            width: 54,
+            height: 30,
+            padding: const EdgeInsets.all(3),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(999),
+              color: value ? c.accent : c.bgSubtle,
+              border: Border.all(color: value ? c.accent : c.lineStrong),
+            ),
+            child: AnimatedAlign(
+              duration: const Duration(milliseconds: 150),
+              alignment: value ? Alignment.centerRight : Alignment.centerLeft,
+              child: Container(
+                width: 22,
+                height: 22,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: value ? Colors.white : c.ink2,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MetricCell extends StatelessWidget {
+  const _MetricCell({
+    required this.label,
+    required this.source,
+    required this.value,
+    required this.sub,
+    this.missing = false,
+    this.warnMissing = false,
+    this.accentValue = false,
+    this.warnSub = false,
+    this.borderRight = false,
+    this.borderBottom = false,
+  });
+
+  final String label;
+  final String source;
+  final String value;
+  final String sub;
+  final bool missing;
+  final bool warnMissing;
+  final bool accentValue;
+  final bool warnSub;
+  final bool borderRight;
+  final bool borderBottom;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = RyvoColors.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 12),
+      decoration: BoxDecoration(
+        border: Border(
+          right: borderRight ? BorderSide(color: c.line) : BorderSide.none,
+          bottom: borderBottom ? BorderSide(color: c.line) : BorderSide.none,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: <Widget>[
+              Text(
+                label.toUpperCase(),
+                style: RyvoTheme.monoBase.copyWith(
+                  fontSize: 10,
+                  letterSpacing: 0.9,
+                  color: c.ink3,
+                ),
+              ),
+              Text(
+                source.toUpperCase(),
+                style: RyvoTheme.monoBase.copyWith(
+                  fontSize: 10,
+                  letterSpacing: 0.6,
+                  color: c.ink3,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 5),
+          Text(
+            value,
+            style: missing
+                ? RyvoTheme.monoBase.copyWith(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: warnMissing ? c.warn : c.ink3,
+                  )
+                : TextStyle(
+                    fontSize: 21,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.4,
+                    fontFeatures: const <FontFeature>[
+                      FontFeature.tabularFigures(),
+                    ],
+                    color: accentValue ? c.accent : c.ink,
+                  ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            sub,
+            style: RyvoTheme.monoBase.copyWith(
+              fontSize: 10,
+              fontWeight: warnSub ? FontWeight.w700 : FontWeight.w400,
+              color: warnSub ? c.warn : c.ink3,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DetailBox extends StatelessWidget {
+  const _DetailBox({
+    required this.label,
+    required this.value,
+    this.warn = false,
+  });
+
+  final String label;
+  final String value;
+  final bool warn;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = RyvoColors.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: c.bg,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: c.line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            label.toUpperCase(),
+            style: RyvoTheme.monoBase.copyWith(fontSize: 9.5, color: c.ink3),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            value,
+            style: RyvoTheme.monoBase.copyWith(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w700,
+              color: warn ? c.warn : c.ink,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _StepperBox extends StatelessWidget {
+  const _StepperBox({
+    required this.label,
+    required this.value,
+    required this.busy,
+    required this.onDelta,
+  });
+
+  final String label;
+  final String value;
+  final bool busy;
+  final ValueChanged<int> onDelta;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = RyvoColors.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+      decoration: BoxDecoration(
+        color: c.bg,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: c.line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            label.toUpperCase(),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: RyvoTheme.monoBase.copyWith(fontSize: 9.5, color: c.ink3),
+          ),
+          const SizedBox(height: 4),
+          Row(
+            children: <Widget>[
+              _StepMiniBtn(
+                label: '−',
+                onTap: busy ? null : () => onDelta(-1),
+              ),
+              Expanded(
+                child: Text(
+                  busy ? '…' : value,
+                  textAlign: TextAlign.center,
+                  style: RyvoTheme.monoBase.copyWith(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: c.ink,
+                  ),
+                ),
+              ),
+              _StepMiniBtn(
+                label: '+',
+                onTap: busy ? null : () => onDelta(1),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _StepMiniBtn extends StatelessWidget {
+  const _StepMiniBtn({required this.label, required this.onTap});
+
+  final String label;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = RyvoColors.of(context);
+    return InkWell(
+      borderRadius: BorderRadius.circular(6),
+      onTap: onTap,
+      child: Container(
+        width: 28,
+        height: 28,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: c.tile,
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(color: c.lineStrong),
+        ),
+        child: Text(
+          label,
+          style: RyvoTheme.monoBase.copyWith(
+            fontSize: 14,
+            fontWeight: FontWeight.w700,
+            color: onTap == null ? c.ink3 : c.ink,
+          ),
+        ),
+      ),
+    );
+  }
+}

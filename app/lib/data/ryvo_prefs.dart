@@ -1,0 +1,77 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+/// Non-secret local preferences only. Passwords and API keys MUST go in SecretStore.
+class RyvoPrefs {
+  RyvoPrefs(this._prefs);
+
+  static const String _kTheme = 'ryvo_theme_mode';
+  static const String _kDeviceUrl = 'ryvo_device_url';
+  static const String _kDeviceName = 'ryvo_device_name';
+  static const String _kUsername = 'ryvo_web_username';
+  static const String _kProjectVersion = 'ryvo_project_version';
+  static const String _kDeviceMac = 'ryvo_device_mac';
+
+  final SharedPreferences _prefs;
+
+  static Future<RyvoPrefs> load() async {
+    final prefs = await SharedPreferences.getInstance();
+    return RyvoPrefs(prefs);
+  }
+
+  ThemeMode getThemeMode() {
+    switch (_prefs.getString(_kTheme)) {
+      case 'light':
+        return ThemeMode.light;
+      case 'dark':
+        return ThemeMode.dark;
+      default:
+        return ThemeMode.system;
+    }
+  }
+
+  Future<void> setThemeMode(ThemeMode mode) async {
+    final value = switch (mode) {
+      ThemeMode.light => 'light',
+      ThemeMode.dark => 'dark',
+      ThemeMode.system => 'system',
+    };
+    await _prefs.setString(_kTheme, value);
+  }
+
+  String? getDeviceUrl() => _prefs.getString(_kDeviceUrl);
+  String? getDeviceName() => _prefs.getString(_kDeviceName);
+  String? getUsername() => _prefs.getString(_kUsername);
+  String? getProjectVersion() => _prefs.getString(_kProjectVersion);
+  String? getDeviceMac() => _prefs.getString(_kDeviceMac);
+
+  Future<void> saveConnectionMeta({
+    required String baseUrl,
+    required String username,
+    required String deviceName,
+    String? projectVersion,
+    String? mac,
+  }) async {
+    await _prefs.setString(_kDeviceUrl, baseUrl);
+    await _prefs.setString(_kUsername, username);
+    await _prefs.setString(_kDeviceName, deviceName);
+    if (projectVersion != null && projectVersion.isNotEmpty) {
+      await _prefs.setString(_kProjectVersion, projectVersion);
+    } else {
+      await _prefs.remove(_kProjectVersion);
+    }
+    if (mac != null && mac.isNotEmpty) {
+      await _prefs.setString(_kDeviceMac, mac);
+    } else {
+      await _prefs.remove(_kDeviceMac);
+    }
+  }
+
+  Future<void> clearConnectionMeta() async {
+    await _prefs.remove(_kDeviceUrl);
+    await _prefs.remove(_kUsername);
+    await _prefs.remove(_kDeviceName);
+    await _prefs.remove(_kProjectVersion);
+    await _prefs.remove(_kDeviceMac);
+  }
+}
