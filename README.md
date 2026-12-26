@@ -1,294 +1,127 @@
-# Ryvo
+<p align="center">
+  <img src="store/ryvo-icon-512.png" alt="Ryvo app icon" width="120"/>
+</p>
+
+<h1 align="center">Ryvo</h1>
 
 <p align="center">
-  <strong>A local-first smart room controller, built around ESP32.</strong><br/>
-  Control your room, automate routines, and talk to June - without depending on a cloud hub.
+  <strong>A local-first smart room controller built around ESP32.</strong><br/>
+  Control your room, automate routines, and talk to June &mdash; without depending on a cloud hub.
 </p>
 
 <p align="center">
-  <img src="docs/images/ryvo-architecture.svg" alt="Ryvo system architecture: browser UI and June connect to the ESP32, which connects to relays, sensors and persistent automation" width="100%"/>
+  <img src="store/feature-graphic.png" alt="Ryvo feature graphic: local-first smart room controller with ESP32 and June assistant" width="100%"/>
 </p>
 
 <p align="center">
-  <em>One ESP32. A self-hosted interface. Room automation that keeps working locally.</em>
+  <em>One ESP32. A self-hosted web UI and a native Android app. Room automation that keeps working locally.</em>
 </p>
+
+<table>
+  <tr>
+    <td align="center" width="25%">
+      <img src="store/screenshots/01_switches.png" alt="Ryvo Room Plate screen showing Light and Fan on, Desk Lamp and Bedside off, indoor BME280 readings, motion status, MQ-2 voltage indicator, Auto Mode toggle, and All Off and All On buttons" width="100%"/><br/>
+      <sub><strong>Switches &amp; sensors</strong> (Light)</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="store/screenshots/02_june_chat.png" alt="Ryvo June chat screen showing an active fan countdown banner, English command replies, and explicit on-screen confirmation buttons before turning all 8 switches on" width="100%"/><br/>
+      <sub><strong>June chat &amp; safety gate</strong> (Light)</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="store/screenshots/03_timers_routines.png" alt="Ryvo Routines section in dark theme showing synced ESP32 clock time and saved routines Night Off, Morning Fan, and Study Mode with Run, Edit, and Delete actions" width="100%"/><br/>
+      <sub><strong>ESP32 routines</strong> (Dark)</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="store/screenshots/04_settings.png" alt="Ryvo Settings sheet in dark theme showing System, Light, and Dark appearance controls and the 8-channel switch name and visibility editor" width="100%"/><br/>
+      <sub><strong>Settings &amp; visibility</strong> (Dark)</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
 ## What is Ryvo?
 
-Ryvo is an ESP32-based room automation system built with ESPHome and ESP-IDF. The ESP32 hosts its own authenticated web interface and serves the JavaScript and CSS directly from flash. Open the interface from a phone or computer on the local network; no separate web server, cloud hub, CDN, or PC process is required for normal operation.
+Ryvo is a local-first ESP32 room automation system built with **ESPHome 2026.6.5** and **ESP-IDF**. The ESP32 hosts its own authenticated web interface directly from flash, and this repository also includes a native **Flutter Android app** (`app/`, package `com.iamaritrasaha.ryvo`, version `1.1.0+3`) that talks to the same authenticated REST and Server-Sent Events (`/events`) API.
 
-Its built-in assistant, **June**, lives in the browser. She understands Bengali, Hindi, and English, handles natural-language switch commands, and can use ESP32-native timers and routines.
+> **Status note:** The Android app is built locally (signed APK for phone testing and signed AAB for build verification). It has **not** been released on Google Play. **First-time setup from the app is not available yet** on `main` (it is parked separately on tag `archive/first-time-setup`); boards are currently flashed via USB and configured through `secrets.yaml` or the fallback hotspot captive portal (`http://192.168.4.1/`).
 
 ## System architecture
 
-The diagram above shows the main connections. The important distinction is where each responsibility lives:
+<p align="center">
+  <img src="docs/images/ryvo-architecture.svg" alt="Ryvo system architecture: browser UI, Android app, and June connect to the ESP32 over the LAN, which controls relays, sensors, timers, and routines" width="100%"/>
+</p>
 
 | Component | Runs where | Responsibility |
 | --- | --- | --- |
-| Room Plate UI | Browser, served by ESP32 | Switch controls, room status, settings and live updates |
-| June | Browser | Language understanding, chat, voice, browser-local memory and optional Gemini requests |
-| ESPHome web server | ESP32 | Authenticated UI delivery, entity REST endpoints and SSE state stream |
-| Relay and automation logic | ESP32 | GPIO relay outputs, motion/temperature automation, timers and routine execution |
-| Room configuration and routines | ESP32 NVS | Persistent switch names, hidden-switch configuration and routine definitions |
-| June preferences and memories | Browser localStorage | Chat history, voice/theme preferences, Gemini settings and user-approved memories |
-
-### Control and data flow
-
-- **Manual control:** The browser sends an authenticated request to the ESP32 web server. ESPHome changes the selected relay entity and the ESP32 drives its GPIO output.
-- **Live state:** The browser subscribes to the authenticated `/events` Server-Sent Events stream. ESPHome publishes entity changes to connected clients.
-- **June commands:** June parses supported commands locally first. Validated actions are sent to the ESP32 through the same authenticated entity interface. Unknown requests can optionally use Gemini.
-- **Automatic control:** Motion can control the light and room temperature can control the fan, but only while Auto Mode is enabled.
-- **Timers and routines:** These execute on the ESP32. They continue while the browser is closed.
-- **Persistence:** Room-wide settings and routine definitions are stored in ESP32 NVS. June's browser-specific data stays in that browser's localStorage.
+| Room Plate UI | Browser (served from ESP32 flash) and Android app (`app/`) | Switch controls, live sensors, Auto Mode, timers, routines, Settings, and firmware updates |
+| June assistant | Browser and Android app | Local English, Hindi, and Bengali command parsing, speech I/O, local-only memory, and optional Gemini fallback |
+| ESPHome web server | ESP32 | HTTP Basic Auth, self-hosted web assets, entity REST API, `/events` SSE stream, `/ryvo/wifi/*`, and `/update` |
+| Relay & automation logic | ESP32 | 8 GPIO relays, Auto Mode (motion &rarr; light, temperature &rarr; fan), countdown timers, and routine execution |
+| Room config & routines | ESP32 NVS | Persistent switch names (`200 B` UTF-8 max), `Hidden Switches` mask, thresholds, Wi-Fi credentials, and 6 routine slots (`255 B` max) |
+| App secrets & preferences | Android Keystore / `SharedPreferences` | Basic Auth password and optional Gemini API key in `flutter_secure_storage` (Keystore); non-secret UI prefs, chat history, memories, and weather cache in `SharedPreferences` |
 
 ## Features
 
-### Room control
+### Room Plate & live control
+- Eight relay channels (`Relay 1`&ndash;`8`), defaulting to `Light`, `Fan`, and `Spare 3`&ndash;`8`, with live updates over authenticated SSE (`/events`) and polling fallback.
+- Shared switch renaming (`200 B` UTF-8 limit) and `Hidden Switches` bitmask (`0`&ndash;`255`) stored in ESP32 NVS.
+- Indoor telemetry from BME280 (`Temperature`, `Humidity`, `Pressure`), PIR `Motion`, `WiFi Signal`, hardware health (`BME280 Connected`, `MCP23017 Connected`), and `MQ-2 Voltage` indicator (always marked **Not a safety alarm**).
+- **Auto Mode:** Motion controls `Relay 1` (Light) and temperature controls `Relay 2` (Fan), using flash-persisted `Fan Temp Threshold` and `Motion Light Timeout`.
+- **Light, Dark, and System themes** matching `firmware/web/ryvo.css` tokens.
 
-- Eight relay channels, with the first two assigned to Light and Fan by default.
-- Live state updates through Server-Sent Events.
-- Switch naming and hidden spare channels.
-- Light and dark themes, connection status and hardware diagnostics.
-- Authenticated control endpoints and local asset hosting.
+### Safety-first controls (Android app & web UI)
+- **All On always requires confirmation** across Room Plate, timers, June local commands, and Gemini tool batches (including blocking 8 individual `set_switch(..., "on")` calls or `set_timer(9, "on")`).
+- **All Off stops routines first** in the Android app (presses `Routine Stop` and checks `Routine State` is idle before turning all 8 relays off). Note: the current embedded web app presses `Routine Queue Cancel` (clears pending queue only).
+- **Board-confirmed state:** The Android app never marks a switch, name, visibility mask, timer, routine, Wi-Fi change, or firmware update successful until confirmed by SSE or read-back `GET` (and for OTA, reconnect + `current_version` verification).
 
-### June - the room assistant
+### Timers & routines (ESP32-native)
+- Up to 8 non-restoring countdown timers (`Timer Command`), ticking offline every second on the ESP32 even when phones are disconnected.
+- Up to 6 NVS routine slots (`name|sched|steps`, max `16` steps, `255 B` UTF-8 limit, exact-second waits). The wire format has **no all-on representation**.
+- Daily/weekday/weekend schedules use SNTP time in `Asia/Kolkata` and run only when time is synced.
 
-- Bengali, Hindi and English, including native and Latin-script input and mixed-language messages.
-- Local-first command parsing for switches, status, timers, routines, follow-up context and negations.
-- Clarification instead of guessing when a command is ambiguous.
-- Browser speech output with voice selection, speed, pitch, preview and mute controls.
-- User-directed memory: June remembers facts only when asked and supports viewing, editing and deletion.
-- Optional Gemini API integration using `gemini-3.1-flash-lite` by default.
-- Strict tool allowlist: `set_switch`, `all_off`, `get_status`, `set_timer` and `cancel_timer`.
-- Turning all eight relays on requires explicit on-screen confirmation.
+### Settings, Data Sources & Wi-Fi (Android app & web UI)
+- **Switches:** Rename and show/hide channels with a live UTF-8 byte counter.
+- **Data Sources:** Optional outdoor weather from `https://api.open-meteo.com/v1/forecast` (HTTPS only, cached, stale detection, no Basic Auth sent off-LAN). In the Android app, latitude and longitude are **manual only** &mdash; zero location permission is requested. Auto Mode always uses the ESP32 BME280 only.
+- **Connectivity (Wi-Fi):** Scan nearby networks, connect via `/ryvo/wifi/*` with verify-before-save and rollback on failure, and recovery hints (`ryvo-room1.local` / `192.168.4.1`). Wi-Fi passwords are never persisted on the phone.
+- **Firmware Update:** Manual GitHub release check (`update_interval: never`), release notes, restart warning, explicit `Install & restart` confirmation, ESPHome OTA error hints (`16`&ndash;`18`, `128`&ndash;`146`, `255`), reconnect + `current_version` confirmation, and offline `.bin` upload (`POST /update`). In the Android app, picking a `.bin` uses Android's `ACTION_OPEN_DOCUMENT` picker (no storage permission) and copies to app cache to avoid Binder size limits. Unchanged version after manual upload is reported honestly as **Unconfirmed**, never **Updated**.
 
-### ESP32-native automation
+### June &mdash; local-first room assistant
+- **English, Hindi, and Bengali** (native and Latin script), with local NLU covering switch names/aliases, ranges, exceptions, negations, follow-up context, timers, routines, sensors, and node SNTP time.
+- **Speech on Android:** Native Android `TextToSpeech` (prefers `en-IN` voices, rate/pitch/mute/preview/stop, speech sanitizer) and `RecognizerIntent.ACTION_RECOGNIZE_SPEECH` (works over plain LAN HTTP with **no `RECORD_AUDIO` permission** in the app manifest).
+- **Local-only memory:** Up to 50 notes stored on the device, automatically refusing password/API key/PIN/OTP-like text across English, Hindi, and Bengali.
+- **Optional Gemini chat:** Default model `gemini-3.1-flash-lite` over HTTPS only, key stored in Android Keystore on Android (or browser `localStorage` on web). Strict tool allowlist: `set_switch`, `all_off`, `get_status`, `set_timer`, `cancel_timer`.
 
-- **Countdown timers:** Run on the ESP32 at a one-second interval; they do not depend on an open browser page.
-- **Routines:** Up to six stored routines, with switch actions, all-off and delays. Daily schedules use SNTP time in `Asia/Kolkata`.
-- **Auto Mode:** Motion controls Relay 1 (Light); temperature controls Relay 2 (Fan).
-- **Offline resilience:** Loss of Wi-Fi or a disconnected optional sensor does not intentionally reboot the node or disable manual relay control.
+## Hardware & wiring (Room 1)
 
-## Hardware wiring: Room 1
+Target board: **ESP32 DevKit WROOM-32** (`firmware/boards/esp32-room1.yaml`).
 
-Target board: **ESP32 DevKit WROOM-32**.
-
-The diagram is a pin-to-device guide for the current `ryvo-room1-full.yaml`. Follow the GPIO number and connect it to the terminal named in the same row. This shows low-voltage connections only. It is not a mains wiring diagram.
+The diagram shows **low-voltage logic connections only** &mdash; it is **not** a mains wiring diagram.
 
 <p align="center">
-  <img src="docs/images/ryvo-room1-wiring.svg" alt="Pin-by-pin ESP32 wiring diagram for relay inputs, shared I2C devices, wall switches, PIR motion sensor and MQ-2 divider" width="100%"/>
+  <img src="docs/images/ryvo-room1-wiring.svg" alt="Pin-by-pin ESP32 wiring diagram for relay inputs, shared I2C BME280 and MCP23017 bus, wall switches, PIR motion sensor, and MQ-2 voltage divider" width="100%"/>
 </p>
 
-### 1. Relay module: eight control inputs
-
-Connect each ESP32 GPIO to the matching relay board input:
-
-| ESP32 pin | Relay board terminal | Ryvo channel | Default label |
+| Function | ESP32 pin | Terminal / device | Notes |
 | --- | --- | --- | --- |
-| GPIO16 | IN1 | Relay 1 | Light |
-| GPIO17 | IN2 | Relay 2 | Fan |
-| GPIO18 | IN3 | Relay 3 | Spare 3 |
-| GPIO19 | IN4 | Relay 4 | Spare 4 |
-| GPIO23 | IN5 | Relay 5 | Spare 5 |
-| GPIO25 | IN6 | Relay 6 | Spare 6 |
-| GPIO26 | IN7 | Relay 7 | Spare 7 |
-| GPIO33 | IN8 | Relay 8 | Spare 8 |
+| Relays 1&ndash;8 | `GPIO16`, `GPIO17`, `GPIO18`, `GPIO19`, `GPIO23`, `GPIO25`, `GPIO26`, `GPIO33` | Relay board `IN1`&ndash;`IN8` | `relay_active_low: "true"` in `ryvo-room1-full.yaml`; verify polarity and 3.3 V logic compatibility. All relays start **OFF**. |
+| I2C bus | `GPIO21` (SDA), `GPIO22` (SCL), `3V3`, `GND` | BME280 (`0x76`) &amp; MCP23017 (`0x20`) | Shared bus, `100kHz`. Keep pull-ups at **3.3 V** (ESP32 GPIOs are not 5 V tolerant). |
+| Wall switches 1&ndash;8 | Via MCP23017 | MCP23017 `GPA0`&ndash;`GPA7` to `GND` | Low-voltage dry-contact inputs only (`50 ms` debounce, pull-ups enabled, inverted). **Never connect mains voltage to MCP23017 or ESP32.** |
+| PIR motion | `GPIO27` | HC-SR501-style `OUT` | Confirm `OUT` never exceeds **3.3 V**. |
+| MQ-2 analog indicator | `GPIO34` (input-only) | `AO` via `10 kΩ` / `20 kΩ` divider to `GND` | `mq2_divider_ratio: "1.5"`. **Uncalibrated indicator only &mdash; not a gas alarm or safety device; controls nothing.** Floats when disconnected. |
+| Onboard LED | `GPIO2` (internal PWM) | DevKit blue LED | Setup pulse / breathing glow; internal only (not an API entity). |
 
-Connect ESP32 GND to the relay module logic GND when that module requires a common ground. Power the relay board using the voltage and terminal arrangement specified by its manufacturer. Verify that its input circuitry accepts 3.3 V ESP32 logic. Some boards have separate VCC and JD-VCC terminals, so do not guess the jumper or supply arrangement.
+> **Mains wiring warning:** Working with AC mains electricity can cause fatal shock or fire. Mains wiring requires appropriate isolation, enclosures, fusing, and a qualified electrician. Always bench-test relay logic polarity and low-voltage connections before any mains load is attached.
 
-The firmware currently sets `relay_active_low: "true"`. Change this only after verifying the relay board's input polarity. All eight relays start OFF.
-
-### 2. I2C bus: BME280 and MCP23017 share the same wires
-
-Connect both modules in parallel to the ESP32 I2C bus:
-
-| ESP32 pin | Connect to | Devices |
-| --- | --- | --- |
-| 3V3 | VCC / VDD | BME280 and MCP23017 logic supply, if the breakout supports 3.3 V |
-| GND | GND | Both modules |
-| GPIO21 | SDA | BME280 SDA and MCP23017 SDA |
-| GPIO22 | SCL | BME280 SCL and MCP23017 SCL |
-
-Both devices share GPIO21 and GPIO22. They do not have separate I2C pins.
-
-| I2C device | Address | Purpose |
-| --- | --- | --- |
-| BME280 | `0x76` by default, configurable to `0x77` | Temperature, humidity and pressure |
-| MCP23017 | `0x20` | Eight wall-switch inputs |
-
-Check the voltage requirements on your breakout boards before applying power. Keep I2C pull-ups connected to 3.3 V, not 5 V. ESP32 GPIO pins are not 5 V tolerant.
-
-### 3. MCP23017: eight wall switches
-
-The wall switches do **not** connect directly to ESP32 GPIO pins. They connect to the MCP23017 GPIOA pins. The MCP23017 communicates with the ESP32 over I2C.
-
-For each switch, connect one contact to the listed MCP23017 input and the other contact to GND:
-
-| Wall switch | MCP23017 terminal | Toggles |
-| --- | --- | --- |
-| Switch 1 | GPA0 | Relay 1, Light |
-| Switch 2 | GPA1 | Relay 2, Fan |
-| Switch 3 | GPA2 | Relay 3 |
-| Switch 4 | GPA3 | Relay 4 |
-| Switch 5 | GPA4 | Relay 5 |
-| Switch 6 | GPA5 | Relay 6 |
-| Switch 7 | GPA6 | Relay 7 |
-| Switch 8 | GPA7 | Relay 8 |
-
-The firmware enables the MCP23017 input pull-ups and inverts the input state. Each switch contact therefore connects its GPA input to GND when closed. The code uses 50 ms debounce and toggles the matching relay whenever the switch state changes.
-
-**Important:** These are low-voltage dry-contact inputs only. Never connect mains voltage or a mains-live wire to GPA0 through GPA7, the MCP23017, or the ESP32. If you intend to reuse mains wall switches, use an appropriately rated isolated interface designed by a qualified electrician.
-
-### 4. PIR motion sensor
-
-The firmware expects an HC-SR501-style PIR signal on GPIO27:
-
-| PIR terminal | Connect to |
-| --- | --- |
-| OUT | ESP32 GPIO27 |
-| GND | ESP32 GND |
-| VCC | Supply required by your exact PIR module. HC-SR501 boards commonly use 5 V. |
-
-Confirm that the PIR OUT signal never exceeds 3.3 V before connecting it to GPIO27. When Auto Mode is enabled, detected motion turns Relay 1 (Light) on. When motion clears, the configured hold timer controls when the light turns off.
-
-### 5. MQ-2 analog indicator and voltage divider
-
-Do not connect MQ-2 AO directly to GPIO34 if it can exceed 3.3 V. The diagram shows a 10 kΩ and 20 kΩ divider for a module output that can reach 5 V:
-
-1. MQ-2 AO goes through a **10 kΩ** resistor to the ADC measurement point.
-2. The ADC measurement point connects to ESP32 GPIO34.
-3. A **20 kΩ** resistor connects the ADC measurement point to GND.
-4. MQ-2 GND and ESP32 GND must be common.
-5. Power the MQ-2 module according to its specifications. Many MQ-2 boards use 5 V.
-
-With this exact divider, `mq2_divider_ratio` must be `1.5` in `firmware/nodes/ryvo-room1-full.yaml` so the displayed voltage is scaled back to the module AO voltage. It is set to `1.5` for this wiring; change it only if you change the divider.
-
-GPIO34 is input-only and is used only for this analog reading. The MQ-2 value is an uncalibrated voltage indicator. It is not a gas alarm, certified detector, or safety device, and it controls nothing.
-
-### Quick pin checklist
-
-| ESP32 pin | Connects to |
-| --- | --- |
-| GPIO16 | Relay IN1 |
-| GPIO17 | Relay IN2 |
-| GPIO18 | Relay IN3 |
-| GPIO19 | Relay IN4 |
-| GPIO23 | Relay IN5 |
-| GPIO25 | Relay IN6 |
-| GPIO26 | Relay IN7 |
-| GPIO33 | Relay IN8 |
-| GPIO21 | BME280 SDA and MCP23017 SDA |
-| GPIO22 | BME280 SCL and MCP23017 SCL |
-| GPIO27 | PIR OUT |
-| GPIO34 | MQ-2 AO through the voltage divider |
-| 3V3 | I2C module logic supply, if supported by both breakouts |
-| GND | Common low-voltage reference for connected modules |
-
-Before powering the assembly, check every connection against the pin labels printed on your specific modules. Do not connect mains wiring based on this logic-level diagram.
-
-## Safety and recovery
-
-Ryvo applies conservative defaults to prevent unexpected switching:
-
-- All eight relays and Auto Mode start **OFF** after boot, restart and OTA updates.
-- Timers and active routine execution state are non-restoring; a reboot does not resume an interrupted run.
-- Routines support individual switch actions, all-off and delays. Their format has no all-on operation.
-- Scheduled routines run only after SNTP time is valid. Missed schedule times are not replayed.
-- All-eight-on requests require explicit browser confirmation.
-- MCP23017 wall-switch automation checks that the device is available before acting.
-- The MQ-2 is an uncalibrated voltage indicator, not a gas alarm or safety device.
-- OTA, fallback access point, captive portal and ESPHome safe mode remain enabled for recovery.
-
-**Mains wiring requires appropriate isolation, enclosure, fusing and qualified electrical work.** Verify relay-board input compatibility and polarity on the bench before connecting mains loads.
-
-### Network security
-
-- **Never expose the node to the internet.** Port-forwarding, UPnP or DMZ placement of the ESP32 (or of the optional PC bridge) is not supported. The web login is HTTP Basic Auth sent base64 (not encrypted) on your LAN, and ESPHome's web server has no CSRF protection: another web page open in a browser that has cached your Ryvo login could auto-POST switch commands to the node. Keep Ryvo on a trusted home LAN, ideally on a separate IoT SSID/VLAN, and don't browse random sites in a browser that is signed in to Ryvo.
-- All control traffic stays on your LAN by design. The only optional outbound connections are SNTP (time sync) and June's optional Gemini calls made directly from your phone's browser.
-- With no MQ-2 module attached, GPIO34 floats and still shows a stray voltage; the MQ-2 reading is meaningful only with the divider wired as above.
-
-## Repository layout
-
-```text
-ryvo/
-├── docs/
-│   ├── api.md
-│   ├── two-board-plan.md        # Approved design for a second board (not started)
-│   └── images/
-│       └── ryvo-architecture.svg
-├── firmware/
-│   ├── boards/                  # MCU profiles: platform, framework, pins, ADC
-│   │   ├── README.md            # Board contract + how to add a board
-│   │   ├── esp32-room1.yaml     # Live board (ESP32 DevKit WROOM-32, esp-idf)
-│   │   └── esp8266-example.yaml # Schema-checked template, never flashed
-│   ├── common/
-│   │   └── base.yaml            # Board-agnostic services: Wi-Fi, OTA, API, recovery
-│   ├── modules/                 # Shared, board-agnostic feature files
-│   │   ├── README.md            # Module table + how to add a module
-│   │   ├── relays.yaml          # 8 relay switches (pins from the board file)
-│   │   ├── wall_switches.yaml   # MCP23017 inputs + expander health
-│   │   ├── sensors.yaml         # BME280, RSSI, freshness bookkeeping
-│   │   ├── auto_mode.yaml       # Motion->light, temperature->fan
-│   │   ├── timers.yaml          # Countdown timer engine + Timer Command
-│   │   ├── routines.yaml        # Routine engine, queue, schedules, SNTP
-│   │   ├── room_config.yaml    # NVS: switch names + hidden mask
-│   │   ├── web_ui.yaml          # Local web server + embedded UI (auth)
-│   │   ├── owner_login.yaml     # NVS owner credentials for the web login
-│   │   └── ota_update.yaml      # Settings firmware update: check/install/upload
-│   ├── nodes/
-│   │   ├── ryvo-room1-full.yaml  # Active Room 1: identity + room config + packages
-│   │   ├── ryvo-room1.yaml       # Minimal recovery baseline
-│   │   └── ryvo-esp8266-example.yaml # Portability proof, never flashed
-│   └── web/
-│       ├── src/
-│       │   ├── june_nlu.js       # Local command understanding
-│       │   ├── june_lang.js      # Language detection and localized replies
-│       │   ├── ryvo_memory.js     # Browser-local memory
-│       │   ├── ryvo_voice.js      # Speech preferences and output
-│       │   ├── ryvo_gemini.js     # Optional Gemini client and tool validation
-│       │   └── ryvo_app/          # The app, split by concern:
-│       │       ├── 00_open.js     #   IIFE open + the app's single config block
-│       │       ├── …               #   storage, state, DOM, UI, API, live SSE, June
-│       │       └── 99_boot.js     #   boot + IIFE close
-│       ├── ryvo.css
-│       └── ryvo.js                # Generated browser bundle (committed)
-└── june/
-    ├── build_web.mjs             # Builds the browser bundle
-    ├── test_*.mjs                # JavaScript test suites
-    └── june.py                   # Optional legacy PC bridge
-```
-
-### Where configuration lives (one place per concern)
-
-| Concern | Place |
-| --- | --- |
-| MCU, framework, physical pins, ADC, I2C bus | `firmware/boards/*.yaml` |
-| Room identity, wiring, tunable defaults, engine limits (counts, timezone, queue depth, default names) | `firmware/nodes/ryvo-room1-full.yaml` `substitutions:` |
-| App entity names, button endpoints, timing knobs | `firmware/web/src/ryvo_app/00_open.js` |
-| Languages and localized replies | `firmware/web/src/june_lang.js` |
-| Shared service behaviour (Wi-Fi, OTA, API, recovery) | `firmware/common/base.yaml` |
-
-Entity names and storage keys are API surface shared between firmware
-and the app; `june/test_entity_contract.mjs` fails if the two sides
-drift apart.
-
-## Getting started
+## Firmware setup
 
 ### Requirements
+- ESP32 DevKit WROOM-32
+- Python virtual environment with **ESPHome 2026.6.5**
+- Node.js (to rebuild `firmware/web/ryvo.js` and run JavaScript tests)
+- USB serial cable for the first flash
 
-- ESP32 DevKit WROOM-32.
-- Python virtual environment with ESPHome **2026.6.5**.
-- Node.js for rebuilding browser assets and running JavaScript tests.
-- USB connection for the first flash; Wi-Fi/OTA can be used afterward.
-- A configured Wi-Fi network and the credentials listed below.
-
-The commands below use PowerShell and the repository's existing Windows development setup.
-
-### 1. Configure secrets
-
-Create `firmware/nodes/secrets.yaml`. This file is gitignored. Never commit it or share its values.
+### 1. Create `firmware/nodes/secrets.yaml` (gitignored)
 
 ```yaml
 wifi_ssid: "YOUR_WIFI_SSID"
@@ -300,106 +133,132 @@ web_username: "ryvo"
 web_password: "STRONG_WEB_PASSWORD"
 ```
 
-### 2. Build browser assets and run tests
+Never commit `secrets.yaml` or share its values. Note: `owner_login.yaml` and `signed_ota_verification` are currently spike modules and are **not** included in the live `ryvo-room1-full.yaml`.
 
-Run these commands after changing files under `firmware/web/src/`:
+### 2. Rebuild web assets & run JS tests (if editing `firmware/web/src/`)
 
 ```powershell
 node june/build_web.mjs
 node --check firmware/web/ryvo.js
-
+node june/test_entity_contract.mjs
+node june/test_firmware_config.mjs
 node june/test_june_nlu.mjs
 node june/test_june_lang.mjs
 node june/test_june_memory.mjs
 node june/test_voice.mjs
 node june/test_gemini.mjs
+node june/test_wifi.mjs
+node june/test_data_sources.mjs
+node june/test_update_ui.mjs
 ```
 
-The build script concatenates the source modules into `firmware/web/ryvo.js`. ESPHome embeds the generated JavaScript and stylesheet in the firmware.
-
-### 3. Validate and compile firmware
-
-Run from the repository root:
+### 3. Validate, compile, and flash
 
 ```powershell
-$env:PLATFORMIO_CORE_DIR="D:\pio"
-
+# Optional: set PLATFORMIO_CORE_DIR if your PlatformIO cache lives outside your home dir.
 .\.venv\Scripts\python.exe -m esphome config firmware\nodes\ryvo-room1-full.yaml
 .\.venv\Scripts\python.exe -m esphome compile firmware\nodes\ryvo-room1-full.yaml
+
+# First flash over USB (replace COMx with your board port):
+.\.venv\Scripts\python.exe -m esphome upload firmware\nodes\ryvo-room1-full.yaml --device COMx
+
+# Subsequent OTA updates (replace <board-ip> or use ryvo-room1.local):
+.\.venv\Scripts\python.exe -m esphome upload firmware\nodes\ryvo-room1-full.yaml --device <board-ip>
 ```
 
-### 4. Flash the ESP32
+Recorded baseline Room 1 build (before `ota_update.yaml`): `1,026,615 B` flash (`55.9%` of OTA partition), `53,628 B` RAM (`16.4%`). Adding `ota_update.yaml` (TLS client stack) brings ESP32 firmware spikes to ~`1.15 MB` (`~62.5%` of OTA partition, see `docs/setup-update-plan.md`).
 
-For the first installation, connect the board over USB and select its serial port:
+## Building the Android app
+
+### Requirements
+- Flutter **3.50.3** (stable) / Dart **^3.14.3**
+- JDK **17** and Android SDK (`minSdk 23`, Kotlin/Java 17)
+- A release signing keystore stored **outside** the repository
+
+### Release signing setup (keep keys outside Git)
+
+`app/android/app/build.gradle.kts` loads release signing credentials in this order and refuses to build release artifacts if none exist:
+1. `RYVO_KEY_PROPERTIES` environment variable
+2. `~/.ryvo-keys/key.properties`
+3. `app/android/key.properties` (gitignored)
+
+The properties file expects `storeFile`, `storePassword`, `keyAlias`, and `keyPassword`. Never commit `.jks`, `.keystore`, or `key.properties` files.
+
+### Analyze, test, and build
 
 ```powershell
-.\.venv\Scripts\python.exe -m esphome upload firmware\nodes\ryvo-room1-full.yaml --device COM5
+Push-Location app
+flutter analyze
+flutter test -r expanded
+flutter build apk --release
+flutter build appbundle --release
+Pop-Location
 ```
 
-After the node is connected to Wi-Fi, OTA can be used:
+Current app version: `1.1.0+3` (`com.iamaritrasaha.ryvo`). Outputs:
+- APK: `app/build/app/outputs/flutter-apk/app-release.apk`
+- AAB: `app/build/app/outputs/bundle/release/app-release.aab`
 
-```powershell
-.\.venv\Scripts\python.exe -m esphome upload firmware\nodes\ryvo-room1-full.yaml --device 192.168.0.225
-.\.venv\Scripts\python.exe -m esphome logs firmware\nodes\ryvo-room1-full.yaml
-```
+Android manifest permissions: `INTERNET`, `ACCESS_NETWORK_STATE`, and `CHANGE_WIFI_MULTICAST_STATE` only (no location, camera, microphone, or storage permissions; `android:allowBackup="false"`).
 
-Replace the example IP and COM port with the values for your network and device.
+## Security & safety limits
 
-## Using Ryvo
+- **Plain HTTP on the LAN:** The ESP32 web server does not support TLS. HTTP Basic Auth credentials (base64 only, **not encrypted**), switch/timer/routine commands, Wi-Fi passwords sent to `/ryvo/wifi/connect`, and `.bin` uploads travel in cleartext over your local Wi-Fi. Anyone sniffing or intercepting traffic on the same network can read credentials or spoof responses.
+- **Keep Ryvo off the internet:** Never port-forward, enable UPnP, or place the ESP32 in a DMZ. Use a trusted home LAN (ideally an isolated IoT SSID/VLAN). ESPHome's web server has no CSRF protection, so avoid browsing untrusted sites in a browser signed in to Ryvo.
+- **Android transport guard:** `network_security_config.xml` sets `cleartextTrafficPermitted="false"` by default, allowing cleartext only for `*.local` and `192.168.4.1`, and explicitly forbidding cleartext for cloud hosts (`generativelanguage.googleapis.com`, `googleapis.com`, `api.open-meteo.com`, `github.com`, `githubusercontent.com`). Because `dart:io`'s `HttpClient` ignores Android XML rules, `LocalHttpPolicy` in Dart also restricts plain HTTP to `.local` and private RFC1918 IPv4 addresses and blocks Basic Auth headers off-LAN and across redirects.
+- **Credential storage:** On Android, the Ryvo password and optional Gemini API key are stored only in Android Keystore (`flutter_secure_storage`). On the web UI, Gemini keys are stored in browser `localStorage`.
+- **Safe defaults:** All 8 relays and Auto Mode start **OFF** after boot, restart, or OTA update. Timers and active routine runs do not resume after reboot. `MQ-2` is an uncalibrated indicator only, **not a safety alarm**.
 
-1. Connect your phone or computer to the same local network as the ESP32.
-2. Open the node's IP address in a browser, for example `http://192.168.0.225/`.
-3. Sign in with `web_username` and `web_password` from `secrets.yaml`.
-4. Use **Room Plate** for manual switching, status and Auto Mode.
-5. Open **June** to issue commands, manage routines, and configure voice and memory settings.
+## Untested on real hardware
 
-Example requests:
+The Android app passes `flutter analyze` (0 issues) and 47/47 unit/widget tests against mock HTTP/SSE servers, and all 14 `june/test_*.mjs` suites pass. The following have **not** yet been verified on real hardware or a physical phone:
+
+- Physical Android app verification of `/ryvo/wifi/connect` network switching and rollback, `Hidden Switches` NVS round-trips, and live mDNS/NSD discovery across home routers
+- Real Android `TextToSpeech` playback, installed `en-IN` / `hi-IN` / `bn-IN` voices, and `RecognizerIntent` speech dialog on a phone
+- Live Open-Meteo HTTPS weather fetches on mobile networks and live Gemini API calls (no live API key used in automated tests)
+- Live GitHub release OTA download, reboot, rollback, and offline `.bin` multipart upload via `ACTION_OPEN_DOCUMENT` from the Android app to the ESP32
+- On-device enforcement and rollback testing of `signed_ota_verification` (`ryvo-room1-full.yaml` does not yet enable it)
+- `ryvo-room1-full.yaml` runtime owner-login changes (`owner_login.yaml` is only wired into spike configs)
+- First-time setup flow from the Android app (not in `main`; parked at tag `archive/first-time-setup`, never flashed)
+- `firmware/boards/esp8266-example.yaml` and `firmware/nodes/ryvo-esp8266-example.yaml` (schema/template only, never flashed)
+
+## Project layout
 
 ```text
-Turn on the light.
-Fan off.
-Turn off relay 3 and relay 4.
-What's the temperature?
-Turn the fan off in 10 minutes.
-Remember that the fan is above my desk.
-Create a routine called good night: light off, fan off.
+ryvo/
+├── app/                         # Flutter Android app (com.iamaritrasaha.ryvo, v1.1.0+3)
+│   ├── android/                 # Manifest, network_security_config, MainActivity (NSD/TTS/STT/SAF)
+│   ├── lib/
+│   │   ├── core/                # Theme tokens, LocalHttpPolicy, RoutineCodec, SwitchConfigCodec
+│   │   ├── data/                # REST, SSE, NSD discovery, Data Sources, Wi-Fi, OTA, SecretStore
+│   │   ├── june/                # EN/HI/BN NLU, language layer, memory, voice, Gemini client
+│   │   ├── state/               # Session, Room, and June controllers
+│   │   └── ui/                  # Sign-in, Room Plate, Timers, Routines, June, Settings, Firmware Update
+│   └── test/                    # 47 unit & widget tests
+├── docs/
+│   ├── api.md                   # REST, SSE, timers, routines, and NVS API reference
+│   ├── setup-update-plan.md     # OTA, signing, and recovery design notes
+│   ├── two-board-plan.md        # Future second-board design (not started)
+│   └── images/                  # Architecture and Room 1 wiring SVGs
+├── firmware/
+│   ├── boards/                  # MCU profiles (esp32-room1.yaml, esp8266-example.yaml)
+│   ├── common/base.yaml         # Shared Wi-Fi, OTA, API, recovery
+│   ├── modules/                 # relays, wall_switches, sensors, auto_mode, timers, routines,
+│   │                            # room_config, web_ui, owner_login, ota_update, wifi_manager
+│   ├── nodes/                   # ryvo-room1-full.yaml, minimal baseline, spike configs
+│   └── web/                     # Self-hosted Room Plate + June web app & generated ryvo.js
+├── june/                        # Web bundle builder (build_web.mjs), 14 test suites, legacy june.py
+├── store/                       # README / store graphics and 1080x1920 RGB screenshots
+└── tools/                       # make_release.py and test_make_release.py
 ```
-
-Routines and timers execute on the ESP32. June's remembered facts and chat preferences are browser-local.
-
-> **Microphone note:** Mobile browsers generally restrict the Web Speech API microphone on plain local HTTP. Use your keyboard's built-in voice typing, or the optional legacy PC bridge where HTTPS microphone access is needed.
-
-## Optional Gemini integration
-
-June works for supported local commands without Gemini. Gemini is an optional fallback for requests outside the local command set.
-
-- Configure the API key and model from June's Settings.
-- The key is stored in that browser's `localStorage`.
-- Requests are sent directly from the browser to Google's API over HTTPS.
-- The key is not embedded in the ESP32 firmware or committed to this repository.
-
-An internet connection and a valid Gemini API key are required for this optional feature.
-
-## Firmware footprint
-
-Recorded Room 1 build:
-
-| Resource | Usage |
-| --- | ---: |
-| Flash | 1,026,615 B |
-| OTA partition usage | 55.9% |
-| OTA partition free | 808,393 B |
-| RAM | 53,628 B (16.4%) |
-
-These are recorded build figures, not a guarantee for every future firmware build.
 
 ## Documentation
 
 - [ESPHome REST, SSE, timers, routines and NVS API](docs/api.md)
-- [Firmware configuration notes](firmware/README.md)
-- [Module configuration notes](firmware/modules/README.md)
+- [Setup, OTA update, signing, and USB restore plan](docs/setup-update-plan.md)
 - [Board contract and how to add a board](firmware/boards/README.md)
-- [Two-board system plan (approved, not started)](docs/two-board-plan.md)
+- [Module configuration notes](firmware/modules/README.md)
+- [Two-board system plan (not started)](docs/two-board-plan.md)
 
 ---
 
