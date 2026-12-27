@@ -102,7 +102,9 @@ test("relay switches use the board pin substitutions and start ALWAYS_OFF", () =
 });
 
 test("all switches and Auto Mode start ALWAYS_OFF", () => {
-  assert.equal((moduleYaml.match(/restore_mode: ALWAYS_OFF/g) || []).length, 9, "8 relays + Auto Mode");
+  // 8 relays + Auto Mode + the relay LED strip light (starts dark; the
+  // sync interval paints the true relay states on its first tick).
+  assert.equal((moduleYaml.match(/restore_mode: ALWAYS_OFF/g) || []).length, 10, "8 relays + Auto Mode + LED strip");
 });
 
 // --- Offline resilience -------------------------------------------------
@@ -193,6 +195,59 @@ test("routine queue exists: start-or-queue, stop cancels, depth published (B10)"
   for (const g of ["routine_req_slot", "routine_q_head", "routine_q_len"]) {
     assert.match(moduleYaml, new RegExp(`id: ${g}\\b[\\s\\S]*?restore_value: false`), `${g} must not survive restart`);
   }
+});
+
+// --- Relay LED Synchronisation -------------------------------------------
+test("relay LED strip: internal light, board substitutions, confirmed GPIO13", () => {
+  const ledYaml = read("firmware/modules/relay_leds.yaml");
+  assert.match(
+    ledYaml,
+    /platform: esp32_rmt_led_strip[\s\S]*?id: relay_led_strip[\s\S]*?internal: true[\s\S]*?pin: \$\{relay_led_strip_pin\}[\s\S]*?chipset: \$\{relay_led_strip_chipset\}[\s\S]*?rgb_order: \$\{relay_led_strip_rgb_order\}[\s\S]*?restore_mode: ALWAYS_OFF[\s\S]*?default_transition_length: 0s/,
+    "light must be internal, substitution-driven and start dark",
+  );
+  assert.match(ledYaml, /num_leds: 8/, "one LED per relay");
+  assert.equal((ledYaml.match(/GPIO\d+/g) || []).length, 0, "module must not invent a pin");
+  assert.ok(!boardYaml.includes("esp32_rmt_led_strip"), "board file must not define the LED light");
+  assert.match(boardYaml, /relay_led_strip_pin: GPIO13/, "confirmed WS2812 data pin");
+  assert.match(boardYaml, /relay_led_strip_chipset: WS2812/);
+  assert.match(boardYaml, /relay_led_strip_rgb_order: GRB/);
+});
+
+test("sellable public node and full node include relay LEDs; minimal recovery does not", () => {
+  assert.match(nodeYaml, /relay_leds: !include \.\.\/modules\/relay_leds\.yaml/, "full node opts in");
+  const pubYaml = read("firmware/nodes/ryvo-room1-public.yaml");
+  assert.match(pubYaml, /relay_leds: !include \.\.\/modules\/relay_leds\.yaml/, "public sell build includes relay LEDs");
+  assert.match(pubYaml, /pairing_relay_leds: !include \.\.\/modules\/pairing_relay_leds\.yaml/, "public sell build binds relay LEDs to paired API");
+  assert.ok(!read("firmware/nodes/ryvo-room1.yaml").includes("modules/relay_leds.yaml"), "minimal recovery node omits relay LEDs");
+});
+
+test("one authoritative mapping: single script, 150 ms poll, real states", () => {
+  const ledYaml = read("firmware/modules/relay_leds.yaml");
+  // Exactly one mapping script, driven by exactly one fast interval.
+  assert.equal((ledYaml.match(/id: update_relay_leds/g) || []).length, 1, "single mapping script");
+  assert.match(ledYaml, /interval: 150ms[\s\S]*?script\.execute: update_relay_leds/);
+  // It reads the ACTUAL relay states, so manual/REST/Auto/timers/
+  // routines/wall switches/boot restore are all covered without any
+  // per-handler LED code.
+  assert.match(ledYaml, /id\(relay_1\)\.state[\s\S]*?id\(relay_8\)\.state/);
+  // Every config entity marks the frame dirty: colour/brightness/mask
+  // edits repaint even when relay states did not change.
+  assert.equal((ledYaml.match(/id\(relay_led_dirty\) = true;/g) || []).length, 20, "18 numbers + sync on/off");
+  assert.match(ledYaml, /id: relay_led_dirty[\s\S]*?restore_value: false[\s\S]*?initial_value: 'true'/);
+});
+
+test("relay LED config persists in NVS with the documented defaults", () => {
+  const ledYaml = read("firmware/modules/relay_leds.yaml");
+  // 18 template numbers (brightness, map, 8 ON + 8 OFF colours), all
+  // NVS-restoring so the configuration survives reboots.
+  const nums = ledYaml.match(/- platform: template[\s\S]*?id: relay_led_\w+[\s\S]*?restore_value: true/g) || [];
+  assert.equal(nums.length, 18, "18 persisted LED numbers");
+  assert.match(ledYaml, /id: relay_led_brightness[\s\S]*?min_value: 0[\s\S]*?max_value: 100[\s\S]*?step: 5[\s\S]*?initial_value: 100/);
+  assert.match(ledYaml, /id: relay_led_map[\s\S]*?max_value: 255[\s\S]*?initial_value: 255/, "all eight LEDs mapped by default");
+  assert.match(ledYaml, /id: relay_led_1_on[\s\S]*?initial_value: 65280/, "ON default green 0x00FF00");
+  assert.match(ledYaml, /id: relay_led_1_off[\s\S]*?initial_value: 0/, "OFF default black");
+  assert.equal((ledYaml.match(/max_value: 16777215/g) || []).length, 16, "colours capped at 0x00RRGGBB");
+  assert.match(ledYaml, /id: relay_led_sync[\s\S]*?restore_mode: RESTORE_DEFAULT_ON/, "sync on after reboot");
 });
 
 console.log(`PASS: ${passed} firmware config tests passed (0 failed).`);

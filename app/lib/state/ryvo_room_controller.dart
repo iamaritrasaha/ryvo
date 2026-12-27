@@ -7,6 +7,7 @@ import 'package:ryvo/core/ryvo_constants.dart';
 import 'package:ryvo/core/switch_config_codec.dart';
 import 'package:ryvo/data/room_state.dart';
 import 'package:ryvo/data/ryvo_api_client.dart';
+import 'package:ryvo/data/ryvo_paired_client.dart';
 import 'package:ryvo/data/ryvo_sse_client.dart';
 import 'package:ryvo/state/ryvo_session_controller.dart';
 
@@ -102,6 +103,43 @@ class RyvoRoomController extends ChangeNotifier {
   String? get _baseUrl => session.node?.baseUrl;
   String get _username => session.savedUsername;
   String? get _password => session.sessionPassword;
+  bool get _usePaired =>
+      session.isPairedMode && session.activePairedClient != null;
+  RyvoPairedClient? get _paired =>
+      _usePaired ? session.activePairedClient : null;
+  bool get _hasTransport =>
+      _usePaired || (_baseUrl != null && _password != null);
+
+  RyvoApiException _pairedToApiError(PairedApiException e) => RyvoApiException(
+    e.statusCode == 401
+        ? RyvoAuthErrorKind.invalidCredentials
+        : RyvoAuthErrorKind.httpError,
+    e.message,
+    statusCode: e.statusCode,
+  );
+
+  Future<Map<String, dynamic>> _pairedGetState() async {
+    try {
+      return await _paired!.getState();
+    } on PairedApiException catch (e) {
+      throw _pairedToApiError(e);
+    } catch (e) {
+      throw RyvoApiException(RyvoAuthErrorKind.unreachable, '$e');
+    }
+  }
+
+  Future<Map<String, dynamic>> _pairedSendCmd(
+    String op, [
+    Map<String, dynamic> args = const <String, dynamic>{},
+  ]) async {
+    try {
+      return await _paired!.sendCmd(op, args);
+    } on PairedApiException catch (e) {
+      throw _pairedToApiError(e);
+    } catch (e) {
+      throw RyvoApiException(RyvoAuthErrorKind.unreachable, '$e');
+    }
+  }
 
   /// Serializes timer commands so concurrent taps never interleave.
   Future<ActionResult> _runTimerOp(Future<ActionResult> Function() op) {
@@ -121,10 +159,14 @@ class RyvoRoomController extends ChangeNotifier {
     if (_started || _disposed) return;
     final baseUrl = _baseUrl;
     final pass = _password;
-    if (baseUrl == null || pass == null) return;
+    if (!_hasTransport) return;
     _started = true;
 
-    sse.connect(baseUrl: baseUrl, username: _username, password: pass);
+    sse.connect(
+      baseUrl: baseUrl ?? '',
+      username: _username,
+      password: pass ?? '',
+    );
 
     if (enableTimers) {
       _firstFallbackTimer = Timer(RyvoConstants.fallbackFirstWait, () {
@@ -228,7 +270,157 @@ class RyvoRoomController extends ChangeNotifier {
           applyEntityState(decoded, fromSse: true);
         }
       } catch (_) {}
+      return;
     }
+
+    if (evt.event == 'paired_state') {
+      try {
+        final decoded = jsonDecode(evt.data);
+        if (decoded is Map<String, dynamic>) {
+          applyPairedState(decoded, fromSse: true);
+        }
+      } catch (_) {}
+    }
+  }
+
+  /// Applies a full encrypted `/ryvo/v1/state` snapshot to `RoomState`.
+  void applyPairedState(Map<String, dynamic> s, {bool fromSse = false}) {
+    final now = DateTime.now();
+    final relays = List<bool?>.of(_state.relays);
+    final rawRelays = s['relays'];
+    if (rawRelays is List) {
+      for (var i = 0; i < RyvoConstants.switchCount && i < rawRelays.length; i++) {
+        if (rawRelays[i] is bool) relays[i] = rawRelays[i] as bool;
+      }
+    }
+
+    final names = s['switch_names'] is String && (s['switch_names'] as String).isNotEmpty
+        ? SwitchConfigCodec.parseNames(s['switch_names'] as String)
+        : _state.names;
+    final hiddenNum = _parseFiniteNum(s['hidden_switches']);
+    final hidden = hiddenNum != null
+        ? SwitchConfigCodec.maskToHidden(hiddenNum)
+        : _state.hidden;
+
+    final timersRaw = s['active_timers'] is String
+        ? s['active_timers'] as String
+        : '[]';
+    final timers = s.containsKey('active_timers')
+        ? ActiveTimer.parseList(timersRaw)
+        : _state.timers;
+
+    final slots = List<String>.of(_state.routineSlots);
+    final defs = List<RoutineDef?>.of(_state.routines);
+    final rawRoutines = s['routines'];
+    if (rawRoutines is List) {
+      for (var i = 0; i < RyvoConstants.routineSlotCount && i < rawRoutines.length; i++) {
+        final raw = rawRoutines[i] is String ? rawRoutines[i] as String : '';
+        slots[i] = raw;
+        defs[i] = RoutineCodec.decode(raw);
+      }
+    }
+
+    final routineStatus = s['routine_state'] is String
+        ? (_parseRoutineState(s['routine_state'] as String) ?? _state.routineStatus)
+        : _state.routineStatus;
+
+    String? roomTitle = _state.roomTitle;
+    final rawRoom = s['room_name'];
+    final rawTitle = (rawRoom is String && rawRoom.trim().isNotEmpty)
+        ? rawRoom
+        : s['friendly_name'];
+    if (rawTitle is String && rawTitle.trim().isNotEmpty) {
+      final stripped = rawTitle
+          .replaceFirst(RegExp(r'^Ryvo\s+', caseSensitive: false), '')
+          .trim();
+      roomTitle = stripped.isNotEmpty ? stripped : rawTitle.trim();
+    }
+
+    final upNum = _parseFiniteNum(s['uptime_s']);
+
+    RelayLedConfig? relayLed = _state.relayLed;
+    if (s.containsKey('relay_led')) {
+      final rawLed = s['relay_led'];
+      if (rawLed is Map) {
+        final onColors = List<int?>.filled(RyvoConstants.switchCount, null);
+        final offColors = List<int?>.filled(RyvoConstants.switchCount, null);
+        final rawOn = rawLed['on'];
+        final rawOff = rawLed['off'];
+        if (rawOn is List) {
+          for (var i = 0; i < RyvoConstants.switchCount && i < rawOn.length; i++) {
+            final n = _parseFiniteNum(rawOn[i]);
+            onColors[i] = n?.round();
+          }
+        }
+        if (rawOff is List) {
+          for (var i = 0; i < RyvoConstants.switchCount && i < rawOff.length; i++) {
+            final n = _parseFiniteNum(rawOff[i]);
+            offColors[i] = n?.round();
+          }
+        }
+        relayLed = RelayLedConfig(
+          sync: rawLed['sync'] is bool ? rawLed['sync'] as bool : null,
+          brightness: _parseFiniteNum(rawLed['brightness'])?.round(),
+          mapMask: _parseFiniteNum(rawLed['map'])?.round(),
+          onColors: onColors,
+          offColors: offColors,
+        );
+      } else {
+        relayLed = null;
+      }
+    }
+
+    _state = _state.copyWith(
+      gotAnyState: true,
+      lastSeen: now,
+      connStatus: fromSse ? LiveConnStatus.liveSse : _state.connStatus,
+      relays: relays,
+      autoMode: s['auto_mode'] is bool ? s['auto_mode'] as bool : _state.autoMode,
+      fanThresh: s.containsKey('fan_temp_threshold')
+          ? _parseFiniteNum(s['fan_temp_threshold'])
+          : _state.fanThresh,
+      motionTimeout: s.containsKey('motion_light_timeout')
+          ? _parseFiniteNum(s['motion_light_timeout'])
+          : _state.motionTimeout,
+      names: names,
+      hidden: hidden,
+      timers: timers,
+      timersSyncedAt: s.containsKey('active_timers') ? now : _state.timersSyncedAt,
+      routineSlots: slots,
+      routines: defs,
+      routineStatus: routineStatus,
+      temp: s.containsKey('temp') ? _parseFiniteNum(s['temp']) : _state.temp,
+      hum: s.containsKey('hum') ? _parseFiniteNum(s['hum']) : _state.hum,
+      press: s.containsKey('press') ? _parseFiniteNum(s['press']) : _state.press,
+      mq2: s.containsKey('mq2') ? _parseFiniteNum(s['mq2']) : _state.mq2,
+      rssi: s.containsKey('rssi') ? _parseFiniteNum(s['rssi']) : _state.rssi,
+      motion: s['motion'] is bool ? s['motion'] as bool : _state.motion,
+      bmeConnected: s['bme_connected'] is bool
+          ? s['bme_connected'] as bool
+          : _state.bmeConnected,
+      mcpConnected: s['mcp_connected'] is bool
+          ? s['mcp_connected'] as bool
+          : _state.mcpConnected,
+      uptimeSeconds: upNum?.round() ?? _state.uptimeSeconds,
+      roomTitle: roomTitle,
+      relayLed: relayLed,
+    );
+    _checkWaiters();
+    notifyListeners();
+  }
+
+  /// True when the entity id is a relay LED colour, e.g.
+  /// `number/Relay LED 3 ON`.
+  static bool _isRelayLedColorId(String id) =>
+      id.startsWith('number/Relay LED ') && _parseRelayLedColorId(id) != null;
+
+  /// Parses `number/Relay LED {1-8} {ON|OFF}` into (channel, isOn).
+  static (int, bool)? _parseRelayLedColorId(String id) {
+    final m = RegExp(
+      r'^number/Relay LED ([1-8]) (ON|OFF)$',
+    ).firstMatch(id);
+    if (m == null) return null;
+    return (int.parse(m.group(1)!) - 1, m.group(2) == 'ON');
   }
 
   /// Applies a single entity payload from SSE or sequential REST fallback.
@@ -245,7 +437,15 @@ class RyvoRoomController extends ChangeNotifier {
       connStatus: fromSse ? LiveConnStatus.liveSse : _state.connStatus,
     );
 
-    if (id.startsWith('switch/Relay ')) {
+    if (id == 'switch/${RyvoConstants.entityRelayLedSync}') {
+      // Checked BEFORE the switch/Relay prefix branch: the LED sync
+      // switch id also starts with 'switch/Relay '.
+      final boolVal = RyvoApiClient.parseSwitchBool(msg);
+      final led = (next.relayLed ?? RelayLedConfig()).copyWith(
+        sync: boolVal,
+      );
+      next = next.copyWith(relayLed: led);
+    } else if (id.startsWith('switch/Relay ')) {
       final idx = int.tryParse(id.substring('switch/Relay '.length));
       final boolVal = RyvoApiClient.parseSwitchBool(msg);
       if (idx != null &&
@@ -323,6 +523,30 @@ class RyvoRoomController extends ChangeNotifier {
       next = next.copyWith(fanThresh: numVal);
     } else if (id == 'number/${RyvoConstants.entityMotionTimeout}') {
       next = next.copyWith(motionTimeout: numVal);
+    } else if (id == 'number/${RyvoConstants.entityRelayLedBrightness}') {
+      if (numVal != null) {
+        final led = (next.relayLed ?? RelayLedConfig()).copyWith(
+          brightness: numVal.round(),
+        );
+        next = next.copyWith(relayLed: led);
+      }
+    } else if (id == 'number/${RyvoConstants.entityRelayLedMap}') {
+      if (numVal != null) {
+        final led = (next.relayLed ?? RelayLedConfig()).copyWith(
+          mapMask: numVal.round(),
+        );
+        next = next.copyWith(relayLed: led);
+      }
+    } else if (_isRelayLedColorId(id)) {
+      final parsed = _parseRelayLedColorId(id);
+      if (parsed != null) {
+        final led = (next.relayLed ?? RelayLedConfig()).withColor(
+          parsed.$1,
+          on: parsed.$2,
+          rgb: numVal?.round() ?? 0,
+        );
+        next = next.copyWith(relayLed: led);
+      }
     }
 
     _state = next;
@@ -333,12 +557,34 @@ class RyvoRoomController extends ChangeNotifier {
   /// Sequential REST refresh matching `sequentialFallbackRefresh()` in 60_live.js.
   Future<void> sequentialFallbackRefresh() async {
     if (_refreshRunning || _disposed) return;
+    if (_usePaired) {
+      _refreshRunning = true;
+      try {
+        final data = await _pairedGetState();
+        if (_disposed) return;
+        applyPairedState(data);
+        if (_state.connStatus != LiveConnStatus.liveSse) {
+          _state = _state.copyWith(connStatus: LiveConnStatus.livePolled);
+          notifyListeners();
+        }
+      } on RyvoApiException catch (e) {
+        if (e.kind == RyvoAuthErrorKind.invalidCredentials) {
+          _handleUnauthorized();
+        } else if (!_disposed) {
+          _state = _state.copyWith(connStatus: LiveConnStatus.offline);
+          notifyListeners();
+        }
+      } finally {
+        _refreshRunning = false;
+      }
+      return;
+    }
     final baseUrl = _baseUrl;
     final pass = _password;
     if (baseUrl == null || pass == null) return;
 
     _refreshRunning = true;
-    const items = <(String, String)>[
+    final items = <(String, String)>[
       ('text', RyvoConstants.entitySwitchNames),
       ('number', RyvoConstants.entityHiddenSwitches),
       ('switch', 'Relay 1'),
@@ -368,6 +614,16 @@ class RyvoRoomController extends ChangeNotifier {
       ('sensor', 'WiFi Signal'),
       ('number', RyvoConstants.entityFanThreshold),
       ('number', RyvoConstants.entityMotionTimeout),
+      ('switch', RyvoConstants.entityRelayLedSync),
+      ('number', RyvoConstants.entityRelayLedBrightness),
+      ('number', RyvoConstants.entityRelayLedMap),
+      for (var i = 0; i < RyvoConstants.switchCount; i++) ...<(
+        String,
+        String
+      )>[
+        ('number', RyvoConstants.relayLedColorEntity(i, on: true)),
+        ('number', RyvoConstants.relayLedColorEntity(i, on: false)),
+      ],
     ];
 
     try {
@@ -420,9 +676,7 @@ class RyvoRoomController extends ChangeNotifier {
   }
 
   Future<ActionResult> _setRelayConfirmed(int index, bool turnOn) async {
-    final baseUrl = _baseUrl;
-    final pass = _password;
-    if (baseUrl == null || pass == null) {
+    if (!_hasTransport) {
       return const ActionResult(ok: false, message: 'Not connected to Ryvo.');
     }
 
@@ -432,13 +686,20 @@ class RyvoRoomController extends ChangeNotifier {
 
     _setRelayBusy(index, true);
     try {
-      await session.api.postSwitchAction(
-        baseUrl: baseUrl,
-        username: _username,
-        password: pass,
-        entityName: entityName,
-        action: action,
-      );
+      if (_usePaired) {
+        await _pairedSendCmd('set_relay', <String, dynamic>{
+          'ch': index + 1,
+          'state': turnOn,
+        });
+      } else {
+        await session.api.postSwitchAction(
+          baseUrl: _baseUrl!,
+          username: _username,
+          password: _password!,
+          entityName: entityName,
+          action: action,
+        );
+      }
 
       final confirmed = await _confirmEntity(
         domain: 'switch',
@@ -493,10 +754,71 @@ class RyvoRoomController extends ChangeNotifier {
         message: 'Another all-switch command is already running.',
       );
     }
-    final baseUrl = _baseUrl;
-    final pass = _password;
-    if (baseUrl == null || pass == null) {
+    if (!_hasTransport) {
       return const ActionResult(ok: false, message: 'Not connected to Ryvo.');
+    }
+
+    if (!turnOn && _usePaired) {
+      _state = _state.copyWith(allBusy: true);
+      notifyListeners();
+      try {
+        _setNotice('Sending Routine Stop · confirming all OFF…');
+        await _pairedSendCmd('all_off');
+        final confirmed = await _confirmFreshEntity(
+          domain: 'switch',
+          entityName: 'all_off',
+          predicate: (s) {
+            final rs = s.routineStatus;
+            final routinesStopped =
+                rs == null || (!rs.isRunning && rs.queuedCount == 0);
+            final allOff = s.relays.every((r) => r == false);
+            return routinesStopped && allOff;
+          },
+        );
+        if (!confirmed) {
+          final rs = _state.routineStatus;
+          final routinesStopped =
+              rs == null || (!rs.isRunning && rs.queuedCount == 0);
+          final failed = <String>[
+            for (var i = 0; i < RyvoConstants.switchCount; i++)
+              if (_state.relays[i] != false) _state.names[i],
+          ];
+          final succeeded = <String>[
+            for (var i = 0; i < RyvoConstants.switchCount; i++)
+              if (_state.relays[i] == false) _state.names[i],
+          ];
+          final msg = !routinesStopped
+              ? 'Routine Stop could not be confirmed. '
+                    'Unconfirmed switches: ${failed.join(', ')}.'
+              : 'Board did not confirm OFF for: ${failed.join(', ')}.';
+          _setError(msg);
+          _setNotice('Action incomplete, check banner', isError: true);
+          return ActionResult(
+            ok: false,
+            message: msg,
+            succeeded: succeeded,
+            failed: failed,
+            routinesStopConfirmed: routinesStopped,
+          );
+        }
+        clearError();
+        _setNotice('Confirmed: routines stopped & all 8 OFF');
+        return ActionResult(
+          ok: true,
+          succeeded: List<String>.of(_state.names),
+          routinesStopConfirmed: true,
+        );
+      } on RyvoApiException catch (e) {
+        if (e.kind == RyvoAuthErrorKind.invalidCredentials) {
+          _handleUnauthorized();
+        }
+        final msg = 'Could not turn off all switches: ${e.message}';
+        _setError(msg);
+        return ActionResult(ok: false, message: msg);
+      } finally {
+        _state = _state.copyWith(allBusy: false);
+        notifyListeners();
+      }
     }
 
     _state = _state.copyWith(allBusy: true);
@@ -551,7 +873,7 @@ class RyvoRoomController extends ChangeNotifier {
         msg = 'Routine Stop could not be confirmed. $msg';
       }
       _setError(msg);
-      _setNotice('Action incomplete — check banner', isError: true);
+      _setNotice('Action incomplete, check banner', isError: true);
       return ActionResult(
         ok: false,
         message: msg,
@@ -620,9 +942,7 @@ class RyvoRoomController extends ChangeNotifier {
     }
 
     return _runTimerOp(() async {
-      final baseUrl = _baseUrl;
-      final pass = _password;
-      if (baseUrl == null || pass == null) {
+      if (!_hasTransport) {
         return const ActionResult(ok: false, message: 'Not connected to Ryvo.');
       }
 
@@ -631,13 +951,19 @@ class RyvoRoomController extends ChangeNotifier {
       notifyListeners();
 
       try {
-        await session.api.postTextSet(
-          baseUrl: baseUrl,
-          username: _username,
-          password: pass,
-          entityName: RyvoConstants.entityTimerCommand,
-          value: '$target|$act|$seconds',
-        );
+        if (_usePaired) {
+          await _pairedSendCmd('timer_cmd', <String, dynamic>{
+            'cmd': '$target|$act|$seconds',
+          });
+        } else {
+          await session.api.postTextSet(
+            baseUrl: _baseUrl!,
+            username: _username,
+            password: _password!,
+            entityName: RyvoConstants.entityTimerCommand,
+            value: '$target|$act|$seconds',
+          );
+        }
         final ok = await _confirmFreshEntity(
           domain: 'text_sensor',
           entityName: RyvoConstants.entityActiveTimers,
@@ -696,9 +1022,7 @@ class RyvoRoomController extends ChangeNotifier {
       );
     }
     return _runTimerOp(() async {
-      final baseUrl = _baseUrl;
-      final pass = _password;
-      if (baseUrl == null || pass == null) {
+      if (!_hasTransport) {
         return const ActionResult(ok: false, message: 'Not connected to Ryvo.');
       }
 
@@ -706,13 +1030,19 @@ class RyvoRoomController extends ChangeNotifier {
       notifyListeners();
 
       try {
-        await session.api.postTextSet(
-          baseUrl: baseUrl,
-          username: _username,
-          password: pass,
-          entityName: RyvoConstants.entityTimerCommand,
-          value: '$target|0|0',
-        );
+        if (_usePaired) {
+          await _pairedSendCmd('timer_cmd', <String, dynamic>{
+            'cmd': '$target|0|0',
+          });
+        } else {
+          await session.api.postTextSet(
+            baseUrl: _baseUrl!,
+            username: _username,
+            password: _password!,
+            entityName: RyvoConstants.entityTimerCommand,
+            value: '$target|0|0',
+          );
+        }
         final ok = await _confirmFreshEntity(
           domain: 'text_sensor',
           entityName: RyvoConstants.entityActiveTimers,
@@ -745,9 +1075,7 @@ class RyvoRoomController extends ChangeNotifier {
   /// Cancels all 8 timers via `Timer Cancel All` button and confirms empty list.
   Future<ActionResult> cancelAllTimers() {
     return _runTimerOp(() async {
-      final baseUrl = _baseUrl;
-      final pass = _password;
-      if (baseUrl == null || pass == null) {
+      if (!_hasTransport) {
         return const ActionResult(ok: false, message: 'Not connected to Ryvo.');
       }
 
@@ -755,12 +1083,16 @@ class RyvoRoomController extends ChangeNotifier {
       notifyListeners();
 
       try {
-        await session.api.postButtonPress(
-          baseUrl: baseUrl,
-          username: _username,
-          password: pass,
-          buttonPath: RyvoConstants.buttonTimerCancelAll,
-        );
+        if (_usePaired) {
+          await _pairedSendCmd('timer_cancel_all');
+        } else {
+          await session.api.postButtonPress(
+            baseUrl: _baseUrl!,
+            username: _username,
+            password: _password!,
+            buttonPath: RyvoConstants.buttonTimerCancelAll,
+          );
+        }
         final ok = await _confirmFreshEntity(
           domain: 'text_sensor',
           entityName: RyvoConstants.entityActiveTimers,
@@ -823,9 +1155,7 @@ class RyvoRoomController extends ChangeNotifier {
       return const ActionResult(ok: false, message: 'Invalid routine slot.');
     }
 
-    final baseUrl = _baseUrl;
-    final pass = _password;
-    if (baseUrl == null || pass == null) {
+    if (!_hasTransport) {
       return const ActionResult(ok: false, message: 'Not connected to Ryvo.');
     }
 
@@ -835,13 +1165,20 @@ class RyvoRoomController extends ChangeNotifier {
     notifyListeners();
 
     try {
-      await session.api.postTextSet(
-        baseUrl: baseUrl,
-        username: _username,
-        password: pass,
-        entityName: entityName,
-        value: encoded,
-      );
+      if (_usePaired) {
+        await _pairedSendCmd('routine_set', <String, dynamic>{
+          'slot': targetSlot + 1,
+          'value': encoded,
+        });
+      } else {
+        await session.api.postTextSet(
+          baseUrl: _baseUrl!,
+          username: _username,
+          password: _password!,
+          entityName: entityName,
+          value: encoded,
+        );
+      }
       final ok = await _confirmFreshEntity(
         domain: 'text',
         entityName: entityName,
@@ -873,9 +1210,7 @@ class RyvoRoomController extends ChangeNotifier {
     if (slot < 0 || slot >= RyvoConstants.routineSlotCount) {
       return const ActionResult(ok: false, message: 'Invalid routine slot.');
     }
-    final baseUrl = _baseUrl;
-    final pass = _password;
-    if (baseUrl == null || pass == null) {
+    if (!_hasTransport) {
       return const ActionResult(ok: false, message: 'Not connected to Ryvo.');
     }
 
@@ -884,13 +1219,20 @@ class RyvoRoomController extends ChangeNotifier {
     notifyListeners();
 
     try {
-      await session.api.postTextSet(
-        baseUrl: baseUrl,
-        username: _username,
-        password: pass,
-        entityName: entityName,
-        value: '',
-      );
+      if (_usePaired) {
+        await _pairedSendCmd('routine_set', <String, dynamic>{
+          'slot': slot + 1,
+          'value': '',
+        });
+      } else {
+        await session.api.postTextSet(
+          baseUrl: _baseUrl!,
+          username: _username,
+          password: _password!,
+          entityName: entityName,
+          value: '',
+        );
+      }
       final ok = await _confirmFreshEntity(
         domain: 'text',
         entityName: entityName,
@@ -929,9 +1271,7 @@ class RyvoRoomController extends ChangeNotifier {
     if (_state.routineBusy) {
       return const ActionResult(ok: false, message: 'Routine action in progress.');
     }
-    final baseUrl = _baseUrl;
-    final pass = _password;
-    if (baseUrl == null || pass == null) {
+    if (!_hasTransport) {
       return const ActionResult(ok: false, message: 'Not connected to Ryvo.');
     }
 
@@ -941,12 +1281,18 @@ class RyvoRoomController extends ChangeNotifier {
     notifyListeners();
 
     try {
-      await session.api.postButtonPress(
-        baseUrl: baseUrl,
-        username: _username,
-        password: pass,
-        buttonPath: RyvoConstants.routineRunButtonPath(slot),
-      );
+      if (_usePaired) {
+        await _pairedSendCmd('routine_run', <String, dynamic>{
+          'slot': slot + 1,
+        });
+      } else {
+        await session.api.postButtonPress(
+          baseUrl: _baseUrl!,
+          username: _username,
+          password: _password!,
+          buttonPath: RyvoConstants.routineRunButtonPath(slot),
+        );
+      }
       final ok = await _confirmFreshEntity(
         domain: 'text_sensor',
         entityName: RyvoConstants.entityRoutineState,
@@ -1004,21 +1350,23 @@ class RyvoRoomController extends ChangeNotifier {
 
   /// Clears only the pending queue (running routine continues).
   Future<ActionResult> cancelRoutineQueue() async {
-    final baseUrl = _baseUrl;
-    final pass = _password;
-    if (baseUrl == null || pass == null) {
+    if (!_hasTransport) {
       return const ActionResult(ok: false, message: 'Not connected to Ryvo.');
     }
 
     _state = _state.copyWith(routineBusy: true);
     notifyListeners();
     try {
-      await session.api.postButtonPress(
-        baseUrl: baseUrl,
-        username: _username,
-        password: pass,
-        buttonPath: RyvoConstants.buttonRoutineQueueCancel,
-      );
+      if (_usePaired) {
+        await _pairedSendCmd('routine_queue_cancel');
+      } else {
+        await session.api.postButtonPress(
+          baseUrl: _baseUrl!,
+          username: _username,
+          password: _password!,
+          buttonPath: RyvoConstants.buttonRoutineQueueCancel,
+        );
+      }
       final ok = await _confirmFreshEntity(
         domain: 'text_sensor',
         entityName: RyvoConstants.entityRoutineState,
@@ -1049,16 +1397,18 @@ class RyvoRoomController extends ChangeNotifier {
   }
 
   Future<bool> _stopRoutinesAndConfirm() async {
-    final baseUrl = _baseUrl;
-    final pass = _password;
-    if (baseUrl == null || pass == null) return false;
+    if (!_hasTransport) return false;
     try {
-      await session.api.postButtonPress(
-        baseUrl: baseUrl,
-        username: _username,
-        password: pass,
-        buttonPath: RyvoConstants.buttonRoutineStop,
-      );
+      if (_usePaired) {
+        await _pairedSendCmd('routine_stop');
+      } else {
+        await session.api.postButtonPress(
+          baseUrl: _baseUrl!,
+          username: _username,
+          password: _password!,
+          buttonPath: RyvoConstants.buttonRoutineStop,
+        );
+      }
       return await _confirmFreshEntity(
         domain: 'text_sensor',
         entityName: RyvoConstants.entityRoutineState,
@@ -1075,43 +1425,45 @@ class RyvoRoomController extends ChangeNotifier {
     }
   }
 
-  /// Toggles Auto Mode and waits for board confirmation.
-  Future<ActionResult> toggleAutoMode() async {
+  /// Sets Auto Mode to an explicit ON/OFF target and waits for board confirmation.
+  Future<ActionResult> setAutoMode({required bool on}) async {
     if (_state.autoBusy || _state.allBusy) {
       return const ActionResult(ok: false, message: 'Auto Mode is busy.');
     }
-    final baseUrl = _baseUrl;
-    final pass = _password;
-    if (baseUrl == null || pass == null) {
+    if (!_hasTransport) {
       return const ActionResult(ok: false, message: 'Not connected to Ryvo.');
     }
 
-    final targetOn = _state.autoMode != true;
-    final action = targetOn ? 'turn_on' : 'turn_off';
+    final action = on ? 'turn_on' : 'turn_off';
+    final alreadyMatches = _state.autoMode == on;
     _state = _state.copyWith(autoBusy: true);
     notifyListeners();
 
     try {
-      await session.api.postSwitchAction(
-        baseUrl: baseUrl,
-        username: _username,
-        password: pass,
-        entityName: RyvoConstants.entityAutoMode,
-        action: action,
-      );
+      if (_usePaired) {
+        await _pairedSendCmd('set_auto_mode', <String, dynamic>{'state': on});
+      } else {
+        await session.api.postSwitchAction(
+          baseUrl: _baseUrl!,
+          username: _username,
+          password: _password!,
+          entityName: RyvoConstants.entityAutoMode,
+          action: action,
+        );
+      }
       final confirmed = await _confirmEntity(
         domain: 'switch',
         entityName: RyvoConstants.entityAutoMode,
-        predicate: (s) => s.autoMode == targetOn,
+        predicate: (s) => s.autoMode == on,
+        requireFresh: alreadyMatches,
       );
       if (!confirmed) {
-        final msg =
-            'Board did not confirm Auto Mode ${targetOn ? 'ON' : 'OFF'}.';
+        final msg = 'Board did not confirm Auto Mode ${on ? 'ON' : 'OFF'}.';
         _setError(msg);
         return ActionResult(ok: false, message: msg);
       }
       clearError();
-      _setNotice('Confirmed Auto Mode ${targetOn ? 'ON' : 'OFF'}');
+      _setNotice('Confirmed Auto Mode ${on ? 'ON' : 'OFF'}');
       return const ActionResult(ok: true);
     } on RyvoApiException catch (e) {
       if (e.kind == RyvoAuthErrorKind.invalidCredentials) {
@@ -1126,16 +1478,237 @@ class RyvoRoomController extends ChangeNotifier {
     }
   }
 
-  /// Adjusts Fan Temp Threshold or Motion Light Timeout and waits for readback.
-  Future<ActionResult> adjustNumber({
+  /// Toggles Auto Mode and waits for board confirmation.
+  Future<ActionResult> toggleAutoMode() async {
+    if (_state.autoBusy || _state.allBusy) {
+      return const ActionResult(ok: false, message: 'Auto Mode is busy.');
+    }
+    final targetOn = _state.autoMode != true;
+    return setAutoMode(on: targetOn);
+  }
+
+  // -------------------------------------------------------------------
+  // Relay LED Synchronisation: configuration writes, all through the
+  // authenticated REST layer with board-confirmed readback. These are
+  // the capability methods any client (settings UI, June) must use -
+  // there is no other way to change LED behaviour.
+  // -------------------------------------------------------------------
+
+  /// Enables or disables global relay-to-LED synchronisation.
+  ///
+  /// No optimistic flip: displayed state changes only when the board's
+  /// readback confirms it (controller safety rule 4).
+  Future<ActionResult> setRelayLedSync({required bool on}) async {
+    if (!_hasTransport) {
+      return const ActionResult(ok: false, message: 'Not connected to Ryvo.');
+    }
+    final alreadyMatches = _state.relayLed?.sync == on;
+    try {
+      if (_usePaired) {
+        await _pairedSendCmd(
+          'set_relay_led_sync',
+          <String, dynamic>{'state': on},
+        );
+      } else {
+        await session.api.postSwitchAction(
+          baseUrl: _baseUrl!,
+          username: _username,
+          password: _password!,
+          entityName: RyvoConstants.entityRelayLedSync,
+          action: on ? 'turn_on' : 'turn_off',
+        );
+      }
+      final confirmed = await _confirmEntity(
+        domain: 'switch',
+        entityName: RyvoConstants.entityRelayLedSync,
+        predicate: (s) => s.relayLed?.sync == on,
+        requireFresh: alreadyMatches,
+      );
+      if (!confirmed) {
+        final msg =
+            'Board did not confirm Relay LED Sync ${on ? 'ON' : 'OFF'}.';
+        _setError(msg);
+        return ActionResult(ok: false, message: msg);
+      }
+      clearError();
+      _setNotice('Confirmed Relay LED Sync ${on ? 'ON' : 'OFF'}');
+      return const ActionResult(ok: true);
+    } on RyvoApiException catch (e) {
+      if (e.kind == RyvoAuthErrorKind.invalidCredentials) {
+        _handleUnauthorized();
+      }
+      final msg = 'Could not update Relay LED Sync: ${e.message}';
+      _setError(msg);
+      return ActionResult(ok: false, message: msg);
+    }
+  }
+
+  /// Sets global LED brightness in percent (0-100).
+  Future<ActionResult> setRelayLedBrightness(int value) async {
+    return _setRelayLedNumber(
+      entityName: RyvoConstants.entityRelayLedBrightness,
+      value: value.clamp(0, RyvoConstants.relayLedBrightnessMax),
+      stateOf: (led) => led?.brightness,
+    );
+  }
+
+  /// Enables or disables one relay's LED mapping (bit in the map mask).
+  ///
+  /// When the current mask has not been received yet (`null`), reads
+  /// `Relay LED Map` from the board first so unknown channels are never
+  /// overwritten with a guessed default.
+  Future<ActionResult> setRelayLedEnabled(
+    int channel, {
+    required bool enabled,
+  }) async {
+    if (channel < 0 || channel >= RyvoConstants.switchCount) {
+      return const ActionResult(ok: false, message: 'Invalid LED channel.');
+    }
+    if (!_hasTransport) {
+      return const ActionResult(ok: false, message: 'Not connected to Ryvo.');
+    }
+    int? mask = _state.relayLed?.mapMask;
+    if (mask == null) {
+      try {
+        if (_usePaired) {
+          final data = await _pairedGetState();
+          applyPairedState(data);
+        } else {
+          final data = await session.api.getEntity(
+            baseUrl: _baseUrl!,
+            username: _username,
+            password: _password!,
+            domain: 'number',
+            entityName: RyvoConstants.entityRelayLedMap,
+          );
+          applyEntityState(<String, dynamic>{
+            ...data,
+            'name_id': 'number/${RyvoConstants.entityRelayLedMap}',
+          });
+        }
+        mask = _state.relayLed?.mapMask;
+      } on RyvoApiException catch (e) {
+        if (e.kind == RyvoAuthErrorKind.invalidCredentials) {
+          _handleUnauthorized();
+        }
+        final msg = 'Could not read Relay LED Map: ${e.message}';
+        _setError(msg);
+        return ActionResult(ok: false, message: msg);
+      }
+      if (mask == null) {
+        const msg = 'Could not read current Relay LED Map from the board.';
+        _setError(msg);
+        return const ActionResult(ok: false, message: msg);
+      }
+    }
+    final next = enabled
+        ? (mask | (1 << channel)) & 0xFF
+        : (mask & ~(1 << channel)) & 0xFF;
+    return setRelayLedMap(next);
+  }
+
+  /// Writes the whole per-LED mapping mask (bit N = LED N+1 enabled).
+  Future<ActionResult> setRelayLedMap(int mask) {
+    return _setRelayLedNumber(
+      entityName: RyvoConstants.entityRelayLedMap,
+      value: mask.clamp(0, 255),
+      stateOf: (led) => led?.mapMask,
+    );
+  }
+
+  /// Sets one LED's ON or OFF colour, packed 0x00RRGGBB.
+  Future<ActionResult> setRelayLedColor(
+    int channel, {
+    required bool on,
+    required int rgb,
+  }) async {
+    if (channel < 0 || channel >= RyvoConstants.switchCount) {
+      return const ActionResult(ok: false, message: 'Invalid LED channel.');
+    }
+    return _setRelayLedNumber(
+      entityName: RyvoConstants.relayLedColorEntity(channel, on: on),
+      value: rgb.clamp(0, RyvoConstants.relayLedColorMax),
+      stateOf: (led) => on ? led?.onColors[channel] : led?.offColors[channel],
+    );
+  }
+
+  /// Shared write path: authenticated POST, board-confirmed readback,
+  /// honest failure reporting. No optimistic state mutation.
+  Future<ActionResult> _setRelayLedNumber({
     required String entityName,
+    required int value,
+    required int? Function(RelayLedConfig?) stateOf,
+  }) async {
+    if (!_hasTransport) {
+      return const ActionResult(ok: false, message: 'Not connected to Ryvo.');
+    }
+    final alreadyMatches = stateOf(_state.relayLed) == value;
+    try {
+      if (_usePaired) {
+        if (entityName == RyvoConstants.entityRelayLedBrightness) {
+          await _pairedSendCmd(
+            'set_relay_led_brightness',
+            <String, dynamic>{'value': value},
+          );
+        } else if (entityName == RyvoConstants.entityRelayLedMap) {
+          await _pairedSendCmd(
+            'set_relay_led_map',
+            <String, dynamic>{'mask': value},
+          );
+        } else {
+          final parsed = _parseRelayLedColorId('number/$entityName');
+          if (parsed == null) {
+            return const ActionResult(
+              ok: false,
+              message: 'Invalid Relay LED entity.',
+            );
+          }
+          await _pairedSendCmd('set_relay_led_color', <String, dynamic>{
+            'ch': parsed.$1 + 1,
+            'on': parsed.$2,
+            'rgb': value,
+          });
+        }
+      } else {
+        await session.api.postNumberSet(
+          baseUrl: _baseUrl!,
+          username: _username,
+          password: _password!,
+          entityName: entityName,
+          value: value,
+        );
+      }
+      final confirmed = await _confirmEntity(
+        domain: 'number',
+        entityName: entityName,
+        predicate: (s) => stateOf(s.relayLed) == value,
+        requireFresh: alreadyMatches,
+      );
+      if (!confirmed) {
+        final msg = 'Board did not confirm $entityName = $value.';
+        _setError(msg);
+        return ActionResult(ok: false, message: msg);
+      }
+      clearError();
+      _setNotice('Confirmed $entityName = $value');
+      return const ActionResult(ok: true);
+    } on RyvoApiException catch (e) {
+      if (e.kind == RyvoAuthErrorKind.invalidCredentials) {
+        _handleUnauthorized();
+      }
+      final msg = 'Could not update $entityName: ${e.message}';
+      _setError(msg);
+      return ActionResult(ok: false, message: msg);
+    }
+  }
+
+  /// Adjusts Fan Temp Threshold or Motion Light Timeout and waits for readback.
+  Future<ActionResult> adjustNumber({    required String entityName,
     required double delta,
     required double minVal,
     required double maxVal,
   }) async {
-    final baseUrl = _baseUrl;
-    final pass = _password;
-    if (baseUrl == null || pass == null) {
+    if (!_hasTransport) {
       return const ActionResult(ok: false, message: 'Not connected to Ryvo.');
     }
 
@@ -1151,13 +1724,20 @@ class RyvoRoomController extends ChangeNotifier {
     notifyListeners();
 
     try {
-      await session.api.postNumberSet(
-        baseUrl: baseUrl,
-        username: _username,
-        password: pass,
-        entityName: entityName,
-        value: next,
-      );
+      if (_usePaired) {
+        await _pairedSendCmd('set_threshold', <String, dynamic>{
+          'which': isFan ? 'fan_temp' : 'motion_timeout',
+          'value': next,
+        });
+      } else {
+        await session.api.postNumberSet(
+          baseUrl: _baseUrl!,
+          username: _username,
+          password: _password!,
+          entityName: entityName,
+          value: next,
+        );
+      }
       final confirmed = await _confirmEntity(
         domain: 'number',
         entityName: entityName,
@@ -1189,6 +1769,51 @@ class RyvoRoomController extends ChangeNotifier {
     }
   }
 
+  /// Saves the room display name to NVS (`set_room_name`) in paired mode and confirms readback.
+  Future<ActionResult> setRoomName(String rawName) async {
+    final clean = rawName.trim();
+    if (clean.isEmpty ||
+        utf8.encode(clean).length > 40 ||
+        RegExp(r'[\u0000-\u001F\u007F]').hasMatch(clean)) {
+      const msg = 'Enter a valid room name (1 to 40 bytes).';
+      _setError(msg);
+      return const ActionResult(ok: false, message: msg);
+    }
+    if (!_usePaired) {
+      return const ActionResult(
+        ok: false,
+        message: 'Room name persistence requires paired firmware.',
+      );
+    }
+    final expectedTitle = clean
+        .replaceFirst(RegExp(r'^Ryvo\s+', caseSensitive: false), '')
+        .trim();
+    final want = expectedTitle.isNotEmpty ? expectedTitle : clean;
+    try {
+      await _pairedSendCmd('set_room_name', <String, dynamic>{'name': clean});
+      final confirmed = await _confirmFreshEntity(
+        domain: 'text',
+        entityName: 'room_name',
+        predicate: (s) => (s.roomTitle ?? '').trim() == want,
+      );
+      if (!confirmed) {
+        const msg = 'Board did not confirm saving the room name.';
+        _setError(msg);
+        return const ActionResult(ok: false, message: msg);
+      }
+      clearError();
+      _setNotice('Saved room name "$clean"');
+      return const ActionResult(ok: true);
+    } on RyvoApiException catch (e) {
+      if (e.kind == RyvoAuthErrorKind.invalidCredentials) {
+        _handleUnauthorized();
+      }
+      final msg = "Couldn't save room name: ${e.message}";
+      _setError(msg);
+      return ActionResult(ok: false, message: msg);
+    }
+  }
+
   /// Validates the 200-byte UTF-8 cap, writes Switch Names, and confirms readback.
   Future<ActionResult> saveSwitchNames(List<String> draftNames) async {
     final encoded = SwitchConfigCodec.encodeNames(draftNames);
@@ -1199,20 +1824,24 @@ class RyvoRoomController extends ChangeNotifier {
       return ActionResult(ok: false, message: lengthErr);
     }
     final expectedList = SwitchConfigCodec.parseNames(encoded);
-    final baseUrl = _baseUrl;
-    final pass = _password;
-    if (baseUrl == null || pass == null) {
+    if (!_hasTransport) {
       return const ActionResult(ok: false, message: 'Not connected to Ryvo.');
     }
 
     try {
-      await session.api.postTextSet(
-        baseUrl: baseUrl,
-        username: _username,
-        password: pass,
-        entityName: RyvoConstants.entitySwitchNames,
-        value: encoded,
-      );
+      if (_usePaired) {
+        await _pairedSendCmd('save_switches', <String, dynamic>{
+          'names': encoded,
+        });
+      } else {
+        await session.api.postTextSet(
+          baseUrl: _baseUrl!,
+          username: _username,
+          password: _password!,
+          entityName: RyvoConstants.entitySwitchNames,
+          value: encoded,
+        );
+      }
       final confirmed = await _confirmFreshEntity(
         domain: 'text',
         entityName: RyvoConstants.entitySwitchNames,
@@ -1246,20 +1875,24 @@ class RyvoRoomController extends ChangeNotifier {
   /// Writes the 8-bit `Hidden Switches` mask (0..255) and confirms readback.
   Future<ActionResult> saveHiddenSwitches(List<bool> hidden) async {
     final mask = SwitchConfigCodec.hiddenToMask(hidden);
-    final baseUrl = _baseUrl;
-    final pass = _password;
-    if (baseUrl == null || pass == null) {
+    if (!_hasTransport) {
       return const ActionResult(ok: false, message: 'Not connected to Ryvo.');
     }
 
     try {
-      await session.api.postNumberSet(
-        baseUrl: baseUrl,
-        username: _username,
-        password: pass,
-        entityName: RyvoConstants.entityHiddenSwitches,
-        value: mask,
-      );
+      if (_usePaired) {
+        await _pairedSendCmd('save_switches', <String, dynamic>{
+          'hidden': mask,
+        });
+      } else {
+        await session.api.postNumberSet(
+          baseUrl: _baseUrl!,
+          username: _username,
+          password: _password!,
+          entityName: RyvoConstants.entityHiddenSwitches,
+          value: mask,
+        );
+      }
       final confirmed = await _confirmFreshEntity(
         domain: 'number',
         entityName: RyvoConstants.entityHiddenSwitches,
@@ -1290,24 +1923,28 @@ class RyvoRoomController extends ChangeNotifier {
     required String entityName,
     required bool Function(RoomState s) predicate,
   }) async {
-    final baseUrl = _baseUrl;
-    final pass = _password;
-    if (baseUrl == null || pass == null) return false;
+    if (!_hasTransport) return false;
     final deadline = DateTime.now().add(confirmTimeout);
     while (!_disposed) {
       try {
-        final data = await session.api.getEntity(
-          baseUrl: baseUrl,
-          username: _username,
-          password: pass,
-          domain: domain,
-          entityName: entityName,
-        );
-        if (_disposed) return false;
-        applyEntityState(<String, dynamic>{
-          ...data,
-          'name_id': '$domain/$entityName',
-        });
+        if (_usePaired) {
+          final data = await _pairedGetState();
+          if (_disposed) return false;
+          applyPairedState(data);
+        } else {
+          final data = await session.api.getEntity(
+            baseUrl: _baseUrl!,
+            username: _username,
+            password: _password!,
+            domain: domain,
+            entityName: entityName,
+          );
+          if (_disposed) return false;
+          applyEntityState(<String, dynamic>{
+            ...data,
+            'name_id': '$domain/$entityName',
+          });
+        }
         if (predicate(_state)) return true;
       } on RyvoApiException catch (e) {
         if (e.kind == RyvoAuthErrorKind.invalidCredentials) {
@@ -1322,40 +1959,57 @@ class RyvoRoomController extends ChangeNotifier {
   }
 
   /// Waits for SSE `state` OR follow-up `GET` readback to match `predicate`.
+  ///
+  /// When [requireFresh] is true, never short-circuits on cached state —
+  /// always performs a fresh `GET` readback (while still accepting a live
+  /// SSE state event that arrives during the wait).
   Future<bool> _confirmEntity({
     required String domain,
     required String entityName,
     required bool Function(RoomState s) predicate,
+    bool requireFresh = false,
   }) async {
-    if (predicate(_state)) return true;
+    if (!requireFresh && predicate(_state)) return true;
     final waiter = _StateWaiter(predicate);
     _waiters.add(waiter);
     final myEpoch = ++_confirmPollEpoch;
     final deadline = DateTime.now().add(confirmTimeout);
 
     unawaited(() async {
+      var first = true;
       while (!waiter.completer.isCompleted &&
           !_disposed &&
           DateTime.now().isBefore(deadline) &&
           myEpoch <= _confirmPollEpoch) {
-        await Future<void>.delayed(const Duration(milliseconds: 220));
+        if (!first || !requireFresh) {
+          await Future<void>.delayed(const Duration(milliseconds: 220));
+        }
+        first = false;
         if (waiter.completer.isCompleted || _disposed) return;
-        final baseUrl = _baseUrl;
-        final pass = _password;
-        if (baseUrl == null || pass == null) break;
+        if (!_hasTransport) break;
         try {
-          final data = await session.api.getEntity(
-            baseUrl: baseUrl,
-            username: _username,
-            password: pass,
-            domain: domain,
-            entityName: entityName,
-          );
-          if (!_disposed) {
-            applyEntityState(<String, dynamic>{
-              ...data,
-              'name_id': '$domain/$entityName',
-            });
+          if (_usePaired) {
+            final data = await _pairedGetState();
+            if (!_disposed) applyPairedState(data);
+          } else {
+            final data = await session.api.getEntity(
+              baseUrl: _baseUrl!,
+              username: _username,
+              password: _password!,
+              domain: domain,
+              entityName: entityName,
+            );
+            if (!_disposed) {
+              applyEntityState(<String, dynamic>{
+                ...data,
+                'name_id': '$domain/$entityName',
+              });
+            }
+          }
+        } on RyvoApiException catch (e) {
+          if (e.kind == RyvoAuthErrorKind.invalidCredentials) {
+            _handleUnauthorized();
+            break;
           }
         } catch (_) {}
       }

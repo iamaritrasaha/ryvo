@@ -418,4 +418,56 @@ class RyvoPairingCrypto {
       ),
     );
   }
+
+  /// Encrypted SoftAP-only 2.4 GHz Wi-Fi scan request (mirrors `decrypt_pair_wifi` in `ryvo_pairing.h`).
+  Future<String> encryptPairWifiScanReq({
+    required Uint8List confirmKey,
+    required Uint8List pairId8,
+    required String pairIdHex,
+    required int seq,
+    required String action,
+  }) async {
+    final nonce = buildNonce(0x51, pairId8, seq); // 'Q'
+    final aad = Uint8List.fromList(utf8.encode('Q\n$pairIdHex\n$seq'));
+    final pt = Uint8List.fromList(
+      utf8.encode(jsonEncode(<String, dynamic>{'action': action})),
+    );
+    return base64Encode(
+      await backend.aesGcmEncrypt(
+        key: confirmKey,
+        nonce: nonce,
+        aad: aad,
+        plaintext: pt,
+      ),
+    );
+  }
+
+  /// Decrypts SoftAP Wi-Fi scan response (mirrors `encrypt_pair_wifi_reply` in `ryvo_pairing.h`).
+  Future<String?> decryptPairWifiScanResp({
+    required Uint8List confirmKey,
+    required Uint8List pairId8,
+    required String pairIdHex,
+    required int seq,
+    required int statusCode,
+    required String ctBase64,
+  }) async {
+    Uint8List ct;
+    try {
+      ct = base64Decode(ctBase64);
+    } catch (_) {
+      return null;
+    }
+    final nonce = buildNonce(0x41, pairId8, seq); // 'A'
+    final aad = Uint8List.fromList(
+      utf8.encode('A\n$pairIdHex\n$seq\n$statusCode'),
+    );
+    final pt = await backend.aesGcmDecrypt(
+      key: confirmKey,
+      nonce: nonce,
+      aad: aad,
+      ciphertextAndTag: ct,
+    );
+    if (pt == null) return null;
+    return utf8.decode(pt, allowMalformed: true);
+  }
 }

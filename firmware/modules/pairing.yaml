@@ -8,6 +8,7 @@
 
 esphome:
   includes:
+    - ../modules/ryvo_ota_meta.h
     - ../modules/ryvo_pairing.h
     - ../modules/ryvo_pairing_api.h
   on_boot:
@@ -15,11 +16,13 @@ esphome:
       then:
         - lambda: |-
             ryvo_pairing::apply_boot_security();
+            ryvo_pairing_api::set_manifest_url("${update_manifest_url}");
             ryvo_pairing_api::register_early();
     - priority: -100
       then:
         - lambda: |-
             ryvo_pairing::init_reset_button();
+            ryvo_pairing::sync_hostname();
             ryvo_pairing_api::EntityBindings b{};
             b.relays[0] = id(relay_1);
             b.relays[1] = id(relay_2);
@@ -34,6 +37,7 @@ esphome:
             b.motion_light_timeout = id(motion_light_timeout);
             b.hidden_switches = id(hidden_switches_cfg);
             b.switch_names = id(switch_names_cfg);
+            b.room_name = id(room_name_cfg);
             b.timer_command = id(timer_command_cfg);
             b.timer_cancel_all = id(timer_cancel_all);
             b.active_timers = id(active_timers);

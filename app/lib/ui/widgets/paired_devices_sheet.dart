@@ -5,16 +5,19 @@ import 'package:qr/qr.dart';
 import 'package:ryvo/core/ryvo_theme.dart';
 import 'package:ryvo/data/ryvo_paired_client.dart';
 import 'package:ryvo/data/ryvo_pairing_crypto.dart';
+import 'package:ryvo/ui/widgets/ryvo_chrome.dart';
+import 'package:ryvo/ui/widgets/ryvo_motion.dart';
 
 /// Offline QR code widget rendered with the pure-Dart `qr` package.
 class RyvoQrView extends StatelessWidget {
-  const RyvoQrView({super.key, required this.data, this.size = 200});
+  const RyvoQrView({super.key, required this.data, this.size = 190});
 
   final String data;
   final double size;
 
   @override
   Widget build(BuildContext context) {
+    final c = RyvoColors.of(context);
     final qrCode = QrCode(
       payload: QrPayload.fromString(data),
       errorCorrectLevel: QrErrorCorrectLevel.medium,
@@ -24,7 +27,8 @@ class RyvoQrView extends StatelessWidget {
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: c.line),
       ),
       child: CustomPaint(
         size: Size.square(size),
@@ -42,7 +46,7 @@ class _QrPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final count = image.moduleCount;
     final cell = size.width / count;
-    final paint = Paint()..color = Colors.black;
+    final paint = Paint()..color = const Color(0xFF1A1816);
     for (var r = 0; r < count; r++) {
       for (var c = 0; c < count; c++) {
         if (image.isDark(r, c)) {
@@ -59,7 +63,7 @@ class _QrPainter extends CustomPainter {
   bool shouldRepaint(covariant _QrPainter oldDelegate) => false;
 }
 
-/// Manages paired phones (up to 4), opens one-time 120 s LAN pairing window
+/// Manages paired phones (up to 4), opens a one-time 120 s LAN pairing window
 /// with QR + grouped typed code, and allows revoking any other phone instantly.
 class PairedDevicesSheet extends StatefulWidget {
   const PairedDevicesSheet({
@@ -151,13 +155,16 @@ class _PairedDevicesSheetState extends State<PairedDevicesSheet> {
   }
 
   Future<void> _revoke(PairedDeviceInfo dev) async {
+    final c = RyvoColors.of(context);
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Revoke phone?'),
+        backgroundColor: c.plate,
+        title: Text('Revoke phone?', style: TextStyle(color: c.ink)),
         content: Text(
-          'Remove "${dev.label}" (Slot ${dev.keyId})? Its active sessions and '
-          'live stream will stop immediately.',
+          'Remove "${dev.label}" (Slot ${dev.keyId})? Its active connection '
+          'will stop immediately.',
+          style: TextStyle(color: c.ink2),
         ),
         actions: <Widget>[
           TextButton(
@@ -165,6 +172,10 @@ class _PairedDevicesSheetState extends State<PairedDevicesSheet> {
             child: const Text('Cancel'),
           ),
           FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: c.danger,
+              foregroundColor: Colors.white,
+            ),
             onPressed: () => Navigator.of(ctx).pop(true),
             child: const Text('Revoke'),
           ),
@@ -197,6 +208,7 @@ class _PairedDevicesSheetState extends State<PairedDevicesSheet> {
       decoration: BoxDecoration(
         color: c.bg,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+        border: Border(top: BorderSide(color: c.line)),
       ),
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
       child: SingleChildScrollView(
@@ -204,105 +216,296 @@ class _PairedDevicesSheetState extends State<PairedDevicesSheet> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
+            Center(
+              child: Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: c.lineStrong,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
             Row(
               children: <Widget>[
                 Expanded(
-                  child: Text(
-                    'PAIRED PHONES (${_devices.length}/4)',
-                    style: RyvoTheme.monoBase.copyWith(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 0.9,
-                      color: c.ink2,
-                    ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        'Paired phones',
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w700,
+                          color: c.ink,
+                        ),
+                      ),
+                      Text(
+                        'Manage phones allowed to control this room',
+                        style: TextStyle(fontSize: 12, color: c.ink3),
+                      ),
+                    ],
                   ),
                 ),
-                IconButton(
+                RyvoToolButton(
+                  tooltip: 'Close',
                   onPressed: () => Navigator.of(context).pop(),
-                  icon: Icon(Icons.close, color: c.ink2),
+                  child: const Icon(Icons.close),
                 ),
               ],
             ),
-            if (_error != null)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 10),
+            const SizedBox(height: 14),
+            if (_error != null) ...<Widget>[
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 11,
+                  vertical: 9,
+                ),
+                decoration: BoxDecoration(
+                  color: c.dangerSoft,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: c.dangerLine),
+                ),
                 child: Text(
                   _error!,
-                  style: TextStyle(fontSize: 12.5, color: c.danger),
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: c.danger,
+                  ),
                 ),
               ),
-            if (_loading)
-              const Padding(
-                padding: EdgeInsets.all(20),
-                child: Center(child: CircularProgressIndicator()),
-              )
-            else ...<Widget>[
-              for (final d in _devices)
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(
-                    Icons.smartphone_outlined,
-                    color: d.keyId == widget.currentKeyId ? c.accent : c.ink2,
-                  ),
-                  title: Text(
-                    d.label,
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w600,
-                      color: c.ink,
-                    ),
-                  ),
-                  subtitle: Text(
-                    d.keyId == widget.currentKeyId
-                        ? 'Slot ${d.keyId} · This phone'
-                        : 'Slot ${d.keyId}',
-                    style: RyvoTheme.monoBase.copyWith(
-                      fontSize: 11,
-                      color: c.ink3,
-                    ),
-                  ),
-                  trailing: d.keyId == widget.currentKeyId
-                      ? null
-                      : TextButton(
-                          onPressed: () => _revoke(d),
-                          child: Text(
-                            'Revoke',
-                            style: TextStyle(color: c.danger),
+              const SizedBox(height: 12),
+            ],
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: c.plate,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: c.line),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Text(
+                          'PAIRED PHONES (${_devices.length}/4)',
+                          style: RyvoTheme.monoBase.copyWith(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.8,
+                            color: c.ink2,
                           ),
                         ),
-                ),
-              const SizedBox(height: 12),
-              if (qrPayload != null) ...<Widget>[
-                Center(child: RyvoQrView(data: qrPayload, size: 190)),
-                const SizedBox(height: 10),
-                Text(
-                  PairingQrPayload.formatCodeGrouped(_window!.token),
-                  textAlign: TextAlign.center,
-                  style: RyvoTheme.monoBase.copyWith(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 1.0,
-                    color: c.ink,
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: c.okSoft,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          'ACTIVE',
+                          style: RyvoTheme.monoBase.copyWith(
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w700,
+                            color: c.ok,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'One-time code expires in ${_remainingS}s. Scan or type on '
-                  'the second phone.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 12, color: c.ink3),
-                ),
-              ] else
-                FilledButton.icon(
-                  onPressed: _devices.length >= 4 ? null : _openWindow,
-                  style: FilledButton.styleFrom(
-                    backgroundColor: c.accent,
-                    foregroundColor: c.accentInk,
-                  ),
-                  icon: const Icon(Icons.qr_code_2),
-                  label: const Text('Add another phone (120 s window)'),
-                ),
-            ],
+                  const SizedBox(height: 10),
+                  if (_loading)
+                    Padding(
+                      padding: const EdgeInsets.all(18),
+                      child: Center(
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2.2,
+                          color: c.accent,
+                        ),
+                      ),
+                    )
+                  else
+                    for (var i = 0; i < _devices.length; i++) ...<Widget>[
+                      if (i > 0) const SizedBox(height: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 11,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          color: c.tile,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: c.line),
+                        ),
+                        child: Row(
+                          children: <Widget>[
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: <Widget>[
+                                  Text(
+                                    _devices[i].label,
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: c.ink,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    _devices[i].keyId == widget.currentKeyId
+                                        ? 'Slot ${_devices[i].keyId} · This phone'
+                                        : 'Slot ${_devices[i].keyId}',
+                                    style: RyvoTheme.monoBase.copyWith(
+                                      fontSize: 10.5,
+                                      color: c.ink3,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            if (_devices[i].keyId != widget.currentKeyId)
+                              InkWell(
+                                borderRadius: BorderRadius.circular(7),
+                                onTap: () => _revoke(_devices[i]),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 9,
+                                    vertical: 5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: c.dangerSoft,
+                                    borderRadius: BorderRadius.circular(7),
+                                    border: Border.all(color: c.dangerLine),
+                                  ),
+                                  child: Text(
+                                    'REVOKE',
+                                    style: RyvoTheme.monoBase.copyWith(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: c.danger,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            AnimatedSwitcher(
+              duration: RyvoMotion.of(context, RyvoMotion.standard),
+              switchInCurve: RyvoMotion.emphasized,
+              child: qrPayload != null
+                  ? Container(
+                      key: const ValueKey<String>('qr-open'),
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: c.plate,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: c.line),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          Row(
+                            children: <Widget>[
+                              Expanded(
+                                child: Text(
+                                  'ADD ANOTHER PHONE',
+                                  style: RyvoTheme.monoBase.copyWith(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w700,
+                                    letterSpacing: 0.8,
+                                    color: c.ink2,
+                                  ),
+                                ),
+                              ),
+                              RyvoAnimatedValue(
+                                valueKey: _remainingS,
+                                child: Text(
+                                  '${_remainingS}s LEFT',
+                                  style: RyvoTheme.monoBase.copyWith(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: c.warn,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                          Center(
+                            child: RyvoQrView(data: qrPayload, size: 170),
+                          ),
+                          const SizedBox(height: 10),
+                          Text(
+                            PairingQrPayload.formatCodeGrouped(_window!.token),
+                            textAlign: TextAlign.center,
+                            style: RyvoTheme.monoBase.copyWith(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 1.0,
+                              color: c.ink,
+                            ),
+                          ),
+                          const SizedBox(height: 5),
+                          Text(
+                            'Scan this QR or type the code on the second phone '
+                            'before the timer ends. Single-use only.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(fontSize: 11.5, color: c.ink3),
+                          ),
+                        ],
+                      ),
+                    )
+                  : Container(
+                      key: const ValueKey<String>('qr-btn'),
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: c.plate,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: c.line),
+                      ),
+                      child: SizedBox(
+                        height: 46,
+                        child: RyvoPressScale(
+                          enabled: !_loading && _devices.length < 4,
+                          child: FilledButton(
+                            onPressed: _loading || _devices.length >= 4
+                                ? null
+                                : _openWindow,
+                            style: FilledButton.styleFrom(
+                              backgroundColor: c.accent,
+                              foregroundColor: c.accentInk,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                            ),
+                            child: Text(
+                              'ADD ANOTHER PHONE',
+                              style: RyvoTheme.monoBase.copyWith(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: 0.9,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+            ),
           ],
         ),
       ),

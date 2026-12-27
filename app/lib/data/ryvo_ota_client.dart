@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 import 'package:ryvo/core/local_http_policy.dart';
+import 'package:ryvo/core/ryvo_compat.dart';
+import 'package:ryvo/data/ryvo_paired_client.dart';
 import 'package:ryvo/state/ryvo_session_controller.dart';
 
 class PickedFirmwareFile {
@@ -390,6 +392,7 @@ class RyvoOtaController extends ChangeNotifier {
     this.maxReconnectPolls = 60,
     this.rebootWait = const Duration(seconds: 4),
     this.uptimeGetter,
+    this.autoCheckCooldown = const Duration(hours: 6),
   }) : _client = client ?? RyvoOtaClient(),
        _ownsClient = client == null,
        _picker = filePicker ?? AndroidFirmwareFilePicker();
@@ -407,15 +410,18 @@ class RyvoOtaController extends ChangeNotifier {
   final int maxReconnectPolls;
   final Duration rebootWait;
   final int Function()? uptimeGetter;
+  final Duration autoCheckCooldown;
 
   OtaPhase _phase = OtaPhase.idle;
   bool _busy = false;
   bool _showConfirm = false;
   bool _disposed = false;
+  bool _bannerDismissed = false;
+  DateTime? _lastAutoCheckAt;
   OtaStatusInfo? _info;
   String _badge = 'Not checked';
   String _headline = 'Check for updates';
-  String _description = 'Manual check only. Ryvo never checks in the background.';
+  String _description = 'Checks automatically when connected, or tap below.';
   String _leftLabel = 'Installed';
   String _leftValue = '—';
   String _rightLabel = 'Latest';
@@ -434,6 +440,7 @@ class RyvoOtaController extends ChangeNotifier {
   OtaPhase get phase => _phase;
   bool get busy => _busy;
   bool get showConfirm => _showConfirm;
+  bool get bannerDismissed => _bannerDismissed;
   OtaStatusInfo? get info => _info;
   String get badge => _badge;
   String get headline => _headline;
@@ -459,6 +466,110 @@ class RyvoOtaController extends ChangeNotifier {
   String? get _baseUrl => session.node?.baseUrl;
   String get _user => session.savedUsername;
   String? get _pass => session.sessionPassword;
+  bool get _usePaired =>
+      session.isPairedMode && session.activePairedClient != null;
+  RyvoPairedClient? get _paired =>
+      _usePaired ? session.activePairedClient : null;
+  bool get _hasTransport => _usePaired || (_baseUrl != null && _pass != null);
+
+  Future<(OtaStatusInfo, OtaAuxInfo)> _fetchPairedStatusAndAux({
+    bool forceNewSession = false,
+  }) async {
+    final p = _paired!;
+    if (forceNewSession) {
+      await p.ensureSession(forceNew: true);
+    }
+    final s = await p.getState();
+    final statusText = s['upd_status'] is String
+        ? (s['upd_status'] as String).trim()
+        : '';
+    final curVer = s['cur_ver'] is String ? (s['cur_ver'] as String).trim() : '';
+    final latVer = s['lat_ver'] is String ? (s['lat_ver'] as String).trim() : '';
+    final title = s['upd_title'] is String
+        ? (s['upd_title'] as String).trim()
+        : '';
+    final summary = s['rel_summary'] is String
+        ? (s['rel_summary'] as String).trim()
+        : '';
+    final relUrl = OtaStatusInfo.safeUrl(s['rel_url'] as String?);
+    final avail = s['upd_avail'] == true;
+    final pctRaw = s['upd_progress'];
+    final pct = pctRaw is num && pctRaw.isFinite ? pctRaw.toDouble() : null;
+
+    final String state;
+    if (statusText == 'Downloading' || statusText == 'Installing - restarting') {
+      state = RyvoOtaMeta.stateInstalling;
+    } else if (avail && RyvoCompat.isNewerSemver(latVer, curVer)) {
+      state = RyvoOtaMeta.stateAvailable;
+    } else if (latVer.isNotEmpty &&
+        curVer.isNotEmpty &&
+        (latVer == curVer || !RyvoCompat.isNewerSemver(latVer, curVer))) {
+      state = RyvoOtaMeta.stateNoUpdate;
+    } else {
+      state = RyvoOtaMeta.stateUnknown;
+    }
+    return (
+      OtaStatusInfo(
+        state: state,
+        currentVersion: curVer,
+        latestVersion: latVer,
+        title: title,
+        summary: summary,
+        releaseUrl: relUrl,
+      ),
+      OtaAuxInfo(progressPct: pct, statusText: statusText),
+    );
+  }
+
+  Future<OtaStatusInfo> _fetchStatus({bool forceNewSession = false}) async {
+    if (_usePaired) {
+      final (info, _) = await _fetchPairedStatusAndAux(
+        forceNewSession: forceNewSession,
+      );
+      return info;
+    }
+    return _client.fetchStatus(
+      baseUrl: _baseUrl!,
+      username: _user,
+      password: _pass!,
+    );
+  }
+
+  Future<OtaAuxInfo> _fetchAux() async {
+    if (_usePaired) {
+      final (_, aux) = await _fetchPairedStatusAndAux();
+      return aux;
+    }
+    return _client.fetchAux(
+      baseUrl: _baseUrl!,
+      username: _user,
+      password: _pass!,
+    );
+  }
+
+  Future<void> _triggerCheck() async {
+    if (_usePaired) {
+      await _paired!.sendCmd('update_check');
+      return;
+    }
+    await _client.triggerCheck(
+      baseUrl: _baseUrl!,
+      username: _user,
+      password: _pass!,
+    );
+  }
+
+  Future<void> _triggerInstall() async {
+    if (_usePaired) {
+      await _paired!.sendCmd('update_install');
+      return;
+    }
+    await _client.triggerInstall(
+      baseUrl: _baseUrl!,
+      username: _user,
+      password: _pass!,
+    );
+  }
 
   void _emit() {
     if (!_disposed) notifyListeners();
@@ -469,25 +580,38 @@ class RyvoOtaController extends ChangeNotifier {
     _emit();
   }
 
+  void dismissUpdateBanner() {
+    if (_bannerDismissed) return;
+    _bannerDismissed = true;
+    _emit();
+  }
+
+  /// Rate-limited automatic check when connecting in paired mode.
+  /// Never blocks UI or raises loud errors when offline.
+  Future<void> autoCheckIfDue() async {
+    if (!_hasTransport || _busy || _disposed) return;
+    final last = _lastAutoCheckAt;
+    if (last != null && DateTime.now().difference(last) < autoCheckCooldown) {
+      return;
+    }
+    _lastAutoCheckAt = DateTime.now();
+    await checkForUpdates(silentOnFailure: true);
+  }
+
   Future<void> refreshStatus() async {
     if (_busy || (_phase == OtaPhase.updated && _confirmedVer.isNotEmpty)) {
       return;
     }
-    final base = _baseUrl;
-    final pass = _pass;
-    if (base == null || pass == null) return;
+    if (!_hasTransport) return;
     try {
-      final info = await _client.fetchStatus(
-        baseUrl: base,
-        username: _user,
-        password: pass,
-      );
-      final aux = await _client.fetchAux(
-        baseUrl: base,
-        username: _user,
-        password: pass,
-      );
-      _renderStatus(info, aux.statusText);
+      if (_usePaired) {
+        final (info, aux) = await _fetchPairedStatusAndAux();
+        _renderStatus(info, aux.statusText);
+      } else {
+        final info = await _fetchStatus();
+        final aux = await _fetchAux();
+        _renderStatus(info, aux.statusText);
+      }
     } catch (_) {
       _renderStatus(const OtaStatusInfo(state: RyvoOtaMeta.stateUnknown), '');
     }
@@ -505,6 +629,7 @@ class RyvoOtaController extends ChangeNotifier {
     switch (info.state) {
       case RyvoOtaMeta.stateAvailable:
         _phase = OtaPhase.available;
+        _bannerDismissed = false;
         _badge = 'Update available';
         _headline = 'Update available';
         _description = info.latestVersion.isNotEmpty
@@ -563,66 +688,71 @@ class RyvoOtaController extends ChangeNotifier {
     _emit();
   }
 
-  Future<void> checkForUpdates() async {
+  Future<void> checkForUpdates({bool silentOnFailure = false}) async {
     if (_busy) return;
-    final base = _baseUrl;
-    final pass = _pass;
-    if (base == null || pass == null) return;
+    if (!_hasTransport) return;
     _busy = true;
     _confirmedVer = '';
-    _phase = OtaPhase.checking;
-    _badge = 'Checking…';
-    _headline = 'Checking for updates…';
-    _description = 'Waiting for Ryvo to read the release manifest.';
-    _errRaw = '';
-    _errHint = '';
-    _showBar = true;
-    _barIndeterminate = true;
-    _barPct = null;
-    _barLabel = 'Requesting manifest…';
-    _barTone = '';
-    _steps = const <OtaStepItem>[];
-    _showConfirm = false;
-    _emit();
+    if (!silentOnFailure) {
+      _phase = OtaPhase.checking;
+      _badge = 'Checking…';
+      _headline = 'Checking for updates…';
+      _description = 'Waiting for Ryvo to read the release manifest.';
+      _errRaw = '';
+      _errHint = '';
+      _showBar = true;
+      _barIndeterminate = true;
+      _barPct = null;
+      _barLabel = 'Requesting manifest…';
+      _barTone = '';
+      _steps = const <OtaStepItem>[];
+      _showConfirm = false;
+      _emit();
+    }
 
     try {
-      await _client.triggerCheck(baseUrl: base, username: _user, password: pass);
+      await _triggerCheck();
       for (var i = 0; i < maxCheckPolls && !_disposed; i++) {
         await Future<void>.delayed(checkPollInterval);
         if (_disposed) return;
         try {
-          final info = await _client.fetchStatus(
-            baseUrl: base,
-            username: _user,
-            password: pass,
-          );
-          if (info.state == RyvoOtaMeta.stateAvailable ||
-              info.state == RyvoOtaMeta.stateNoUpdate) {
-            final aux = await _client.fetchAux(
-              baseUrl: base,
-              username: _user,
-              password: pass,
-            );
-            _renderStatus(info, aux.statusText);
-            return;
+          if (_usePaired) {
+            final (info, aux) = await _fetchPairedStatusAndAux();
+            if (info.state == RyvoOtaMeta.stateAvailable ||
+                info.state == RyvoOtaMeta.stateNoUpdate) {
+              _renderStatus(info, aux.statusText);
+              return;
+            }
+          } else {
+            final info = await _fetchStatus();
+            if (info.state == RyvoOtaMeta.stateAvailable ||
+                info.state == RyvoOtaMeta.stateNoUpdate) {
+              final aux = await _fetchAux();
+              _renderStatus(info, aux.statusText);
+              return;
+            }
           }
         } catch (_) {}
       }
-      _fail(
-        badge: 'Check failed',
-        title: 'Could not check for updates',
-        desc: 'Ryvo did not return an updated status within 30 seconds.',
-        raw: 'Check timed out',
-        hint:
-            'Ryvo does not report manifest-fetch error details over this API. Check internet access and try again.',
-      );
+      if (!silentOnFailure) {
+        _fail(
+          badge: 'Check failed',
+          title: 'Could not check for updates',
+          desc: 'Ryvo did not return an updated status within 30 seconds.',
+          raw: 'Check timed out',
+          hint:
+              'Ryvo does not report manifest-fetch error details over this API. Check internet access and try again.',
+        );
+      }
     } catch (e) {
-      _fail(
-        badge: 'Check failed',
-        title: 'Could not check for updates',
-        desc: 'The update check request could not be sent.',
-        raw: '$e',
-      );
+      if (!silentOnFailure) {
+        _fail(
+          badge: 'Check failed',
+          title: 'Could not check for updates',
+          desc: 'The update check request could not be sent.',
+          raw: '$e',
+        );
+      }
     } finally {
       _busy = false;
       _emit();
@@ -631,15 +761,25 @@ class RyvoOtaController extends ChangeNotifier {
 
   Future<void> installUpdate() async {
     if (_busy) return;
-    final base = _baseUrl;
-    final pass = _pass;
-    if (base == null || pass == null) return;
+    if (!_hasTransport) return;
+    final targetVer = _info?.latestVersion ?? '';
+    final prevVer = _info?.currentVersion ?? '';
+    if (targetVer.isNotEmpty &&
+        prevVer.isNotEmpty &&
+        !RyvoCompat.isNewerSemver(targetVer, prevVer)) {
+      _fail(
+        badge: 'Rejected',
+        title: 'Downgrade blocked',
+        desc: 'Ryvo only installs firmware newer than the running version.',
+        raw: 'Target $targetVer is not newer than $prevVer',
+        hint: 'Wi-Fi, pairings, room names and routines were not changed.',
+      );
+      return;
+    }
     _busy = true;
     _showConfirm = false;
     _confirmedVer = '';
     _phase = OtaPhase.installing;
-    final targetVer = _info?.latestVersion ?? '';
-    final prevVer = _info?.currentVersion ?? '';
     final preUptime = uptimeGetter?.call();
 
     _badge = 'Installing';
@@ -662,21 +802,13 @@ class RyvoOtaController extends ChangeNotifier {
     var preStatusText = '';
     double? prePct;
     try {
-      final pre = await _client.fetchAux(
-        baseUrl: base,
-        username: _user,
-        password: pass,
-      );
+      final pre = await _fetchAux();
       preStatusText = pre.statusText;
       prePct = pre.progressPct;
     } catch (_) {}
 
     try {
-      await _client.triggerInstall(
-        baseUrl: base,
-        username: _user,
-        password: pass,
-      );
+      await _triggerInstall();
     } catch (e) {
       _busy = false;
       _fail(
@@ -702,11 +834,7 @@ class RyvoOtaController extends ChangeNotifier {
       await Future<void>.delayed(installPollInterval);
       if (_disposed) return;
       try {
-        final aux = await _client.fetchAux(
-          baseUrl: base,
-          username: _user,
-          password: pass,
-        );
+        final aux = await _fetchAux();
         final isStalePreErr =
             !sawActivity &&
             preStatusText.isNotEmpty &&
@@ -758,11 +886,7 @@ class RyvoOtaController extends ChangeNotifier {
           continue;
         }
 
-        final st = await _client.fetchStatus(
-          baseUrl: base,
-          username: _user,
-          password: pass,
-        );
+        final st = await _fetchStatus();
         if (targetVer.isNotEmpty &&
             st.currentVersion == targetVer &&
             targetVer != prevVer) {
@@ -847,9 +971,7 @@ class RyvoOtaController extends ChangeNotifier {
   Future<void> uploadSelectedFile() async {
     final file = _selectedFile;
     if (file == null || _busy) return;
-    final base = _baseUrl;
-    final pass = _pass;
-    if (base == null || pass == null) return;
+    if (!_hasTransport) return;
     _busy = true;
     _confirmedVer = '';
     _phase = OtaPhase.installing;
@@ -875,32 +997,58 @@ class RyvoOtaController extends ChangeNotifier {
     _emit();
 
     try {
-      final uploader = uploadOverride ?? _client.uploadBinFile;
-      final res = await uploader(
-        baseUrl: base,
-        username: _user,
-        password: pass,
-        file: file,
-        onProgress: (sent, total) {
-          final pct = total > 0 ? (sent / total) * 100 : 0.0;
-          _barPct = pct;
-          _barLabel = 'Uploading ${pct.round()}%';
-          _steps = _uploadSteps(
-            'active',
-            '${RyvoOtaMeta.formatBytes(sent)} / ${RyvoOtaMeta.formatBytes(total)}',
-            'pending',
-            'Waiting',
-            'pending',
-            'Waiting',
+      void handleProgress(int sent, int total) {
+        final pct = total > 0 ? (sent / total) * 100 : 0.0;
+        _barPct = pct;
+        _barLabel = 'Uploading ${pct.round()}%';
+        _steps = _uploadSteps(
+          'active',
+          '${RyvoOtaMeta.formatBytes(sent)} / ${RyvoOtaMeta.formatBytes(total)}',
+          'pending',
+          'Waiting',
+          'pending',
+          'Waiting',
+        );
+        _emit();
+      }
+
+      OtaUploadResult res;
+      if (_usePaired && uploadOverride == null) {
+        try {
+          final reply = await _paired!.uploadFirmwareBin(
+            file.path,
+            onProgress: handleProgress,
           );
-          _emit();
-        },
-      );
+          final ok = reply['ok'] == true;
+          res = OtaUploadResult(
+            statusCode: ok ? 200 : 400,
+            body: ok ? 'Update Successful!' : '${reply['error'] ?? 'failed'}',
+            succeeded: ok,
+            explicitFail: !ok,
+          );
+        } on PairedApiException catch (e) {
+          res = OtaUploadResult(
+            statusCode: e.statusCode ?? 400,
+            body: e.message,
+            succeeded: false,
+            explicitFail: true,
+          );
+        }
+      } else {
+        final uploader = uploadOverride ?? _client.uploadBinFile;
+        res = await uploader(
+          baseUrl: _baseUrl ?? '',
+          username: _user,
+          password: _pass ?? '',
+          file: file,
+          onProgress: handleProgress,
+        );
+      }
 
       if (res.succeeded) {
         _barPct = 100;
         _barTone = 'ok';
-        _barLabel = 'Update Successful! — waiting for restart';
+        _barLabel = 'Update Successful! Waiting for restart';
         _steps = _uploadSteps(
           'done',
           sizeText.isNotEmpty ? sizeText : '100%',
@@ -975,9 +1123,7 @@ class RyvoOtaController extends ChangeNotifier {
     String deviceText = '',
     String uploadDetail = 'Sent',
   }) async {
-    final base = _baseUrl;
-    final pass = _pass;
-    if (base == null || pass == null) return;
+    if (!_hasTransport) return;
     final t0 = DateTime.now();
     var disconnected = sawDisconnect;
 
@@ -1000,11 +1146,7 @@ class RyvoOtaController extends ChangeNotifier {
       if (_disposed) return;
       OtaStatusInfo info;
       try {
-        info = await _client.fetchStatus(
-          baseUrl: base,
-          username: _user,
-          password: pass,
-        );
+        info = await _fetchStatus(forceNewSession: _usePaired);
       } catch (_) {
         disconnected = true;
         _headline = 'Waiting for Ryvo…';
@@ -1024,11 +1166,7 @@ class RyvoOtaController extends ChangeNotifier {
       final uptimeReset = preUptime != null && curUp != null && curUp < preUptime;
 
       if (mode == 'ota' && !disconnected && !uptimeReset) {
-        final aux = await _client.fetchAux(
-          baseUrl: base,
-          username: _user,
-          password: pass,
-        );
+        final aux = await _fetchAux();
         final errInfo = RyvoOtaMeta.parseDeviceError(aux.statusText);
         if (errInfo != null && aux.statusText != preStatusText) {
           _fail(
@@ -1154,8 +1292,8 @@ class RyvoOtaController extends ChangeNotifier {
     final hasPrev = prevVer.isNotEmpty;
     _badge = 'Unconfirmed';
     _headline = hasPrev
-        ? 'Reconnected — version unchanged'
-        : 'Reconnected — version unconfirmed';
+        ? 'Reconnected: version unchanged'
+        : 'Reconnected: version unconfirmed';
     _description = hasPrev
         ? 'Ryvo restarted and still reports ${ver.isNotEmpty ? ver : 'the same version'}. Manual uploads do not carry a target version, so confirm your build manually.'
         : 'Ryvo restarted and reports ${ver.isNotEmpty ? ver : 'an unknown version'}. The previous version was unknown, so a change could not be confirmed.';

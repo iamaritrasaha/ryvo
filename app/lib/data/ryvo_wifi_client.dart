@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 import 'package:ryvo/core/local_http_policy.dart';
+import 'package:ryvo/data/ryvo_paired_client.dart';
 import 'package:ryvo/state/ryvo_session_controller.dart';
 
 class WifiSignalQuality {
@@ -504,21 +505,148 @@ class RyvoWifiController extends ChangeNotifier {
   String? get _baseUrl => session.node?.baseUrl;
   String get _user => session.savedUsername;
   String? get _pass => session.sessionPassword;
+  bool get _usePaired =>
+      session.isPairedMode && session.activePairedClient != null;
+  RyvoPairedClient? get _paired =>
+      _usePaired ? session.activePairedClient : null;
+  bool get _hasTransport => _usePaired || (_baseUrl != null && _pass != null);
+
+  WifiClientException _pairedWifiError(Object e) {
+    if (e is PairedApiException) {
+      if (e.statusCode == 401) {
+        return WifiClientException(
+          'unauthorized',
+          RyvoWifiClient.mapError('unauthorized'),
+        );
+      }
+      final code = e.code ?? '';
+      if (code.isNotEmpty) {
+        return WifiClientException(code, RyvoWifiClient.mapError(code));
+      }
+    }
+    return WifiClientException(
+      'network_unreachable',
+      RyvoWifiClient.mapError('network_unreachable'),
+    );
+  }
+
+  Future<WifiStatusInfo> _getStatus() async {
+    if (_usePaired) {
+      try {
+        final state = await _paired!.getState();
+        final info = WifiStatusInfo.fromJson(state['wifi']);
+        if (info == null) {
+          throw WifiClientException(
+            'invalid_response',
+            RyvoWifiClient.mapError('invalid_response'),
+          );
+        }
+        return info;
+      } on WifiClientException {
+        rethrow;
+      } catch (e) {
+        throw _pairedWifiError(e);
+      }
+    }
+    return _client.getStatus(
+      baseUrl: _baseUrl!,
+      username: _user,
+      password: _pass!,
+    );
+  }
+
+  Future<void> _startScan() async {
+    if (_usePaired) {
+      try {
+        await _paired!.sendCmd('wifi_scan');
+        return;
+      } catch (e) {
+        throw _pairedWifiError(e);
+      }
+    }
+    await _client.startScan(
+      baseUrl: _baseUrl!,
+      username: _user,
+      password: _pass!,
+    );
+  }
+
+  Future<WifiScanResult> _getScan() async {
+    if (_usePaired) {
+      try {
+        final data = await _paired!.sendCmd('wifi_scan_results');
+        final scan = WifiScanResult.fromJson(data);
+        if (scan == null) {
+          throw WifiClientException(
+            'invalid_response',
+            RyvoWifiClient.mapError('invalid_response'),
+          );
+        }
+        return scan;
+      } on WifiClientException {
+        rethrow;
+      } catch (e) {
+        throw _pairedWifiError(e);
+      }
+    }
+    return _client.getScan(
+      baseUrl: _baseUrl!,
+      username: _user,
+      password: _pass!,
+    );
+  }
+
+  Future<void> _connect({
+    required String ssid,
+    required String wifiPassword,
+    required bool hidden,
+  }) async {
+    if (_usePaired) {
+      try {
+        await _paired!.sendCmd('wifi_connect', <String, dynamic>{
+          'ssid': ssid.trim(),
+          'password': wifiPassword,
+          'hidden': hidden,
+        });
+        return;
+      } catch (e) {
+        throw _pairedWifiError(e);
+      }
+    }
+    await _client.connect(
+      baseUrl: _baseUrl!,
+      username: _user,
+      password: _pass!,
+      ssid: ssid,
+      wifiPassword: wifiPassword,
+      hidden: hidden,
+    );
+  }
+
+  Future<void> _cancel() async {
+    if (_usePaired) {
+      try {
+        await _paired!.sendCmd('wifi_cancel');
+        return;
+      } catch (e) {
+        throw _pairedWifiError(e);
+      }
+    }
+    await _client.cancel(
+      baseUrl: _baseUrl!,
+      username: _user,
+      password: _pass!,
+    );
+  }
 
   void _emit() {
     if (!_disposed) notifyListeners();
   }
 
   Future<void> refreshStatus() async {
-    final base = _baseUrl;
-    final pass = _pass;
-    if (base == null || pass == null) return;
+    if (!_hasTransport) return;
     try {
-      final info = await _client.getStatus(
-        baseUrl: base,
-        username: _user,
-        password: pass,
-      );
+      final info = await _getStatus();
       _status = info;
       if (info.mdns.isNotEmpty) _lastMdns = info.mdns;
       if (info.apSsid.isNotEmpty) _lastApSsid = info.apSsid;
@@ -540,9 +668,7 @@ class RyvoWifiController extends ChangeNotifier {
       _emit();
       return;
     }
-    final base = _baseUrl;
-    final pass = _pass;
-    if (base == null || pass == null) return;
+    if (!_hasTransport) return;
 
     final tok = ++_scanToken;
     _scanning = true;
@@ -551,15 +677,11 @@ class RyvoWifiController extends ChangeNotifier {
     _emit();
 
     try {
-      await _client.startScan(baseUrl: base, username: _user, password: pass);
+      await _startScan();
       for (var i = 0; i < maxScanPolls && tok == _scanToken && !_disposed; i++) {
         await Future<void>.delayed(scanPollInterval);
         if (tok != _scanToken || _disposed) return;
-        final res = await _client.getScan(
-          baseUrl: base,
-          username: _user,
-          password: pass,
-        );
+        final res = await _getScan();
         _networks = res.networks;
         _hiddenCount = res.hiddenCount;
         if (!res.scanning) {
@@ -620,9 +742,7 @@ class RyvoWifiController extends ChangeNotifier {
       _emit();
       return false;
     }
-    final base = _baseUrl;
-    final pass = _pass;
-    if (base == null || pass == null) return false;
+    if (!_hasTransport) return false;
 
     final targetSsid = ssid.trim();
     final tok = ++_connectToken;
@@ -634,10 +754,7 @@ class RyvoWifiController extends ChangeNotifier {
     _emit();
 
     try {
-      await _client.connect(
-        baseUrl: base,
-        username: _user,
-        password: pass,
+      await _connect(
         ssid: targetSsid,
         wifiPassword: wifiPassword,
         hidden: hidden,
@@ -657,11 +774,7 @@ class RyvoWifiController extends ChangeNotifier {
       if (tok != _connectToken || _disposed) return false;
       final WifiStatusInfo info;
       try {
-        info = await _client.getStatus(
-          baseUrl: base,
-          username: _user,
-          password: pass,
-        );
+        info = await _getStatus();
       } on WifiClientException catch (e) {
         if (e.code == 'unauthorized' || e.code == 'not_found') {
           _connecting = false;
@@ -735,11 +848,9 @@ class RyvoWifiController extends ChangeNotifier {
   }
 
   Future<void> cancel() async {
-    final base = _baseUrl;
-    final pass = _pass;
-    if (base == null || pass == null) return;
+    if (!_hasTransport) return;
     try {
-      await _client.cancel(baseUrl: base, username: _user, password: pass);
+      await _cancel();
       _message = 'Cancelling connection attempt. Restoring previous network…';
       _messageKind = WifiMsgKind.warn;
       _emit();

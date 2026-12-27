@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:ryvo/core/ryvo_theme.dart';
+import 'package:ryvo/ui/widgets/ryvo_motion.dart';
 
 /// Compact bordered icon/text button matching `.tool-btn` in ryvo.css.
 class RyvoToolButton extends StatelessWidget {
@@ -19,36 +20,50 @@ class RyvoToolButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = RyvoColors.of(context);
+    final dur = RyvoMotion.of(context, RyvoMotion.quick);
     return Tooltip(
       message: tooltip,
-      child: Material(
-        color: active ? c.accent : c.tile,
-        borderRadius: BorderRadius.circular(8),
-        child: InkWell(
-          onTap: onPressed,
+      child: RyvoPressScale(
+        scale: 0.92,
+        enabled: onPressed != null,
+        child: Material(
+          color: Colors.transparent,
           borderRadius: BorderRadius.circular(8),
-          child: Container(
-            height: 36,
-            constraints: const BoxConstraints(minWidth: 36),
-            padding: const EdgeInsets.symmetric(horizontal: 9),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: active ? c.accent : c.line),
-            ),
-            alignment: Alignment.center,
-            child: DefaultTextStyle.merge(
-              style: RyvoTheme.monoBase.copyWith(
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 0.5,
-                color: active ? c.accentInk : c.ink,
+          child: InkWell(
+            onTap: onPressed,
+            borderRadius: BorderRadius.circular(8),
+            child: AnimatedContainer(
+              duration: dur,
+              curve: RyvoMotion.curve,
+              height: 36,
+              constraints: const BoxConstraints(minWidth: 36),
+              padding: const EdgeInsets.symmetric(horizontal: 9),
+              decoration: BoxDecoration(
+                color: active ? c.accent : c.tile,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: active ? c.accent : c.line),
               ),
-              child: IconTheme.merge(
-                data: IconThemeData(
-                  size: 16,
+              alignment: Alignment.center,
+              child: DefaultTextStyle.merge(
+                style: RyvoTheme.monoBase.copyWith(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.5,
                   color: active ? c.accentInk : c.ink,
                 ),
-                child: child,
+                child: IconTheme.merge(
+                  data: IconThemeData(
+                    size: 16,
+                    color: active ? c.accentInk : c.ink,
+                  ),
+                  child: AnimatedSwitcher(
+                    duration: dur,
+                    child: KeyedSubtree(
+                      key: ValueKey<String>('$active-${child.runtimeType}'),
+                      child: child,
+                    ),
+                  ),
+                ),
               ),
             ),
           ),
@@ -73,10 +88,13 @@ class RyvoStatusPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final dur = RyvoMotion.of(context, RyvoMotion.standard);
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        Container(
+        AnimatedContainer(
+          duration: dur,
+          curve: RyvoMotion.curve,
           width: 7,
           height: 7,
           decoration: BoxDecoration(
@@ -88,13 +106,17 @@ class RyvoStatusPill extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 7),
-        Text(
-          label.toUpperCase(),
-          style: RyvoTheme.monoBase.copyWith(
-            fontSize: 10.5,
-            fontWeight: FontWeight.w700,
-            letterSpacing: 0.7,
-            color: color,
+        RyvoAnimatedValue(
+          valueKey: label,
+          duration: RyvoMotion.quick,
+          child: Text(
+            label.toUpperCase(),
+            style: RyvoTheme.monoBase.copyWith(
+              fontSize: 10.5,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.7,
+              color: color,
+            ),
           ),
         ),
       ],

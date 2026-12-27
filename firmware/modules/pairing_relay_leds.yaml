@@ -1,0 +1,50 @@
+# ---------------------------------------------------------------------
+# Optional Paired-API Relay LED Binding (ESP32, paired-only nodes)
+# ---------------------------------------------------------------------
+# Include alongside modules/relay_leds.yaml and modules/pairing.yaml on
+# nodes that have a confirmed relay_led_strip_pin wired. Keeps
+# ryvo-room1-public.yaml free of the unset sentinel pin while giving
+# Relay-LED-equipped paired nodes full encrypted /ryvo/v1/* support.
+# ---------------------------------------------------------------------
+
+esphome:
+  includes:
+    - ../modules/ryvo_factory_led_test.h
+  on_boot:
+    - priority: -101
+      then:
+        - lambda: |-
+            ryvo_pairing_api::RelayLedBindings lb{};
+            lb.sync = id(relay_led_sync);
+            lb.brightness = id(relay_led_brightness);
+            lb.map = id(relay_led_map);
+            lb.on_colors[0] = id(relay_led_1_on);
+            lb.on_colors[1] = id(relay_led_2_on);
+            lb.on_colors[2] = id(relay_led_3_on);
+            lb.on_colors[3] = id(relay_led_4_on);
+            lb.on_colors[4] = id(relay_led_5_on);
+            lb.on_colors[5] = id(relay_led_6_on);
+            lb.on_colors[6] = id(relay_led_7_on);
+            lb.on_colors[7] = id(relay_led_8_on);
+            lb.off_colors[0] = id(relay_led_1_off);
+            lb.off_colors[1] = id(relay_led_2_off);
+            lb.off_colors[2] = id(relay_led_3_off);
+            lb.off_colors[3] = id(relay_led_4_off);
+            lb.off_colors[4] = id(relay_led_5_off);
+            lb.off_colors[5] = id(relay_led_6_off);
+            lb.off_colors[6] = id(relay_led_7_off);
+            lb.off_colors[7] = id(relay_led_8_off);
+            ryvo_pairing_api::bind_relay_leds(lb);
+
+interval:
+  # Non-blocking USB-serial factory LED test (unclaimed boards only, zero HTTP surface).
+  - interval: 150ms
+    then:
+      - lambda: |-
+          esphome::switch_::Switch *const relays[8] = {
+            id(relay_1), id(relay_2), id(relay_3), id(relay_4),
+            id(relay_5), id(relay_6), id(relay_7), id(relay_8)
+          };
+          auto &tester = ryvo_factory_led::instance();
+          tester.tick(id(relay_led_strip), relays, id(relay_led_factory_test_active), id(relay_led_dirty));
+          tester.paint_pending_red(id(relay_led_strip));

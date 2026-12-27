@@ -3,6 +3,7 @@ import 'package:ryvo/core/ryvo_theme.dart';
 import 'package:ryvo/june/ryvo_gemini.dart';
 import 'package:ryvo/state/june_controller.dart';
 import 'package:ryvo/state/ryvo_room_controller.dart';
+import 'package:ryvo/ui/widgets/ryvo_motion.dart';
 
 /// June tab UI matching the approved Light & Dark mockup (`ryvo_app_preview.html`).
 class JuneView extends StatefulWidget {
@@ -75,47 +76,57 @@ class _JuneViewState extends State<JuneView> {
           child: Column(
             children: <Widget>[
               // Active timer strip or June mode pill
-              if (timers.isNotEmpty)
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 8,
-                  ),
-                  color: c.accentSoft,
-                  child: Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: Text(
-                          () {
-                            final t = timers.first;
-                            final nm = t.channel >= 1 && t.channel <= 8
-                                ? widget.room.state.names[t.channel - 1]
-                                : 'All';
-                            final act = t.action == 1 ? 'on' : 'off';
-                            final min = t.remainingSeconds ~/ 60;
-                            final sec = t.remainingSeconds % 60;
-                            final dur = min > 0 ? '${min}m ${sec}s' : '${sec}s';
-                            return '$nm $act in $dur';
-                          }(),
-                          style: TextStyle(fontSize: 12.5, color: c.ink),
+              RyvoCollapsible(
+                open: timers.isNotEmpty,
+                child: timers.isEmpty
+                    ? const SizedBox.shrink()
+                    : Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 8,
+                        ),
+                        color: c.accentSoft,
+                        child: Row(
+                          children: <Widget>[
+                            Expanded(
+                              child: RyvoAnimatedValue(
+                                valueKey:
+                                    '${timers.first.channel}-${timers.first.remainingSeconds}',
+                                child: Text(
+                                  () {
+                                    final t = timers.first;
+                                    final nm = t.channel >= 1 && t.channel <= 8
+                                        ? widget.room.state.names[t.channel - 1]
+                                        : 'All';
+                                    final act = t.action == 1 ? 'on' : 'off';
+                                    final min = t.remainingSeconds ~/ 60;
+                                    final sec = t.remainingSeconds % 60;
+                                    final dur = min > 0
+                                        ? '${min}m ${sec}s'
+                                        : '${sec}s';
+                                    return '$nm $act in $dur';
+                                  }(),
+                                  style: TextStyle(fontSize: 12.5, color: c.ink),
+                                ),
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: () =>
+                                  widget.room.cancelTimer(timers.first.channel),
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: EdgeInsets.zero,
+                                foregroundColor: c.accent,
+                              ),
+                              child: const Text(
+                                'Cancel',
+                                style: TextStyle(fontWeight: FontWeight.w700),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                      TextButton(
-                        onPressed: () =>
-                            widget.room.cancelTimer(timers.first.channel),
-                        style: TextButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                          padding: EdgeInsets.zero,
-                          foregroundColor: c.accent,
-                        ),
-                        child: const Text(
-                          'Cancel',
-                          style: TextStyle(fontWeight: FontWeight.w700),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+              ),
 
               // Compact mode header
               Container(
@@ -176,35 +187,44 @@ class _JuneViewState extends State<JuneView> {
                   itemCount: msgs.length + (widget.june.busy ? 1 : 0),
                   itemBuilder: (context, idx) {
                     if (idx == msgs.length) {
-                      return Align(
-                        alignment: Alignment.centerLeft,
-                        child: Container(
-                          margin: const EdgeInsets.only(bottom: 9),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 9,
-                          ),
-                          decoration: BoxDecoration(
-                            color: c.bg,
-                            borderRadius: const BorderRadius.only(
-                              topLeft: Radius.circular(15),
-                              topRight: Radius.circular(15),
-                              bottomRight: Radius.circular(15),
-                              bottomLeft: Radius.circular(5),
+                      return RyvoReveal(
+                        offsetY: 8,
+                        duration: RyvoMotion.quick,
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: Container(
+                            margin: const EdgeInsets.only(bottom: 9),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 9,
                             ),
-                          ),
-                          child: Text(
-                            'Thinking…',
-                            style: TextStyle(fontSize: 13, color: c.ink3),
+                            decoration: BoxDecoration(
+                              color: c.bg,
+                              borderRadius: const BorderRadius.only(
+                                topLeft: Radius.circular(15),
+                                topRight: Radius.circular(15),
+                                bottomRight: Radius.circular(15),
+                                bottomLeft: Radius.circular(5),
+                              ),
+                            ),
+                            child: Text(
+                              'Thinking…',
+                              style: TextStyle(fontSize: 13, color: c.ink3),
+                            ),
                           ),
                         ),
                       );
                     }
                     final m = msgs[idx];
-                    return _MessageBubble(
-                      msg: m,
-                      onConfirm: () => widget.june.confirmPending(m),
-                      onCancel: widget.june.cancelPending,
+                    return RyvoReveal(
+                      key: ValueKey<String>('msg-$idx-${m.atMs}'),
+                      offsetY: 10,
+                      duration: RyvoMotion.standard,
+                      child: _MessageBubble(
+                        msg: m,
+                        onConfirm: () => widget.june.confirmPending(m),
+                        onCancel: widget.june.cancelPending,
+                      ),
                     );
                   },
                 ),
@@ -282,15 +302,19 @@ class _JuneViewState extends State<JuneView> {
                     SizedBox(
                       width: 40,
                       height: 40,
-                      child: FilledButton(
-                        onPressed: widget.june.busy ? null : _send,
-                        style: FilledButton.styleFrom(
-                          padding: EdgeInsets.zero,
-                          shape: const CircleBorder(),
-                          backgroundColor: c.accent,
-                          foregroundColor: c.accentInk,
+                      child: RyvoPressScale(
+                        scale: 0.9,
+                        enabled: !widget.june.busy,
+                        child: FilledButton(
+                          onPressed: widget.june.busy ? null : _send,
+                          style: FilledButton.styleFrom(
+                            padding: EdgeInsets.zero,
+                            shape: const CircleBorder(),
+                            backgroundColor: c.accent,
+                            foregroundColor: c.accentInk,
+                          ),
+                          child: const Icon(Icons.arrow_forward, size: 18),
                         ),
-                        child: const Icon(Icons.arrow_forward, size: 18),
                       ),
                     ),
                   ],

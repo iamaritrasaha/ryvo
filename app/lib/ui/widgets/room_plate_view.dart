@@ -8,6 +8,7 @@ import 'package:ryvo/data/room_state.dart';
 import 'package:ryvo/data/ryvo_sources.dart';
 import 'package:ryvo/state/ryvo_room_controller.dart';
 import 'package:ryvo/ui/widgets/routines_section.dart';
+import 'package:ryvo/ui/widgets/ryvo_motion.dart';
 import 'package:ryvo/ui/widgets/timers_sheet.dart';
 
 /// Interactive Room Plate matching the approved Light & Dark preview.
@@ -84,60 +85,70 @@ class _RoomPlateViewState extends State<RoomPlateView> {
     return ListView(
       padding: EdgeInsets.zero,
       children: <Widget>[
-        // Error banner
-        if (widget.controller.errorMessage != null)
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 11),
-            decoration: BoxDecoration(
-              color: c.dangerSoft,
-              border: Border(bottom: BorderSide(color: c.dangerLine)),
-            ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Expanded(
-                  child: Column(
+        // Error banner (smooth expand/collapse)
+        RyvoCollapsible(
+          open: widget.controller.errorMessage != null,
+          child: widget.controller.errorMessage == null
+              ? const SizedBox.shrink()
+              : Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 15,
+                    vertical: 11,
+                  ),
+                  decoration: BoxDecoration(
+                    color: c.dangerSoft,
+                    border: Border(bottom: BorderSide(color: c.dangerLine)),
+                  ),
+                  child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      Text(
-                        'Command failed',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w700,
-                          color: c.danger,
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              'Command failed',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: c.danger,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              widget.controller.errorMessage!,
+                              style: TextStyle(fontSize: 12.5, color: c.danger),
+                            ),
+                          ],
                         ),
                       ),
-                      const SizedBox(height: 2),
-                      Text(
-                        widget.controller.errorMessage!,
-                        style: TextStyle(fontSize: 12.5, color: c.danger),
+                      const SizedBox(width: 10),
+                      OutlinedButton(
+                        onPressed: widget.controller.clearError,
+                        style: OutlinedButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          foregroundColor: c.danger,
+                          side: BorderSide(color: c.dangerLine),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                        ),
+                        child: const Text(
+                          'Dismiss',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
                       ),
                     ],
                   ),
                 ),
-                const SizedBox(width: 10),
-                OutlinedButton(
-                  onPressed: widget.controller.clearError,
-                  style: OutlinedButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    foregroundColor: c.danger,
-                    side: BorderSide(color: c.dangerLine),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 4,
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                  ),
-                  child: const Text(
-                    'Dismiss',
-                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
-                  ),
-                ),
-              ],
-            ),
-          ),
+        ),
 
         // 2x2 Telemetry grid
         _buildTelemetryGrid(c, s),
@@ -326,20 +337,26 @@ class _RoomPlateViewState extends State<RoomPlateView> {
                           color: c.ink2,
                         ),
                       ),
-                      Text(
-                        _detailsOpen ? '−' : '+',
-                        style: RyvoTheme.monoBase.copyWith(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                          color: c.ink2,
+                      AnimatedRotation(
+                        turns: _detailsOpen ? 0.25 : 0.0,
+                        duration: RyvoMotion.of(context, RyvoMotion.quick),
+                        curve: RyvoMotion.curve,
+                        child: Text(
+                          _detailsOpen ? '−' : '+',
+                          style: RyvoTheme.monoBase.copyWith(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: c.ink2,
+                          ),
                         ),
                       ),
                     ],
                   ),
                 ),
               ),
-              if (_detailsOpen)
-                Padding(
+              RyvoCollapsible(
+                open: _detailsOpen,
+                child: Padding(
                   padding: const EdgeInsets.fromLTRB(15, 2, 15, 14),
                   child: Column(
                     children: <Widget>[
@@ -434,6 +451,7 @@ class _RoomPlateViewState extends State<RoomPlateView> {
                     ],
                   ),
                 ),
+              ),
             ],
           ),
         ),
@@ -482,12 +500,15 @@ class _RoomPlateViewState extends State<RoomPlateView> {
                     ),
                   ),
                   const SizedBox(width: 6),
-                  Text(
-                    '$onCount / ${visibleIndices.length} ON',
-                    style: RyvoTheme.monoBase.copyWith(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      color: c.ink3,
+                  RyvoAnimatedValue(
+                    valueKey: '$onCount/${visibleIndices.length}',
+                    child: Text(
+                      '$onCount / ${visibleIndices.length} ON',
+                      style: RyvoTheme.monoBase.copyWith(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: c.ink3,
+                      ),
                     ),
                   ),
                 ],
@@ -539,15 +560,17 @@ class _RoomPlateViewState extends State<RoomPlateView> {
               ),
 
               // Explicit All On confirmation card
-              if (_showAllOnConfirm) ...<Widget>[
-                const SizedBox(height: 12),
-                Container(
-                  padding: const EdgeInsets.all(13),
-                  decoration: BoxDecoration(
-                    color: c.accentSoft,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: c.accent, width: 1.5),
-                  ),
+              RyvoCollapsible(
+                open: _showAllOnConfirm,
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 12),
+                  child: Container(
+                    padding: const EdgeInsets.all(13),
+                    decoration: BoxDecoration(
+                      color: c.accentSoft,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: c.accent, width: 1.5),
+                    ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
@@ -623,7 +646,8 @@ class _RoomPlateViewState extends State<RoomPlateView> {
                     ],
                   ),
                 ),
-              ],
+                ),
+              ),
 
               // Honest board-confirmation status note
               if (widget.controller.noticeMessage != null) ...<Widget>[
@@ -645,30 +669,33 @@ class _RoomPlateViewState extends State<RoomPlateView> {
                   Expanded(
                     child: SizedBox(
                       height: 48,
-                      child: FilledButton(
-                        onPressed: s.allBusy
-                            ? null
-                            : () async {
-                                if (_showAllOnConfirm) {
-                                  setState(() => _showAllOnConfirm = false);
-                                }
-                                await widget.controller.setAllRelays(
-                                  turnOn: false,
-                                );
-                              },
-                        style: FilledButton.styleFrom(
-                          backgroundColor: c.ink,
-                          foregroundColor: c.bg,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10),
+                      child: RyvoPressScale(
+                        enabled: !s.allBusy,
+                        child: FilledButton(
+                          onPressed: s.allBusy
+                              ? null
+                              : () async {
+                                  if (_showAllOnConfirm) {
+                                    setState(() => _showAllOnConfirm = false);
+                                  }
+                                  await widget.controller.setAllRelays(
+                                    turnOn: false,
+                                  );
+                                },
+                          style: FilledButton.styleFrom(
+                            backgroundColor: c.ink,
+                            foregroundColor: c.bg,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
                           ),
-                        ),
-                        child: Text(
-                          'ALL OFF',
-                          style: RyvoTheme.monoBase.copyWith(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: 1.0,
+                          child: Text(
+                            'ALL OFF',
+                            style: RyvoTheme.monoBase.copyWith(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 1.0,
+                            ),
                           ),
                         ),
                       ),
@@ -678,24 +705,27 @@ class _RoomPlateViewState extends State<RoomPlateView> {
                   Expanded(
                     child: SizedBox(
                       height: 48,
-                      child: OutlinedButton(
-                        onPressed: s.allBusy
-                            ? null
-                            : () => setState(() => _showAllOnConfirm = true),
-                        style: OutlinedButton.styleFrom(
-                          backgroundColor: c.plate,
-                          foregroundColor: c.accent,
-                          side: BorderSide(color: c.accent, width: 1.5),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10),
+                      child: RyvoPressScale(
+                        enabled: !s.allBusy,
+                        child: OutlinedButton(
+                          onPressed: s.allBusy
+                              ? null
+                              : () => setState(() => _showAllOnConfirm = true),
+                          style: OutlinedButton.styleFrom(
+                            backgroundColor: c.plate,
+                            foregroundColor: c.accent,
+                            side: BorderSide(color: c.accent, width: 1.5),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
                           ),
-                        ),
-                        child: Text(
-                          'ALL ON',
-                          style: RyvoTheme.monoBase.copyWith(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: 1.0,
+                          child: Text(
+                            'ALL ON',
+                            style: RyvoTheme.monoBase.copyWith(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 1.0,
+                            ),
                           ),
                         ),
                       ),
@@ -993,10 +1023,13 @@ class _SwitchTileState extends State<_SwitchTile> {
         ? '…'
         : (widget.isOn == null ? '—' : (on ? 'ON' : 'OFF'));
 
+    final dur = RyvoMotion.of(context, RyvoMotion.standard);
     final content = AnimatedOpacity(
-      duration: const Duration(milliseconds: 120),
+      duration: RyvoMotion.of(context, RyvoMotion.quick),
       opacity: widget.busy ? 0.65 : 1.0,
-      child: Container(
+      child: AnimatedContainer(
+        duration: dur,
+        curve: RyvoMotion.curve,
         constraints: const BoxConstraints(minHeight: 102),
         color: on ? c.tileOn : c.tile,
         padding: const EdgeInsets.fromLTRB(13, 13, 13, 12),
@@ -1007,23 +1040,26 @@ class _SwitchTileState extends State<_SwitchTile> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: <Widget>[
-                Text(
-                  (widget.channelIndex + 1).toString().padLeft(2, '0'),
+                AnimatedDefaultTextStyle(
+                  duration: dur,
                   style: RyvoTheme.monoBase.copyWith(
                     fontSize: 11,
                     fontWeight: FontWeight.w700,
                     color: on ? c.accent : c.ink3,
                   ),
+                  child: Text((widget.channelIndex + 1).toString().padLeft(2, '0')),
                 ),
-                Container(
-                  width: 24,
+                AnimatedContainer(
+                  duration: dur,
+                  curve: RyvoMotion.curve,
+                  width: on ? 28 : 22,
                   height: 5,
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(2),
                     color: on ? c.accent : c.ledOff,
                     boxShadow: on
                         ? <BoxShadow>[
-                            BoxShadow(color: c.accentSoft, blurRadius: 8, spreadRadius: 1),
+                            BoxShadow(color: c.accentSoft, blurRadius: 10, spreadRadius: 2),
                           ]
                         : null,
                   ),
@@ -1074,13 +1110,16 @@ class _SwitchTileState extends State<_SwitchTile> {
                     ),
                   ),
                   const SizedBox(width: 6),
-                  Text(
-                    stateLabel,
-                    style: RyvoTheme.monoBase.copyWith(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 0.7,
-                      color: on ? c.accent : c.ink3,
+                  RyvoAnimatedValue(
+                    valueKey: stateLabel,
+                    child: Text(
+                      stateLabel,
+                      style: RyvoTheme.monoBase.copyWith(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.7,
+                        color: on ? c.accent : c.ink3,
+                      ),
                     ),
                   ),
                 ],
@@ -1091,11 +1130,15 @@ class _SwitchTileState extends State<_SwitchTile> {
     );
 
     if (widget.editing) return content;
-    return Material(
-      color: on ? c.tileOn : c.tile,
-      child: InkWell(
-        onTap: widget.busy ? null : widget.onTap,
-        child: content,
+    return RyvoPressScale(
+      scale: 0.96,
+      enabled: !widget.busy,
+      child: Material(
+        color: on ? c.tileOn : c.tile,
+        child: InkWell(
+          onTap: widget.busy ? null : widget.onTap,
+          child: content,
+        ),
       ),
     );
   }
@@ -1134,7 +1177,8 @@ class _PillToggle extends StatelessWidget {
               border: Border.all(color: value ? c.accent : c.lineStrong),
             ),
             child: AnimatedAlign(
-              duration: const Duration(milliseconds: 150),
+              duration: RyvoMotion.of(context, RyvoMotion.standard),
+              curve: RyvoMotion.snappy,
               alignment: value ? Alignment.centerRight : Alignment.centerLeft,
               child: Container(
                 width: 22,
@@ -1213,23 +1257,26 @@ class _MetricCell extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 5),
-          Text(
-            value,
-            style: missing
-                ? RyvoTheme.monoBase.copyWith(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w600,
-                    color: warnMissing ? c.warn : c.ink3,
-                  )
-                : TextStyle(
-                    fontSize: 21,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: -0.4,
-                    fontFeatures: const <FontFeature>[
-                      FontFeature.tabularFigures(),
-                    ],
-                    color: accentValue ? c.accent : c.ink,
-                  ),
+          RyvoAnimatedValue(
+            valueKey: value,
+            child: Text(
+              value,
+              style: missing
+                  ? RyvoTheme.monoBase.copyWith(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                      color: warnMissing ? c.warn : c.ink3,
+                    )
+                  : TextStyle(
+                      fontSize: 21,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.4,
+                      fontFeatures: const <FontFeature>[
+                        FontFeature.tabularFigures(),
+                      ],
+                      color: accentValue ? c.accent : c.ink,
+                    ),
+            ),
           ),
           const SizedBox(height: 2),
           Text(

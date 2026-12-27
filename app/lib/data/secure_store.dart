@@ -13,6 +13,10 @@ abstract class SecretStore {
   Future<String?> readPairKeyHex();
   Future<void> writePairKeyHex(String pairKeyHex);
   Future<void> deletePairKeyHex();
+
+  /// One-time cleanup for the removed legacy `ryvo_june_principal_passcode`
+  /// Keystore entry. Never touches board passwords, Gemini keys, or pairing keys.
+  Future<void> deleteLegacyJunePrincipalPasscode();
 }
 
 /// Android Keystore-backed implementation using flutter_secure_storage v11.
@@ -27,6 +31,9 @@ class FlutterSecretStore implements SecretStore {
   static const String _kWebPassword = 'ryvo_web_password';
   static const String _kGeminiKey = 'ryvo_gemini_api_key';
   static const String _kPairKeyHex = 'ryvo_pair_key_hex';
+  // Legacy key kept solely to purge orphaned entries from older installs.
+  static const String _kLegacyJunePrincipalPasscode =
+      'ryvo_june_principal_passcode';
 
   final FlutterSecureStorage _storage;
 
@@ -59,4 +66,8 @@ class FlutterSecretStore implements SecretStore {
 
   @override
   Future<void> deletePairKeyHex() => _storage.delete(key: _kPairKeyHex);
+
+  @override
+  Future<void> deleteLegacyJunePrincipalPasscode() =>
+      _storage.delete(key: _kLegacyJunePrincipalPasscode);
 }

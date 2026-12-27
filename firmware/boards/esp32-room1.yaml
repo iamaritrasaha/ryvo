@@ -47,6 +47,16 @@ substitutions:
   # 10k/20k divider (5V module -> 3.33V at the pin); 2.0 for 10k/10k.
   mq2_divider_ratio: "1.5"
 
+  # -------------------------------------------------------------------
+  # Relay LED strip (8 addressable WS2812 LEDs, one per relay).
+  # Confirmed data pin: GPIO13 (verified zero conflict with relays
+  # 16-19/23/25/26/33, I2C 21/22, PIR 27, MQ-2 ADC 34, onboard LED 2,
+  # or BOOT reset button 0). Not a strapping or flash pin; Wi-Fi-safe.
+  # -------------------------------------------------------------------
+  relay_led_strip_pin: GPIO13
+  relay_led_strip_chipset: WS2812
+  relay_led_strip_rgb_order: GRB
+
 esp32:
   board: esp32dev
   framework:
@@ -118,6 +128,15 @@ light:
           update_interval: 0.5s
           min_brightness: 0%
           max_brightness: 100%
+
+  # -----------------------------------------------------------------
+  # Relay LED strip: 8 addressable LEDs, one per relay. The LIGHT
+  # entity itself lives in modules/relay_leds.yaml (it is part of the
+  # synchronisation feature) and consumes these substitutions, so the
+  # sentinel pin below only fails nodes that opt into that module.
+  # internal: true keeps the strip off the REST/native API surface so
+  # nothing else can paint it or bypass the mapping.
+  # -----------------------------------------------------------------
 
 interval:
   - interval: 2s

@@ -7,9 +7,14 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.MediaPlayer
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
+import android.net.wifi.WifiNetworkSpecifier
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -55,6 +60,7 @@ class MainActivity : FlutterActivity() {
         private const val FILE_PICKER_CHANNEL = "com.iamaritrasaha.ryvo/file_picker"
         private const val CRYPTO_CHANNEL = "com.iamaritrasaha.ryvo/crypto"
         private const val AUDIO_CHANNEL = "com.iamaritrasaha.ryvo/audio"
+        private const val WIFI_AP_CHANNEL = "com.iamaritrasaha.ryvo/wifi_ap"
         private const val REQ_STT = 9012
         private const val REQ_PICK_BIN = 9013
         private const val REQ_CAMERA = 9014
@@ -75,6 +81,8 @@ class MainActivity : FlutterActivity() {
     private var pendingSttResult: MethodChannel.Result? = null
     private var pendingFileResult: MethodChannel.Result? = null
     private var pendingCameraResult: MethodChannel.Result? = null
+    private var softApCallback: ConnectivityManager.NetworkCallback? = null
+    private var softApTimeoutRunnable: Runnable? = null
 
     @Volatile
     private var discovering = false
@@ -152,7 +160,24 @@ class MainActivity : FlutterActivity() {
                                 if (matched != null) {
                                     engine.voice = matched
                                 } else {
-                                    engine.language = Locale.forLanguageTag(localeTag)
+                                    // No explicit voice matched: prefer a
+                                    // voice with an explicit #female marker
+                                    // for the locale (June is always
+                                    // female) before the engine default,
+                                    // which is male on many devices.
+                                    val tag = Locale.forLanguageTag(localeTag)
+                                    val female = engine.voices?.firstOrNull {
+                                        it.name.contains("#female", ignoreCase = true) &&
+                                            it.locale.language == tag.language &&
+                                            it.locale.country == tag.country
+                                    } ?: engine.voices?.firstOrNull {
+                                        it.name.contains("#female", ignoreCase = true)
+                                    }
+                                    if (female != null) {
+                                        engine.voice = female
+                                    } else {
+                                        engine.language = tag
+                                    }
                                 }
                                 val rc = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "ryvo_june")
                                 result.success(rc == TextToSpeech.SUCCESS)
@@ -227,6 +252,22 @@ class MainActivity : FlutterActivity() {
                     }
                 } else {
                     result.notImplemented()
+                }
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, WIFI_AP_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "connectSoftAp" -> {
+                        val ssid = call.argument<String>("ssid")?.trim() ?: ""
+                        val password = call.argument<String>("password") ?: ""
+                        connectSoftAp(ssid, password, result)
+                    }
+                    "disconnectSoftAp" -> {
+                        disconnectSoftAp()
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
                 }
             }
 
@@ -505,6 +546,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        disconnectSoftAp()
         stopDiscovery()
         stopAudio()
         try {
@@ -728,6 +770,129 @@ class MainActivity : FlutterActivity() {
     private fun emitError(message: String) {
         mainHandler.post {
             discoveryChannel?.invokeMethod("onDiscoveryError", message)
+        }
+    }
+
+    private fun connectSoftAp(ssid: String, password: String, result: MethodChannel.Result) {
+        if (ssid.isEmpty()) {
+            result.success(mapOf("ok" to false, "reason" to "invalid_ssid", "message" to "Missing setup hotspot name."))
+            return
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            result.success(
+                mapOf(
+                    "ok" to false,
+                    "reason" to "unsupported",
+                    "message" to "Join \"$ssid\" manually in Android Wi-Fi settings, then return to Ryvo.",
+                )
+            )
+            return
+        }
+        disconnectSoftAp()
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: run {
+            result.success(mapOf("ok" to false, "reason" to "error", "message" to "Connectivity service unavailable."))
+            return
+        }
+
+        val specBuilder = WifiNetworkSpecifier.Builder().setSsid(ssid)
+        if (password.isNotEmpty()) {
+            specBuilder.setWpa2Passphrase(password)
+        }
+        val req = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .setNetworkSpecifier(specBuilder.build())
+            .build()
+
+        var answered = false
+        val replyOnce: (Map<String, Any>) -> Unit = { payload ->
+            mainHandler.post {
+                if (!answered) {
+                    answered = true
+                    softApTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+                    softApTimeoutRunnable = null
+                    result.success(payload)
+                }
+            }
+        }
+
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                try {
+                    cm.bindProcessToNetwork(network)
+                    replyOnce(mapOf("ok" to true))
+                } catch (e: Exception) {
+                    disconnectSoftAp()
+                    replyOnce(
+                        mapOf(
+                            "ok" to false,
+                            "reason" to "error",
+                            "message" to (e.message ?: "Could not bind to board hotspot."),
+                        )
+                    )
+                }
+            }
+
+            override fun onUnavailable() {
+                disconnectSoftAp()
+                replyOnce(
+                    mapOf(
+                        "ok" to false,
+                        "reason" to "denied",
+                        "message" to "Hotspot connection was declined or \"$ssid\" was not found nearby.",
+                    )
+                )
+            }
+
+            override fun onLost(network: Network) {
+                try {
+                    cm.bindProcessToNetwork(null)
+                } catch (_: Exception) {}
+            }
+        }
+
+        softApCallback = cb
+        val timeout = Runnable {
+            if (!answered) {
+                disconnectSoftAp()
+                replyOnce(
+                    mapOf(
+                        "ok" to false,
+                        "reason" to "timeout",
+                        "message" to "Timed out joining \"$ssid\". You can join it manually in Wi-Fi settings.",
+                    )
+                )
+            }
+        }
+        softApTimeoutRunnable = timeout
+        mainHandler.postDelayed(timeout, 20000L)
+        try {
+            cm.requestNetwork(req, cb)
+        } catch (e: Exception) {
+            disconnectSoftAp()
+            replyOnce(
+                mapOf(
+                    "ok" to false,
+                    "reason" to "error",
+                    "message" to (e.message ?: "Could not request hotspot connection."),
+                )
+            )
+        }
+    }
+
+    private fun disconnectSoftAp() {
+        softApTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        softApTimeoutRunnable = null
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        try {
+            cm?.bindProcessToNetwork(null)
+        } catch (_: Exception) {}
+        val cb = softApCallback
+        softApCallback = null
+        if (cb != null) {
+            try {
+                cm?.unregisterNetworkCallback(cb)
+            } catch (_: Exception) {}
         }
     }
 }
