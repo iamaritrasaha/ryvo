@@ -134,7 +134,7 @@ class _RoutinesSectionState extends State<RoutinesSection> {
                         'run yet. Routines run on Ryvo, can never turn everything '
                         'on, and missed schedules are skipped after a restart.'
                   : 'Saved on Ryvo and run there even with this app closed. Only '
-                        'switches, all-off, and delays — never all-on.',
+                        'switches, all-off, and delays, never all-on.',
               style: TextStyle(
                 fontSize: 11.5,
                 height: 1.4,
@@ -164,7 +164,7 @@ class _RoutinesSectionState extends State<RoutinesSection> {
                           children: <Widget>[
                             Text(
                               rs.isRunning
-                                  ? 'Running "${_runningLabel(rs, s.routines)}" — '
+                                  ? 'Running "${_runningLabel(rs, s.routines)}": '
                                         'step ${(rs.runningStep + 1).clamp(1, rs.runningOf > 0 ? rs.runningOf : rs.runningStep + 1)} '
                                         'of ${rs.runningOf > 0 ? rs.runningOf : '?'}'
                                         '${rs.runningWaitSeconds > 0 ? ', ${formatDuration(rs.runningWaitSeconds)} left' : ''}'

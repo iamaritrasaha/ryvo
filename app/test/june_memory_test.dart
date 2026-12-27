@@ -19,7 +19,6 @@ class _MemSecrets implements SecretStore {
   String? password;
   String? geminiKey;
   String? pairKey;
-  String? junePass;
 
   @override
   Future<void> deleteGeminiKey() async => geminiKey = null;
@@ -28,7 +27,7 @@ class _MemSecrets implements SecretStore {
   @override
   Future<void> deletePassword() async => password = null;
   @override
-  Future<void> deleteJunePrincipalPasscode() async => junePass = null;
+  Future<void> deleteLegacyJunePrincipalPasscode() async {}
   @override
   Future<String?> readGeminiKey() async => geminiKey;
   @override
@@ -36,15 +35,11 @@ class _MemSecrets implements SecretStore {
   @override
   Future<String?> readPassword() async => password;
   @override
-  Future<String?> readJunePrincipalPasscode() async => junePass;
-  @override
   Future<void> writeGeminiKey(String apiKey) async => geminiKey = apiKey;
   @override
   Future<void> writePairKeyHex(String k) async => pairKey = k;
   @override
   Future<void> writePassword(String pw) async => password = pw;
-  @override
-  Future<void> writeJunePrincipalPasscode(String p) async => junePass = p;
 }
 
 class _FakeAiProvider implements JuneMemoryAiProvider {
@@ -420,18 +415,16 @@ void main() {
     final secrets = _MemSecrets();
     final mgr = JuneIdentityManager(secrets);
     await mgr.init();
-    await mgr.enrollPrincipalPasscode('strong-passcode');
 
     final store = JuneMemoryStore(prefs, identity: mgr);
 
-    // Principal stores private memory.
+    // Default home context stores memory.
     await store.add('Principal secret project Phoenix details');
     expect(mgr.memoryScope, 'principal');
 
-    // Switch to authorized user alice -> drops principal verification!
+    // Switch to authorized user alice -> isolated memory scope.
     final swAlice = mgr.switchToAuthorizedUser('alice');
     expect(swAlice.ok, isTrue);
-    expect(mgr.isPrincipalVerified, isFalse);
     expect(mgr.role, JuneRole.authorizedUser);
     expect(mgr.memoryScope, 'authorized:alice');
     expect(store.load(), isEmpty);
@@ -440,8 +433,8 @@ void main() {
     expect(store.recall('Phoenix').isEmpty, isTrue);
     expect(prefs.getJuneMemoriesJson(), isNot(contains('green notebook')));
 
-    // Verify principal again -> switch to bob: cannot see principal or alice.
-    await mgr.verifyPrincipal('strong-passcode');
+    // Return to home context -> switch to bob: cannot see principal or alice.
+    mgr.returnToHomeContext();
     expect(store.load().single.text, contains('Phoenix'));
     mgr.switchToAuthorizedUser('bob');
     expect(mgr.memoryScope, 'authorized:bob');
@@ -467,10 +460,10 @@ void main() {
       'at': 1000,
     });
     await prefs.setJuneMemoriesJson(jsonEncode(raw));
-    await mgr.verifyPrincipal('strong-passcode');
+    mgr.returnToHomeContext();
     expect(store.load().any((e) => e.id == 'foreign_1'), isFalse);
 
-    // Non-principal cannot switch to authorized user.
+    // Explicit guest session cannot switch into an authorized user scope.
     mgr.lock();
     expect(mgr.switchToAuthorizedUser('eve').ok, isFalse);
   });
@@ -481,7 +474,6 @@ void main() {
     final secrets = _MemSecrets()..geminiKey = 'test-key';
     final mgr = JuneIdentityManager(secrets);
     await mgr.init();
-    await mgr.enrollPrincipalPasscode('strong-passcode');
 
     String? capturedUserMsg;
     String? capturedSysMsg;

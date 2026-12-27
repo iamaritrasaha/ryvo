@@ -35,9 +35,11 @@
 #include <aes/esp_aes_gcm.h>
 #include <driver/gpio.h>
 #include <esp_http_server.h>
+#include <esp_netif.h>
 #include <esp_random.h>
 #include <esp_system.h>
 #include <lwip/sockets.h>
+#include <mdns.h>
 #include <mbedtls/ecdh.h>
 #include <mbedtls/ecp.h>
 #include <mbedtls/gcm.h>
@@ -557,8 +559,20 @@ class PairingManager {
     std::string setup_code = this->load_or_create_setup_code_();
     this->load_phones_();
 
+    // Unique per-board hostname (ryvo-<id6>) and SoftAP SSID (ryvo-<id6>-setup)
+    // derived from NVS "RYID" so multiple boards never collide on a home LAN.
+    static char s_hostname[32]{};
+    static char s_friendly[64]{};
+    this->hostname_ = "ryvo-" + to_hex(this->board_id_, 3);
+    this->ap_ssid_ = this->hostname_ + "-setup";
+    snprintf(s_hostname, sizeof(s_hostname), "%s", this->hostname_.c_str());
+    const std::string cur_friendly = esphome::App.get_friendly_name();
+    snprintf(s_friendly, sizeof(s_friendly), "%s", cur_friendly.c_str());
+    esphome::App.pre_setup(s_hostname, strlen(s_hostname), s_friendly, strlen(s_friendly));
+
     if (esphome::wifi::global_wifi_component != nullptr && esphome::wifi::global_wifi_component->has_ap()) {
       auto ap = esphome::wifi::global_wifi_component->get_ap();
+      ap.set_ssid(this->ap_ssid_);
       ap.set_password(ap_pw);
       esphome::wifi::global_wifi_component->set_ap(ap);
     }
@@ -566,12 +580,38 @@ class PairingManager {
     if (!this->has_any_phone()) {
       this->log_unclaimed_banner_(ap_pw, setup_code);
     } else {
-      ESP_LOGI(TAG, "Paired mode active (%u paired phone(s), board_id=%s)",
-               static_cast<unsigned>(this->active_phone_count()), to_hex(this->board_id_, 16).c_str());
+      ESP_LOGI(TAG, "Paired mode active (%u paired phone(s), board_id=%s, host=%s.local)",
+               static_cast<unsigned>(this->active_phone_count()), to_hex(this->board_id_, 16).c_str(),
+               this->hostname_.c_str());
     }
 
     wipe(ap_pw.data(), ap_pw.size());
     wipe(setup_code.data(), setup_code.size());
+  }
+
+  void sync_hostname() {
+    std::string host;
+    {
+      std::lock_guard<std::mutex> lock(this->mu_);
+      host = this->hostname_;
+    }
+    if (host.empty()) return;
+    mdns_hostname_set(host.c_str());
+    mdns_instance_name_set(host.c_str());
+    esp_netif_t *sta = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    if (sta != nullptr) {
+      esp_netif_set_hostname(sta, host.c_str());
+    }
+  }
+
+  std::string hostname() {
+    std::lock_guard<std::mutex> lock(this->mu_);
+    return this->hostname_;
+  }
+
+  std::string ap_ssid() {
+    std::lock_guard<std::mutex> lock(this->mu_);
+    return this->ap_ssid_;
   }
 
   void init_reset_button() {
@@ -633,9 +673,9 @@ class PairingManager {
   }
 
   void factory_reset() {
-    ESP_LOGW(TAG, "Factory reset triggered via GPIO0! Wiping pairings, Wi-Fi, and rotating setup secrets.");
-    std::string new_ap;
-    std::string new_code;
+    ESP_LOGW(TAG, "Reset triggered via GPIO0! Wiping pairings and Wi-Fi (preserving card code, AP password, room/LED settings).");
+    std::string kept_ap;
+    std::string kept_code;
     {
       std::lock_guard<std::mutex> lock(this->mu_);
       memset(this->phones_.slots, 0, sizeof(this->phones_.slots));
@@ -645,17 +685,20 @@ class PairingManager {
       wipe(&this->hs_, sizeof(this->hs_));
       this->has_handshake_ = false;
       this->handshake_waiting_wifi_ = false;
+      this->pair_wifi_last_seq_ = 0;
       this->fail_count_ = 0;
       this->lockout_until_ms_ = 0;
 
-      new_ap = this->rotate_ap_pw_locked_();
-      new_code = this->rotate_setup_code_locked_();
+      // Preserve NVS "RYID", "RYAP", and "RYSC" so the printed customer card
+      // stays valid after a 10-second reset.
+      kept_ap = this->load_or_create_ap_pw_();
+      kept_code = this->load_or_create_setup_code_();
     }
     if (this->revoked_cb_ != nullptr) this->revoked_cb_(0);
     if (this->wipe_wifi_cb_ != nullptr) this->wipe_wifi_cb_();
-    this->log_unclaimed_banner_(new_ap, new_code);
-    wipe(new_ap.data(), new_ap.size());
-    wipe(new_code.data(), new_code.size());
+    this->log_unclaimed_banner_(kept_ap, kept_code);
+    wipe(kept_ap.data(), kept_ap.size());
+    wipe(kept_code.data(), kept_code.size());
     this->reboot_at_ms_ = esphome::millis() + 400u;
   }
 
@@ -898,6 +941,7 @@ class PairingManager {
     strncpy(this->hs_.label, clean_label.c_str(), sizeof(this->hs_.label) - 1);
     this->has_handshake_ = true;
     this->handshake_waiting_wifi_ = false;
+    this->pair_wifi_last_seq_ = 0;
     this->handshake_expires_ms_ = now + PAIR_HANDSHAKE_TTL_MS;
 
     wipe(pair_key, sizeof(pair_key));
@@ -909,7 +953,11 @@ class PairingManager {
     resp_json.append(std::to_string(key_id));
     resp_json.append(",\"board_id\":\"");
     resp_json.append(bid_hex);
-    resp_json.append("\",\"friendly_name\":\"");
+    resp_json.append("\",\"hostname\":\"");
+    append_json_escaped(resp_json, this->hostname_ + ".local");
+    resp_json.append("\",\"ap_ssid\":\"");
+    append_json_escaped(resp_json, this->ap_ssid_);
+    resp_json.append("\",\"proto_ver\":1,\"min_app_ver\":\"1.1.0\",\"friendly_name\":\"");
     append_json_escaped(resp_json, esphome::App.get_friendly_name());
     resp_json.append("\",\"fw_version\":\"");
 #ifdef ESPHOME_PROJECT_VERSION
@@ -923,6 +971,76 @@ class PairingManager {
     resp_json.append(to_hex(b_mac, 32));
     resp_json.append("\"}");
     http_code = 200;
+    return true;
+  }
+
+  // Encrypted SoftAP-only 2.4 GHz Wi-Fi scan during unclaimed onboarding.
+  bool decrypt_pair_wifi(const std::string &pair_id_hex, uint64_t seq, const std::string &ct_b64,
+                         std::string &pt_out, uint8_t confirm_key_out[32], int &http_code, std::string &err_out) {
+    uint8_t pid[8]{};
+    if (!from_hex(pair_id_hex, pid, 8) || seq == 0) {
+      http_code = 400;
+      err_out = "invalid_params";
+      return false;
+    }
+    const uint32_t now = esphome::millis();
+    std::lock_guard<std::mutex> lock(this->mu_);
+    if (this->active_phone_count_locked_() > 0) {
+      http_code = 403;
+      err_out = "already_paired";
+      return false;
+    }
+    if (!this->has_handshake_ || !this->hs_.is_ap_mode || this->handshake_waiting_wifi_ ||
+        !ct_equal(this->hs_.pair_id, pid, 8) ||
+        static_cast<int32_t>(now - this->handshake_expires_ms_) >= 0) {
+      http_code = 401;
+      err_out = "no_handshake";
+      return false;
+    }
+    if (seq <= this->pair_wifi_last_seq_) {
+      http_code = 401;
+      err_out = "replay";
+      return false;
+    }
+    std::vector<uint8_t> ct;
+    if (!b64_decode(ct_b64, ct) || ct.size() < 16) {
+      http_code = 400;
+      err_out = "bad_ct";
+      return false;
+    }
+    uint8_t nonce[12]{};
+    build_nonce('Q', pid, seq, nonce);
+    const std::string aad = "Q\n" + pair_id_hex + "\n" + std::to_string(seq);
+    std::vector<uint8_t> pt;
+    if (!aead_decrypt(this->hs_.confirm_key, nonce, aad, ct.data(), ct.size(), pt)) {
+      http_code = 401;
+      err_out = "bad_mac";
+      return false;
+    }
+    this->pair_wifi_last_seq_ = seq;
+    this->handshake_expires_ms_ = now + PAIR_HANDSHAKE_TTL_MS;
+    memcpy(confirm_key_out, this->hs_.confirm_key, 32);
+    pt_out.assign(reinterpret_cast<const char *>(pt.data()), pt.size());
+    if (!pt.empty()) wipe(pt.data(), pt.size());
+    return true;
+  }
+
+  static bool encrypt_pair_wifi_reply(const uint8_t confirm_key[32], const std::string &pair_id_hex,
+                                      uint64_t seq, int status_code, const std::string &plain_json,
+                                      std::string &envelope_out) {
+    uint8_t pid[8]{};
+    if (!from_hex(pair_id_hex, pid, 8)) return false;
+    uint8_t nonce[12]{};
+    build_nonce('A', pid, seq, nonce);
+    const std::string aad = "A\n" + pair_id_hex + "\n" + std::to_string(seq) + "\n" + std::to_string(status_code);
+    std::vector<uint8_t> ct;
+    if (!aead_encrypt(confirm_key, nonce, aad,
+                      reinterpret_cast<const uint8_t *>(plain_json.data()), plain_json.size(), ct)) {
+      return false;
+    }
+    envelope_out = "{\"ct\":\"";
+    envelope_out.append(b64_encode(ct.data(), ct.size()));
+    envelope_out.append("\"}");
     return true;
   }
 
@@ -1124,9 +1242,17 @@ class PairingManager {
     resp_json.append(b_nonce_hex);
     resp_json.append("\",\"board_id\":\"");
     resp_json.append(bid_hex);
-    resp_json.append("\",\"friendly_name\":\"");
+    resp_json.append("\",\"hostname\":\"");
+    append_json_escaped(resp_json, this->hostname_ + ".local");
+    resp_json.append("\",\"ap_ssid\":\"");
+    append_json_escaped(resp_json, this->ap_ssid_);
+    resp_json.append("\",\"proto_ver\":1,\"min_app_ver\":\"1.1.0\",\"friendly_name\":\"");
     append_json_escaped(resp_json, esphome::App.get_friendly_name());
     resp_json.append("\",\"fw_version\":\"");
+#ifdef ESPHOME_PROJECT_VERSION
+    append_json_escaped(resp_json, std::string(ESPHOME_PROJECT_VERSION));
+#endif
+    resp_json.append("\",\"fw_ver\":\"");
 #ifdef ESPHOME_PROJECT_VERSION
     append_json_escaped(resp_json, std::string(ESPHOME_PROJECT_VERSION));
 #endif
@@ -1444,26 +1570,32 @@ class PairingManager {
   }
 
   void log_unclaimed_banner_(const std::string &ap_pw, const std::string &code) {
-    const std::string ap_ssid =
-        (esphome::wifi::global_wifi_component != nullptr && esphome::wifi::global_wifi_component->has_ap())
-            ? esphome::wifi::global_wifi_component->get_ap().get_ssid().str()
-            : (esphome::App.get_name() + "-setup");
+    const std::string ap_ssid = !this->ap_ssid_.empty()
+        ? this->ap_ssid_
+        : ((esphome::wifi::global_wifi_component != nullptr && esphome::wifi::global_wifi_component->has_ap())
+               ? esphome::wifi::global_wifi_component->get_ap().get_ssid().str()
+               : (esphome::App.get_name() + "-setup"));
+    const std::string host = (!this->hostname_.empty() ? this->hostname_ : esphome::App.get_name()) + ".local";
     const std::string bid = to_hex(this->board_id_, 16);
     const std::string grouped = format_code_grouped(code);
-    // Printed ONLY over USB serial while unclaimed so owner can print a local QR or type the code.
-    ESP_LOGI(TAG, "UNCLAIMED SETUP AP SSID=%s AP_PW=%s CODE=%s", ap_ssid.c_str(), ap_pw.c_str(), grouped.c_str());
-    ESP_LOGI(TAG, "PAIR_QR=ryvo://pair?v=1&mode=ap&id=%s&ap=%s&pw=%s&code=%s",
-             bid.c_str(), ap_ssid.c_str(), ap_pw.c_str(), code.c_str());
+    // Printed ONLY over USB serial while unclaimed so factory tool can print the customer QR card.
+    ESP_LOGI(TAG, "UNCLAIMED SETUP AP SSID=%s AP_PW=%s HOST=%s CODE=%s",
+             ap_ssid.c_str(), ap_pw.c_str(), host.c_str(), grouped.c_str());
+    ESP_LOGI(TAG, "PAIR_QR=ryvo://pair?v=1&mode=ap&id=%s&ap=%s&pw=%s&host=%s&code=%s",
+             bid.c_str(), ap_ssid.c_str(), ap_pw.c_str(), host.c_str(), code.c_str());
   }
 
   std::mutex mu_;
   bool boot_applied_{false};
   uint8_t board_id_[16]{};
+  std::string hostname_;
+  std::string ap_ssid_;
   std::string setup_code_;
   SavedPhonesRecord phones_{};
   HandshakeState hs_{};
   bool has_handshake_{false};
   bool handshake_waiting_wifi_{false};
+  uint64_t pair_wifi_last_seq_{0};
   uint32_t handshake_expires_ms_{0};
   bool lan_window_open_{false};
   uint32_t lan_window_expires_ms_{0};
@@ -1494,6 +1626,9 @@ inline PairingManager &instance() {
 }
 
 inline void apply_boot_security() { instance().apply_boot_security(); }
+inline void sync_hostname() { instance().sync_hostname(); }
+inline std::string hostname() { return instance().hostname(); }
+inline std::string ap_ssid() { return instance().ap_ssid(); }
 inline void init_reset_button() { instance().init_reset_button(); }
 inline void tick() { instance().tick(); }
 inline void commit_pending_pair() { instance().commit_pending_pair(); }

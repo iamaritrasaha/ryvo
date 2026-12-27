@@ -7,6 +7,7 @@ import 'package:ryvo/data/ryvo_sources.dart';
 import 'package:ryvo/data/ryvo_wifi_client.dart';
 import 'package:ryvo/state/ryvo_room_controller.dart';
 import 'package:ryvo/state/ryvo_session_controller.dart';
+import 'package:ryvo/ui/widgets/paired_devices_sheet.dart';
 import 'package:ryvo/ui/widgets/ryvo_chrome.dart';
 
 /// Unified Settings modal sheet matching Ryvo's Light & Dark Room Plate theme.
@@ -35,6 +36,7 @@ class RyvoSettingsSheet extends StatefulWidget {
 
 class _RyvoSettingsSheetState extends State<RyvoSettingsSheet> {
   late final RyvoWifiController _wifi;
+  late final TextEditingController _roomNameCtrl;
   late final List<TextEditingController> _nameCtrls;
   late List<bool> _draftHidden;
   bool _savingSwitches = false;
@@ -62,6 +64,9 @@ class _RyvoSettingsSheetState extends State<RyvoSettingsSheet> {
     _wifi.refreshStatus();
 
     final s = widget.room.state;
+    _roomNameCtrl = TextEditingController(
+      text: s.roomTitle ?? widget.session.node?.deviceName ?? '',
+    );
     _nameCtrls = List<TextEditingController>.generate(
       RyvoConstants.switchCount,
       (i) => TextEditingController(text: s.names[i]),
@@ -83,6 +88,7 @@ class _RyvoSettingsSheetState extends State<RyvoSettingsSheet> {
     _wifiSsidCtrl.dispose();
     _latCtrl.dispose();
     _lonCtrl.dispose();
+    _roomNameCtrl.dispose();
     for (final c in _nameCtrls) {
       c.dispose();
     }
@@ -97,6 +103,21 @@ class _RyvoSettingsSheetState extends State<RyvoSettingsSheet> {
       _switchFeedback = null;
       _switchFeedbackErr = false;
     });
+    if (widget.session.isPairedMode &&
+        _roomNameCtrl.text.trim().isNotEmpty &&
+        _roomNameCtrl.text.trim() != (widget.room.state.roomTitle ?? '').trim()) {
+      final roomRes = await widget.room.setRoomName(_roomNameCtrl.text.trim());
+      if (!roomRes.ok) {
+        if (mounted) {
+          setState(() {
+            _savingSwitches = false;
+            _switchFeedback = roomRes.message ?? 'Could not save room name.';
+            _switchFeedbackErr = true;
+          });
+        }
+        return;
+      }
+    }
     final names = _nameCtrls.map((c) => c.text).toList();
     final nameRes = await widget.room.saveSwitchNames(names);
     if (!nameRes.ok) {
@@ -449,6 +470,33 @@ class _RyvoSettingsSheetState extends State<RyvoSettingsSheet> {
             'Hidden switches are still controlled by All On / All Off.',
             style: TextStyle(fontSize: 12, height: 1.35, color: c.ink3),
           ),
+          if (widget.session.isPairedMode) ...<Widget>[
+            const SizedBox(height: 10),
+            Text(
+              'ROOM NAME',
+              style: RyvoTheme.monoBase.copyWith(
+                fontSize: 10,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 0.7,
+                color: c.ink3,
+              ),
+            ),
+            const SizedBox(height: 4),
+            TextField(
+              controller: _roomNameCtrl,
+              maxLength: 40,
+              style: TextStyle(fontSize: 13.5, color: c.ink),
+              decoration: const InputDecoration(
+                isDense: true,
+                counterText: '',
+                contentPadding: EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 9,
+                ),
+                hintText: 'e.g. Living Room',
+              ),
+            ),
+          ],
           const SizedBox(height: 10),
           for (var i = 0; i < RyvoConstants.switchCount; i++) ...<Widget>[
             Row(
@@ -1035,22 +1083,64 @@ class _RyvoSettingsSheetState extends State<RyvoSettingsSheet> {
   Widget _buildAccountSection(RyvoColors c) {
     final ctrl = widget.session;
     final node = ctrl.node;
+    final paired = ctrl.isPairedMode && ctrl.activePairedClient != null;
+    final boardId = ctrl.pairBoardId ?? '';
     return _SectionCard(
       title: 'Account & Device',
-      badge: 'Local',
+      badge: paired ? 'Encrypted' : 'Local',
+      badgeColor: paired ? c.ok : c.ink3,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           if (node != null) ...<Widget>[
             _MiniInfo('Board', node.deviceName),
             _MiniInfo('Address', node.baseUrl, mono: true),
-            _MiniInfo('Username', ctrl.savedUsername),
+            if (paired) ...<Widget>[
+              if (boardId.isNotEmpty)
+                _MiniInfo(
+                  'Board ID',
+                  boardId.length > 12
+                      ? '${boardId.substring(0, 12)}…'
+                      : boardId,
+                  mono: true,
+                ),
+              if (ctrl.pairKeyId != null)
+                _MiniInfo(
+                  'Phone slot',
+                  'Slot ${ctrl.pairKeyId} of 4',
+                  mono: true,
+                ),
+            ] else
+              _MiniInfo('Username', ctrl.savedUsername),
             if (node.projectVersion != null)
               _MiniInfo('Firmware', 'v${node.projectVersion}', mono: true),
             const SizedBox(height: 8),
           ],
-          const RyvoHttpRiskNotice(text: RyvoConstants.localHttpRiskNote),
-          const SizedBox(height: 10),
+          if (paired) ...<Widget>[
+            OutlinedButton.icon(
+              onPressed: () {
+                showModalBottomSheet<void>(
+                  context: context,
+                  isScrollControlled: true,
+                  backgroundColor: Colors.transparent,
+                  builder: (_) => PairedDevicesSheet(
+                    client: ctrl.activePairedClient!,
+                    currentKeyId: ctrl.pairKeyId ?? 0,
+                    boardHost: node?.baseUrl ?? ctrl.savedUrl,
+                  ),
+                );
+              },
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size(0, 42),
+              ),
+              icon: const Icon(Icons.devices_rounded, size: 16),
+              label: const Text('PAIRED PHONES'),
+            ),
+            const SizedBox(height: 8),
+          ] else ...<Widget>[
+            const RyvoHttpRiskNotice(text: RyvoConstants.localHttpRiskNote),
+            const SizedBox(height: 10),
+          ],
           Row(
             children: <Widget>[
               Expanded(
@@ -1079,7 +1169,7 @@ class _RyvoSettingsSheetState extends State<RyvoSettingsSheet> {
                     backgroundColor: c.ink,
                     foregroundColor: c.bg,
                   ),
-                  child: const Text('SIGN OUT'),
+                  child: Text(paired ? 'DISCONNECT' : 'SIGN OUT'),
                 ),
               ),
             ],
@@ -1090,7 +1180,9 @@ class _RyvoSettingsSheetState extends State<RyvoSettingsSheet> {
               ctrl.signOut(forgetDevice: true);
             },
             child: Text(
-              'Forget saved board & password',
+              paired
+                  ? 'Forget paired board & phone key'
+                  : 'Forget saved board & password',
               style: TextStyle(fontSize: 12.5, color: c.danger),
             ),
           ),

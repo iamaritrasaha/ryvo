@@ -23,6 +23,9 @@ class RyvoPrefs {
   static const String _kPairBoardId = 'ryvo_pair_board_id';
   static const String _kPairKeyId = 'ryvo_pair_key_id';
   static const String _kPairMode = 'ryvo_pair_mode';
+  static const String _kPairHostname = 'ryvo_pair_hostname';
+  static const String _kPairApSsid = 'ryvo_pair_ap_ssid';
+  static const String _kOnboardingNamingPending = 'ryvo_onboarding_naming_pending';
 
   final SharedPreferences _prefs;
 
@@ -195,6 +198,18 @@ class RyvoPrefs {
   String? getPairBoardId() => _prefs.getString(_kPairBoardId);
   int? getPairKeyId() => _prefs.getInt(_kPairKeyId);
   bool getIsPairedMode() => _prefs.getBool(_kPairMode) ?? false;
+  String? getPairHostname() => _prefs.getString(_kPairHostname);
+  String? getPairApSsid() => _prefs.getString(_kPairApSsid);
+  bool isOnboardingNamingPending() =>
+      _prefs.getBool(_kOnboardingNamingPending) ?? false;
+
+  Future<void> setOnboardingNamingPending(bool pending) async {
+    if (pending) {
+      await _prefs.setBool(_kOnboardingNamingPending, true);
+    } else {
+      await _prefs.remove(_kOnboardingNamingPending);
+    }
+  }
 
   Future<void> savePairingMeta({
     required String baseUrl,
@@ -203,12 +218,20 @@ class RyvoPrefs {
     required int keyId,
     String? projectVersion,
     String? mac,
+    String? hostname,
+    String? apSsid,
   }) async {
     await _prefs.setString(_kDeviceUrl, baseUrl);
     await _prefs.setString(_kDeviceName, deviceName);
     await _prefs.setString(_kPairBoardId, boardId);
     await _prefs.setInt(_kPairKeyId, keyId);
     await _prefs.setBool(_kPairMode, true);
+    if (hostname != null && hostname.isNotEmpty) {
+      await _prefs.setString(_kPairHostname, hostname);
+    }
+    if (apSsid != null && apSsid.isNotEmpty) {
+      await _prefs.setString(_kPairApSsid, apSsid);
+    }
     if (projectVersion != null && projectVersion.isNotEmpty) {
       await _prefs.setString(_kProjectVersion, projectVersion);
     } else {
@@ -225,5 +248,8 @@ class RyvoPrefs {
     await _prefs.remove(_kPairBoardId);
     await _prefs.remove(_kPairKeyId);
     await _prefs.remove(_kPairMode);
+    await _prefs.remove(_kPairHostname);
+    await _prefs.remove(_kPairApSsid);
+    await _prefs.remove(_kOnboardingNamingPending);
   }
 }

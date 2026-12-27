@@ -543,7 +543,7 @@ abstract final class JunePersona {
     'Saha, who goes by Hrik.',
     "I am June, Ryvo's resident AI assistant. Hrik, also known as "
     'Aritra Saha, built me.',
-    'June. I live inside Ryvo — I chat, I remember, and I run your '
+    'June. I live inside Ryvo: I chat, I remember, and I run your '
     'room when a controller is connected.',
   ];
   static const List<String> _whoHi = <String>[
@@ -565,7 +565,7 @@ abstract final class JunePersona {
     'সহকারী। '
     'আমাকে বানিয়েছে '
     'হ্রিক।',
-    'আমি জুন — রাইভোর '
+    'আমি জুন, রাইভোর '
     'AI সহকারী। '
     'বলো, কী করতে হবে?',
   ];
@@ -638,7 +638,7 @@ abstract final class JunePersona {
                         'আর রুটিন '
                         'চালাতে '
                         'পারি।'
-                  : ', and I can run your room — switches, timers, '
+                  : ', and I can run your room: switches, timers, '
                       'and routines.'),
       );
     } else {
@@ -708,9 +708,9 @@ abstract final class JunePersona {
   static String offlineGeneral(String lang, JuneConvoContext ctx) {
     final en = <String>[
       'That one needs my bigger brain. Offline I handle room control, '
-      'timers, memory, and small talk — add a free Gemini key in '
+      'timers, memory, and small talk. Add a free Gemini key in '
       'Settings and I will reason it through properly.',
-      'Good question — and past my offline reach. Locally I do room '
+      'Good question, and past my offline reach. Locally I do room '
       'control, timers, memory, and conversation; a Gemini key in '
       'Settings unlocks the rest.',
       'I could improvise, but you deserve better. Offline I stick to '
@@ -733,7 +733,7 @@ abstract final class JunePersona {
       'छोटी '
       'बातचीत '
       'संभालती '
-      'हूँ — Settings '
+      'हूँ। Settings '
       'में Gemini '
       'की '
       'जोड़ें, '
@@ -754,7 +754,7 @@ abstract final class JunePersona {
       'মনে রাখা '
       'আর কথা '
       'বলা '
-      'সামলাই — '
+      'সামলাই। '
       'Settings-এ Gemini '
       'কী '
       'যোগ করলে '
@@ -772,7 +772,7 @@ abstract final class JunePersona {
   /// Follow-up with no live topic: ask for clarification, in character.
   static String clarify(String lang, JuneConvoContext ctx) {
     final en = <String>[
-      'I have lost the thread — what are we talking about?',
+      'I have lost the thread. What are we talking about?',
       'Which one do you mean? Give me a little context and I will '
       'keep up.',
       'Remind me what we were discussing and I will follow.',
@@ -782,7 +782,7 @@ abstract final class JunePersona {
       'बात का '
       'धागा '
       'खो '
-      'बैठी — '
+      'बैठी। '
       'हम किस '
       'बारे '
       'में '
@@ -804,7 +804,7 @@ abstract final class JunePersona {
     final bn = <String>[
       'সুতোটা '
       'হারিয়ে '
-      'ফেলেছি — '
+      'ফেলেছি। '
       'আমরা '
       'কী '
       'নিয়ে '
@@ -829,7 +829,7 @@ abstract final class JunePersona {
   }) {
     final short = topic.length > 60 ? topic.substring(0, 60) : topic;
     final en = <String>[
-      'About $short — honestly, that reasoning needs my Gemini side, '
+      'About $short: honestly, that reasoning needs my Gemini side, '
       'which is not connected. Offline I can chat, remember, and run '
       'the room.',
       'On $short, offline I can only skim the surface. Add a Gemini '
@@ -839,7 +839,7 @@ abstract final class JunePersona {
       '$short '
       'के '
       'बारे '
-      'में — '
+      'में, '
       'इस '
       'पर '
       'गहराई '
@@ -865,7 +865,7 @@ abstract final class JunePersona {
     ];
     final bn = <String>[
       '$short '
-      'নিয়ে — '
+      'নিয়ে, '
       'এটা '
       'ভালোভাবে '
       'ভাবতে '
@@ -892,8 +892,8 @@ abstract final class JunePersona {
   static String unhandled(String lang, JuneConvoContext ctx) {
     final en = <String>[
       'I did not quite catch that. Offline I am best at room control, '
-      'timers, memory, and small talk — say "help" for the quick tour.',
-      'That went past me. Try a switch, timer, or memory request — or '
+      'timers, memory, and small talk. Say "help" for the quick tour.',
+      'That went past me. Try a switch, timer, or memory request, or '
       'say "help" to see what I can do.',
       'Not sure I follow. Locally I run the room, timers, and memory; '
       'a Gemini key in Settings widens the conversation.',
@@ -915,7 +915,7 @@ abstract final class JunePersona {
       'में '
       'सबसे '
       'अच्छी '
-      'हूँ — '
+      'हूँ। '
       '"help" '
       'कहें '
       'तो '
@@ -938,7 +938,7 @@ abstract final class JunePersona {
       'আর '
       'কথায় '
       'সবচেয়ে '
-      'ভালো — '
+      'ভালো। '
       '"help" '
       'বললে '
       'পুরো '

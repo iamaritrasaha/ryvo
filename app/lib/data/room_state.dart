@@ -229,7 +229,7 @@ class RoomState {
     Object? uptimeSeconds = _keep,
     Object? roomTitle = _keep,
     Object? routineStatus = _keep,
-    RelayLedConfig? relayLed,
+    Object? relayLed = _keep,
     bool? allBusy,
     LiveConnStatus? connStatus,
     bool? gotAnyState,
@@ -271,7 +271,9 @@ class RoomState {
       routineStatus: routineStatus == _keep
           ? this.routineStatus
           : routineStatus as RoutineRunStatus?,
-      relayLed: relayLed ?? this.relayLed,
+      relayLed: relayLed == _keep
+          ? this.relayLed
+          : relayLed as RelayLedConfig?,
       allBusy: allBusy ?? this.allBusy,
       connStatus: connStatus ?? this.connStatus,
       gotAnyState: gotAnyState ?? this.gotAnyState,

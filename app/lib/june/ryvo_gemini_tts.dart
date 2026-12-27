@@ -201,7 +201,7 @@ class RyvoGeminiTtsClient {
       <String, ({String label, String sample})>{
         'en': (
           label: 'English',
-          sample: "Hi, I'm June. Ready whenever you need me — just say the word.",
+          sample: "Hi, I'm June. Ready whenever you need me. Just say the word.",
         ),
         'hi': (
           label: 'हिंदी',

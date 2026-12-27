@@ -1,18 +1,36 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:ryvo/core/ryvo_constants.dart';
 import 'package:ryvo/core/ryvo_theme.dart';
 import 'package:ryvo/data/ryvo_paired_client.dart';
 import 'package:ryvo/data/ryvo_pairing_crypto.dart';
 import 'package:ryvo/data/ryvo_prefs.dart';
+import 'package:ryvo/data/ryvo_softap.dart';
+import 'package:ryvo/data/ryvo_wifi_client.dart';
 import 'package:ryvo/data/secure_store.dart';
 import 'package:ryvo/ui/qr_scan_screen.dart';
 import 'package:ryvo/ui/widgets/ryvo_chrome.dart';
 import 'package:ryvo/ui/widgets/ryvo_motion.dart';
 
-enum _PairStep { scanQr, typeCode, wifi, namePhone, progress, error, success }
+enum _PairStep {
+  scanQr,
+  typeCode,
+  hotspot,
+  wifi,
+  namePhone,
+  progress,
+  nameRoom,
+  error,
+  success,
+}
 
-/// Step-by-step pairing flow matching Ryvo's Light & Dark Room Plate theme.
-/// Keeps the exact pairing protocol in [RyvoPairedClient] untouched.
+/// Step-by-step Wi-Fi-only pairing & onboarding flow matching Ryvo's Room Plate theme.
+/// Auto-joins the board's unique setup hotspot (with manual fallback), scans true
+/// 2.4 GHz networks over the encrypted SoftAP session, releases the hotspot binding
+/// on cancel/fail/close/finish so the phone reconnects to home Wi-Fi, strictly binds
+/// to the scanned board's unique hostname (never a fixed `ryvo-room1.local` fallback),
+/// and persists resumable room & switch naming state.
 class PairWizardScreen extends StatefulWidget {
   const PairWizardScreen({
     super.key,
@@ -20,7 +38,13 @@ class PairWizardScreen extends StatefulWidget {
     required this.secrets,
     this.pairedClient,
     this.crypto,
+    this.softAp,
+    this.resumeAtNaming = false,
+    this.initialRoomName = '',
+    this.initialSwitchNames,
     this.onPaired,
+    this.onActivatePairedSession,
+    this.onSaveRoomAndSwitches,
     this.onToggleTheme,
   });
 
@@ -28,14 +52,32 @@ class PairWizardScreen extends StatefulWidget {
   final SecretStore secrets;
   final RyvoPairedClient? pairedClient;
   final RyvoPairingCrypto? crypto;
+  final SoftApConnector? softAp;
+  final bool resumeAtNaming;
+  final String initialRoomName;
+  final List<String>? initialSwitchNames;
   final VoidCallback? onPaired;
+  final Future<bool> Function({
+    required String baseUrl,
+    required String boardId,
+    required int keyId,
+    required String pairKeyHex,
+    String? deviceName,
+    String? projectVersion,
+    String? mac,
+    String? hostname,
+    String? apSsid,
+  })? onActivatePairedSession;
+  final Future<String?> Function(String roomName, List<String> switchNames)?
+  onSaveRoomAndSwitches;
   final VoidCallback? onToggleTheme;
 
   @override
   State<PairWizardScreen> createState() => _PairWizardScreenState();
 }
 
-class _PairWizardScreenState extends State<PairWizardScreen> {
+class _PairWizardScreenState extends State<PairWizardScreen>
+    with WidgetsBindingObserver {
   static const List<String> _namePresets = <String>[
     'My Phone',
     'Bedroom',
@@ -45,20 +87,30 @@ class _PairWizardScreenState extends State<PairWizardScreen> {
 
   late final RyvoPairingCrypto _crypto;
   late final RyvoPairedClient _client;
+  late final SoftApConnector _softAp;
   late final bool _ownsClient;
 
   _PairStep _step = _PairStep.scanQr;
   String _mode = 'ap'; // 'ap' | 'lan'
   String _boardId = '';
-  String _apSsid = '${RyvoConstants.defaultHostname.split('.').first}-setup';
+  String _boardHostname = '';
+  String _apSsid = '';
   String _apPassword = '';
   bool _movingForward = true;
   bool _advancedOpen = false;
   bool _wifiHidden = false;
   bool _obscureWifi = true;
   bool _qrLoaded = false;
+  bool _softApHeld = false;
+  bool _joiningHotspot = false;
+  bool _scanningWifi = false;
+  bool _savingNames = false;
+  ActivePairingHandshake? _activeHs;
+  List<WifiNetworkEntry> _scannedNetworks = const <WifiNetworkEntry>[];
+  String? _wifiScanNote;
 
   int _progressStage = 0; // 0 connecting, 1 verifying, 2 joining/saving, 3 done
+  bool _activating = false;
   String? _error;
   PairingHandshakeResult? _result;
 
@@ -71,17 +123,53 @@ class _PairWizardScreenState extends State<PairWizardScreen> {
   );
   final TextEditingController _wifiSsidCtrl = TextEditingController();
   final TextEditingController _wifiPassCtrl = TextEditingController();
+  final TextEditingController _roomNameCtrl = TextEditingController();
+  late final List<TextEditingController> _switchNameCtrls;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _crypto = widget.crypto ?? RyvoPairingCrypto(MethodChannelRyvoCrypto());
+    _softAp = widget.softAp ?? MethodChannelSoftApConnector();
     _ownsClient = widget.pairedClient == null;
     _client = widget.pairedClient ?? RyvoPairedClient(crypto: _crypto);
+    final seedNames = widget.initialSwitchNames ?? RyvoConstants.defaultSwitchNames;
+    _switchNameCtrls = List<TextEditingController>.generate(
+      RyvoConstants.switchCount,
+      (i) => TextEditingController(
+        text: i < seedNames.length
+            ? seedNames[i]
+            : RyvoConstants.defaultSwitchNames[i],
+      ),
+    );
+    _roomNameCtrl.text = widget.initialRoomName.trim().isNotEmpty
+        ? widget.initialRoomName.trim()
+        : (widget.prefs.getDeviceName() ?? 'Ryvo Room 1');
+    if (widget.resumeAtNaming) {
+      _step = _PairStep.nameRoom;
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.detached && _softApHeld) {
+      unawaited(_releaseSoftAp());
+    }
+  }
+
+  Future<void> _releaseSoftAp() async {
+    if (!_softApHeld) return;
+    _softApHeld = false;
+    await _softAp.disconnect();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    if (_softApHeld) {
+      unawaited(_releaseSoftAp());
+    }
     _wifiPassCtrl.clear();
     _wifiPassCtrl.dispose();
     _wifiSsidCtrl.dispose();
@@ -89,6 +177,10 @@ class _PairWizardScreenState extends State<PairWizardScreen> {
     _codeCtrl.dispose();
     _hostCtrl.dispose();
     _labelCtrl.dispose();
+    _roomNameCtrl.dispose();
+    for (final c in _switchNameCtrls) {
+      c.dispose();
+    }
     if (_ownsClient) _client.close();
     super.dispose();
   }
@@ -104,6 +196,7 @@ class _PairWizardScreenState extends State<PairWizardScreen> {
             _error = null;
           });
         } else {
+          unawaited(_releaseSoftAp());
           Navigator.of(context).pop(false);
         }
       case _PairStep.typeCode:
@@ -111,9 +204,18 @@ class _PairWizardScreenState extends State<PairWizardScreen> {
           _step = _PairStep.scanQr;
           _error = null;
         });
+      case _PairStep.hotspot:
+        unawaited(_releaseSoftAp());
+        setState(() {
+          _activeHs = null;
+          _step = _qrLoaded ? _PairStep.scanQr : _PairStep.typeCode;
+          _error = null;
+        });
       case _PairStep.wifi:
         setState(() {
-          _step = _qrLoaded ? _PairStep.scanQr : _PairStep.typeCode;
+          _step = _apSsid.isNotEmpty
+              ? _PairStep.hotspot
+              : (_qrLoaded ? _PairStep.scanQr : _PairStep.typeCode);
           _error = null;
         });
       case _PairStep.namePhone:
@@ -125,25 +227,36 @@ class _PairWizardScreenState extends State<PairWizardScreen> {
         });
       case _PairStep.progress:
         break;
+      case _PairStep.nameRoom:
+        Navigator.of(context).pop(false);
       case _PairStep.error:
+        unawaited(_releaseSoftAp());
         setState(() {
-          _step = _PairStep.namePhone;
+          _activeHs = null;
+          _step = _mode == 'ap' && _apSsid.isNotEmpty
+              ? _PairStep.hotspot
+              : _PairStep.namePhone;
           _error = null;
         });
       case _PairStep.success:
+        unawaited(_releaseSoftAp());
         Navigator.of(context).pop(_result?.committed == true);
     }
   }
 
   void _switchToSecondPhone() {
+    unawaited(_releaseSoftAp());
     setState(() {
       _movingForward = true;
       _mode = 'lan';
       _boardId = '';
+      _boardHostname = '';
+      _apSsid = '';
       _apPassword = '';
+      _activeHs = null;
       _qrLoaded = false;
       _advancedOpen = false;
-      _hostCtrl.text = RyvoConstants.defaultHostname;
+      _hostCtrl.text = '';
       _step = _PairStep.scanQr;
       _error = null;
     });
@@ -170,21 +283,119 @@ class _PairWizardScreenState extends State<PairWizardScreen> {
     setState(() {
       _mode = payload.mode;
       _boardId = payload.boardId;
+      _boardHostname = payload.host.trim().toLowerCase();
       _codeCtrl.text = PairingQrPayload.formatCodeGrouped(payload.code);
       _qrLoaded = true;
+      _activeHs = null;
       _error = null;
       if (payload.mode == 'ap') {
-        if (payload.apSsid.isNotEmpty) _apSsid = payload.apSsid;
+        _apSsid = payload.apSsid;
         _apPassword = payload.apPassword;
         _hostCtrl.text = RyvoConstants.fallbackApIp;
-        _step = _PairStep.wifi;
+        _step = _apSsid.isNotEmpty ? _PairStep.hotspot : _PairStep.wifi;
       } else {
-        _hostCtrl.text = payload.host.isNotEmpty
-            ? payload.host
-            : RyvoConstants.defaultHostname;
+        _hostCtrl.text = payload.host;
         _step = _PairStep.namePhone;
       }
     });
+  }
+
+  Future<void> _autoJoinHotspot() async {
+    if (_joiningHotspot || _apSsid.isEmpty) return;
+    setState(() {
+      _joiningHotspot = true;
+      _error = null;
+    });
+    final res = await _softAp.connect(
+      ssid: _apSsid,
+      password: _apPassword,
+    );
+    if (!mounted) return;
+    if (res.ok) {
+      _softApHeld = true;
+      setState(() {
+        _joiningHotspot = false;
+        _movingForward = true;
+        _step = _PairStep.wifi;
+      });
+      unawaited(_scan24GhzWifi());
+    } else {
+      await _releaseSoftAp();
+      setState(() {
+        _joiningHotspot = false;
+        _error = res.message.isNotEmpty
+            ? res.message
+            : 'Could not join "$_apSsid" automatically. Join it manually in Wi-Fi settings, then continue.';
+      });
+    }
+  }
+
+  Future<void> _scan24GhzWifi() async {
+    if (_scanningWifi || _mode != 'ap') return;
+    setState(() {
+      _scanningWifi = true;
+      _wifiScanNote = 'Scanning 2.4 GHz networks from board…';
+    });
+    try {
+      var hs = _activeHs;
+      if (hs == null) {
+        final started = await _client.pairStartSession(
+          baseUrl: _hostCtrl.text.trim(),
+          mode: 'ap',
+          code: _codeCtrl.text.trim(),
+          phoneLabel: _labelCtrl.text.trim().isEmpty
+              ? 'My Phone'
+              : _labelCtrl.text.trim(),
+          expectedBoardId: _boardId.isNotEmpty ? _boardId : null,
+        );
+        if (started.handshake == null) {
+          if (mounted) {
+            setState(() {
+              _scanningWifi = false;
+              _wifiScanNote =
+                  'Enter your 2.4 GHz Wi-Fi name manually (${started.error ?? 'board unreachable'}).';
+            });
+          }
+          return;
+        }
+        hs = started.handshake!;
+        _activeHs = hs;
+        if (hs.hostname.isNotEmpty) _boardHostname = hs.hostname;
+        if (hs.apSsid.isNotEmpty) _apSsid = hs.apSsid;
+      }
+      await _client.sendPairWifiOp(hs, 'scan');
+      for (var i = 0; i < 10 && mounted; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 600));
+        final data = await _client.sendPairWifiOp(hs, 'results');
+        final parsed = WifiScanResult.fromJson(data);
+        if (parsed != null && !parsed.scanning) {
+          if (mounted) {
+            setState(() {
+              _scannedNetworks = parsed.networks;
+              _scanningWifi = false;
+              _wifiScanNote = parsed.networks.isEmpty
+                  ? 'No visible 2.4 GHz networks found. Enter SSID manually.'
+                  : 'Tap your 2.4 GHz network below.';
+            });
+          }
+          return;
+        }
+      }
+      if (mounted) {
+        setState(() {
+          _scanningWifi = false;
+          _wifiScanNote = 'Scan timed out. Enter your 2.4 GHz Wi-Fi name manually.';
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _scanningWifi = false;
+          _wifiScanNote =
+              'Could not scan Wi-Fi right now. Enter your 2.4 GHz network name manually.';
+        });
+      }
+    }
   }
 
   void _continueFromCode() {
@@ -243,18 +454,32 @@ class _PairWizardScreenState extends State<PairWizardScreen> {
       _result = null;
     });
 
-    final res = await _client.pairWithBoard(
-      baseUrl: _hostCtrl.text.trim(),
-      mode: _mode,
-      code: _codeCtrl.text.trim(),
-      phoneLabel: _labelCtrl.text.trim().isEmpty
-          ? 'My Phone'
-          : _labelCtrl.text.trim(),
-      expectedBoardId: _boardId.isNotEmpty ? _boardId : null,
-      wifiSsid: _mode == 'ap' ? _wifiSsidCtrl.text.trim() : null,
-      wifiPassword: _mode == 'ap' ? _wifiPassCtrl.text : null,
-      wifiHidden: _wifiHidden,
-    );
+    final res = _activeHs != null && _mode == 'ap'
+        ? await _client.pairFinishSession(
+            _activeHs!,
+            wifiSsid: _wifiSsidCtrl.text.trim(),
+            wifiPassword: _wifiPassCtrl.text,
+            wifiHidden: _wifiHidden,
+          )
+        : await _client.pairWithBoard(
+            baseUrl: _hostCtrl.text.trim(),
+            mode: _mode,
+            code: _codeCtrl.text.trim(),
+            phoneLabel: _labelCtrl.text.trim().isEmpty
+                ? 'My Phone'
+                : _labelCtrl.text.trim(),
+            expectedBoardId: _boardId.isNotEmpty ? _boardId : null,
+            wifiSsid: _mode == 'ap' ? _wifiSsidCtrl.text.trim() : null,
+            wifiPassword: _mode == 'ap' ? _wifiPassCtrl.text : null,
+            wifiHidden: _wifiHidden,
+          );
+    _activeHs = null;
+
+    // Release SoftAP immediately after pairing finishes or fails so Android
+    // reconnects the phone to home Wi-Fi cleanly.
+    if (_mode == 'ap') {
+      await _releaseSoftAp();
+    }
 
     if (!mounted) return;
     if (!res.ok) {
@@ -265,29 +490,125 @@ class _PairWizardScreenState extends State<PairWizardScreen> {
       return;
     }
 
+    final resolvedHost = res.hostname.isNotEmpty
+        ? res.hostname
+        : _boardHostname;
+    final resolvedAp = res.apSsid.isNotEmpty ? res.apSsid : _apSsid;
+    final homeBaseUrl = _mode == 'ap'
+        ? (resolvedHost.isNotEmpty ? 'http://$resolvedHost' : '')
+        : _hostCtrl.text.trim();
+
     setState(() => _progressStage = 2);
     await widget.secrets.writePairKeyHex(res.pairKeyHex);
     await widget.prefs.savePairingMeta(
-      baseUrl: _mode == 'ap'
-          ? 'http://${RyvoConstants.defaultHostname}'
-          : _hostCtrl.text.trim(),
+      baseUrl: homeBaseUrl,
       deviceName: res.friendlyName,
       boardId: res.boardId,
       keyId: res.keyId,
       projectVersion: res.fwVersion,
       mac: res.mac,
+      hostname: resolvedHost,
+      apSsid: resolvedAp,
     );
+    // Persist resumable naming flag before searching LAN or opening main UI.
+    await widget.prefs.setOnboardingNamingPending(true);
     _wifiPassCtrl.clear();
 
     if (!mounted) return;
     setState(() {
       _progressStage = 3;
       _result = res;
+      _boardHostname = resolvedHost;
+      _apSsid = resolvedAp;
+      _roomNameCtrl.text = res.friendlyName;
       _step = _PairStep.success;
     });
     if (res.committed) {
       widget.onPaired?.call();
+      if (widget.onActivatePairedSession != null) {
+        await _connectPairedNow();
+      }
     }
+  }
+
+  Future<void> _connectPairedNow() async {
+    final res = _result;
+    final activator = widget.onActivatePairedSession;
+    if (res == null || activator == null || _activating) return;
+    final targetHost = res.hostname.isNotEmpty ? res.hostname : _boardHostname;
+    final targetUrl = _mode == 'ap'
+        ? (targetHost.isNotEmpty ? 'http://$targetHost' : '')
+        : _hostCtrl.text.trim();
+    if (targetUrl.isEmpty) {
+      setState(() {
+        _error =
+            'Missing board hostname from setup card. Re-scan your card to find this board.';
+      });
+      return;
+    }
+    setState(() {
+      _activating = true;
+      _error = null;
+    });
+    final ok = await activator(
+      baseUrl: targetUrl,
+      boardId: res.boardId,
+      keyId: res.keyId,
+      pairKeyHex: res.pairKeyHex,
+      deviceName: res.friendlyName,
+      projectVersion: res.fwVersion,
+      mac: res.mac,
+      hostname: targetHost,
+      apSsid: res.apSsid.isNotEmpty ? res.apSsid : _apSsid,
+    );
+    if (!mounted) return;
+    setState(() => _activating = false);
+    if (ok) {
+      if (widget.onSaveRoomAndSwitches != null) {
+        setState(() {
+          _movingForward = true;
+          _step = _PairStep.nameRoom;
+        });
+      } else {
+        Navigator.of(context).pop(true);
+      }
+    } else {
+      setState(() {
+        _error =
+            'Could not reach ${res.friendlyName} ($targetHost) yet. Make sure your phone is '
+            'back on "${_wifiSsidCtrl.text.trim()}" and wait a few seconds, then tap retry.';
+      });
+    }
+  }
+
+  Future<void> _saveRoomAndSwitches() async {
+    if (_savingNames) return;
+    final roomName = _roomNameCtrl.text.trim();
+    if (roomName.isEmpty) {
+      setState(() => _error = 'Enter a room name.');
+      return;
+    }
+    final switchNames = _switchNameCtrls.map((c) => c.text.trim()).toList();
+    setState(() {
+      _savingNames = true;
+      _error = null;
+    });
+    final saver = widget.onSaveRoomAndSwitches;
+    if (saver != null) {
+      final err = await saver(roomName, switchNames);
+      if (!mounted) return;
+      if (err != null) {
+        setState(() {
+          _savingNames = false;
+          _error = err;
+        });
+        return;
+      }
+    }
+    await widget.prefs.setOnboardingNamingPending(false);
+    if (!mounted) return;
+    setState(() => _savingNames = false);
+    Navigator.of(context).pop(true);
   }
 
   String _subtitleForStep() {
@@ -309,9 +630,14 @@ class _PairWizardScreenState extends State<PairWizardScreen> {
   Widget build(BuildContext context) {
     final c = RyvoColors.of(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    return Scaffold(
-      backgroundColor: c.bg,
-      body: SafeArea(
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _handleBack();
+      },
+      child: Scaffold(
+        backgroundColor: c.bg,
+        body: SafeArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(16, 18, 16, 20),
           child: Align(
@@ -354,7 +680,8 @@ class _PairWizardScreenState extends State<PairWizardScreen> {
           ),
         ),
       ),
-    );
+    ),
+  );
   }
 
   Widget _buildHeader(RyvoColors c, bool isDark) {
@@ -427,12 +754,13 @@ class _PairWizardScreenState extends State<PairWizardScreen> {
   Widget _buildStepStrip(RyvoColors c) {
     final labels = _mode == 'lan'
         ? const <String>['1. CODE', '2. NAME', '3. DONE']
-        : const <String>['1. PAIR', '2. WI-FI', '3. NAME', '4. DONE'];
+        : const <String>['1. CARD', '2. WI-FI', '3. PAIR', '4. ROOM'];
     final activeIdx = switch (_step) {
       _PairStep.scanQr || _PairStep.typeCode => 0,
-      _PairStep.wifi => 1,
+      _PairStep.hotspot || _PairStep.wifi => 1,
       _PairStep.namePhone => _mode == 'lan' ? 1 : 2,
-      _PairStep.progress => _mode == 'lan' ? 2 : 3,
+      _PairStep.progress => _mode == 'lan' ? 2 : 2,
+      _PairStep.nameRoom => _mode == 'lan' ? 2 : 3,
       _PairStep.error => _mode == 'lan' ? 1 : 2,
       _PairStep.success => labels.length,
     };
@@ -480,12 +808,159 @@ class _PairWizardScreenState extends State<PairWizardScreen> {
     return switch (_step) {
       _PairStep.scanQr => _buildScanQrStep(c),
       _PairStep.typeCode => _buildTypeCodeStep(c),
+      _PairStep.hotspot => _buildHotspotStep(c),
       _PairStep.wifi => _buildWifiStep(c),
       _PairStep.namePhone => _buildNamePhoneStep(c),
       _PairStep.progress => _buildProgressStep(c),
+      _PairStep.nameRoom => _buildNameRoomStep(c),
       _PairStep.error => _buildErrorStep(c),
       _PairStep.success => _buildSuccessStep(c),
     };
+  }
+
+  List<Widget> _buildHotspotStep(RyvoColors c) {
+    return <Widget>[
+      _PlateCard(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            const _SectionLabel('Step 2 · Board hotspot'),
+            const SizedBox(height: 6),
+            Text(
+              'Connect to "$_apSsid"',
+              style: TextStyle(
+                fontSize: 16.5,
+                fontWeight: FontWeight.w700,
+                color: c.ink,
+              ),
+            ),
+            const SizedBox(height: 5),
+            Text(
+              'Ryvo joins your board\'s temporary setup Wi-Fi automatically '
+              'and disconnects back to your home Wi-Fi as soon as pairing finishes, fails, or closes.',
+              style: TextStyle(fontSize: 12.5, height: 1.45, color: c.ink3),
+            ),
+            const SizedBox(height: 12),
+            _SummaryRow(label: 'Hotspot', value: _apSsid, mono: true),
+            if (_apPassword.isNotEmpty) ...<Widget>[
+              const SizedBox(height: 6),
+              _SummaryRow(label: 'Password', value: _apPassword, mono: true),
+            ],
+            if (_boardHostname.isNotEmpty) ...<Widget>[
+              const SizedBox(height: 6),
+              _SummaryRow(label: 'Board host', value: _boardHostname, mono: true),
+            ],
+            if (_error != null) ...<Widget>[
+              const SizedBox(height: 10),
+              _ErrorCallout(text: _error!),
+            ],
+            const SizedBox(height: 14),
+            _PrimaryButton(
+              label: _joiningHotspot ? 'Joining hotspot…' : 'Join hotspot automatically',
+              onPressed: _joiningHotspot ? null : _autoJoinHotspot,
+            ),
+            const SizedBox(height: 8),
+            _SecondaryButton(
+              label: 'I joined it manually',
+              onPressed: _joiningHotspot
+                  ? null
+                  : () {
+                      setState(() {
+                        _movingForward = true;
+                        _error = null;
+                        _step = _PairStep.wifi;
+                      });
+                      unawaited(_scan24GhzWifi());
+                    },
+            ),
+          ],
+        ),
+      ),
+    ];
+  }
+
+  List<Widget> _buildNameRoomStep(RyvoColors c) {
+    return <Widget>[
+      _PlateCard(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            const _SectionLabel('Final step · Personalize'),
+            const SizedBox(height: 6),
+            Text(
+              'Name your room & switches',
+              style: TextStyle(
+                fontSize: 16.5,
+                fontWeight: FontWeight.w700,
+                color: c.ink,
+              ),
+            ),
+            const SizedBox(height: 5),
+            Text(
+              'Saved directly on your Ryvo board so every paired phone sees the same names.',
+              style: TextStyle(fontSize: 12.5, height: 1.45, color: c.ink3),
+            ),
+            const SizedBox(height: 12),
+            const _FieldLabel('Room name'),
+            const SizedBox(height: 5),
+            TextField(
+              controller: _roomNameCtrl,
+              maxLength: 40,
+              style: TextStyle(fontSize: 14, color: c.ink),
+              decoration: const InputDecoration(
+                counterText: '',
+                hintText: 'e.g. Living Room',
+              ),
+            ),
+            const SizedBox(height: 11),
+            const _FieldLabel('Switch names'),
+            const SizedBox(height: 6),
+            for (var i = 0; i < RyvoConstants.switchCount; i++) ...<Widget>[
+              Row(
+                children: <Widget>[
+                  SizedBox(
+                    width: 24,
+                    child: Text(
+                      '0${i + 1}',
+                      style: RyvoTheme.monoBase.copyWith(
+                        fontSize: 10.5,
+                        color: c.ink3,
+                      ),
+                    ),
+                  ),
+                  Expanded(
+                    child: TextField(
+                      controller: _switchNameCtrls[i],
+                      maxLength: RyvoConstants.switchNameMaxChars,
+                      style: TextStyle(fontSize: 13.5, color: c.ink),
+                      decoration: InputDecoration(
+                        isDense: true,
+                        counterText: '',
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 9,
+                        ),
+                        hintText: RyvoConstants.defaultSwitchNames[i],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              if (i < RyvoConstants.switchCount - 1) const SizedBox(height: 5),
+            ],
+            if (_error != null) ...<Widget>[
+              const SizedBox(height: 10),
+              _ErrorCallout(text: _error!),
+            ],
+            const SizedBox(height: 14),
+            _PrimaryButton(
+              label: _savingNames ? 'Saving…' : 'Save & finish setup',
+              onPressed: _savingNames ? null : _saveRoomAndSwitches,
+            ),
+          ],
+        ),
+      ),
+    ];
   }
 
   List<Widget> _buildScanQrStep(RyvoColors c) {
@@ -665,9 +1140,9 @@ class _PairWizardScreenState extends State<PairWizardScreen> {
               _buildAdvancedBox(
                 c,
                 label: 'Board address (.local or LAN IP)',
-                hint: RyvoConstants.defaultHostname,
+                hint: 'ryvo-a1b2c3.local',
                 helper:
-                    'Leave as ryvo-room1.local unless your board uses a custom name or IP.',
+                    'Enter the unique hostname printed on the board card or shown in Paired Phones.',
               ),
             ],
             if (_error != null) ...<Widget>[
@@ -749,6 +1224,80 @@ class _PairWizardScreenState extends State<PairWizardScreen> {
               style: TextStyle(fontSize: 12.5, height: 1.45, color: c.ink3),
             ),
             const SizedBox(height: 12),
+            Row(
+              children: <Widget>[
+                const Expanded(child: _FieldLabel('2.4 GHz Wi-Fi networks')),
+                TextButton.icon(
+                  onPressed: _scanningWifi ? null : _scan24GhzWifi,
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    foregroundColor: c.accent,
+                  ),
+                  icon: const Icon(Icons.refresh, size: 15),
+                  label: Text(_scanningWifi ? 'Scanning…' : 'Scan'),
+                ),
+              ],
+            ),
+            if (_wifiScanNote != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Text(
+                  _wifiScanNote!,
+                  style: TextStyle(fontSize: 11.5, color: c.ink3),
+                ),
+              ),
+            if (_scannedNetworks.isNotEmpty) ...<Widget>[
+              for (final net in _scannedNetworks) ...<Widget>[
+                InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: () => setState(() {
+                    _wifiSsidCtrl.text = net.ssid;
+                    _wifiHidden = false;
+                  }),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: _wifiSsidCtrl.text.trim() == net.ssid
+                          ? c.accentSoft
+                          : c.tile,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: _wifiSsidCtrl.text.trim() == net.ssid
+                            ? c.accent
+                            : c.line,
+                      ),
+                    ),
+                    child: Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: Text(
+                            net.ssid,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: c.ink,
+                            ),
+                          ),
+                        ),
+                        Text(
+                          '${net.quality.label}${net.locked ? ' · Secured' : ' · Open'}',
+                          style: RyvoTheme.monoBase.copyWith(
+                            fontSize: 10,
+                            color: c.ink3,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 5),
+              ],
+              const SizedBox(height: 6),
+            ],
             const _FieldLabel('Wi-Fi network name (SSID)'),
             const SizedBox(height: 5),
             TextField(
@@ -1097,7 +1646,7 @@ class _PairWizardScreenState extends State<PairWizardScreen> {
               child: Text(
                 res.committed
                     ? '✓ Saved "$phoneName" (Slot ${res.keyId}) privately on this phone.'
-                    : '✓ Verified "$phoneName" (Slot ${res.keyId}). Switch your phone back to "${_wifiSsidCtrl.text.trim()}" — pairing finishes automatically once the board joins your Wi-Fi.',
+                    : '✓ Verified "$phoneName" (Slot ${res.keyId}). Switch your phone back to "${_wifiSsidCtrl.text.trim()}". Pairing finishes automatically once the board joins your Wi-Fi.',
                 style: TextStyle(
                   fontSize: 12.5,
                   height: 1.45,
@@ -1121,11 +1670,35 @@ class _PairWizardScreenState extends State<PairWizardScreen> {
                 value: _wifiSsidCtrl.text.trim(),
               ),
             ],
+            if (_error != null) ...<Widget>[
+              const SizedBox(height: 10),
+              Text(
+                _error!,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: c.danger,
+                ),
+              ),
+            ],
             const SizedBox(height: 14),
-            _PrimaryButton(
-              label: res.committed ? 'Open room plate' : 'Done',
-              onPressed: () => Navigator.of(context).pop(res.committed),
-            ),
+            if (widget.onActivatePairedSession != null) ...<Widget>[
+              _PrimaryButton(
+                label: _activating ? 'Connecting…' : 'Connect to Ryvo',
+                onPressed: _activating ? null : _connectPairedNow,
+              ),
+              const SizedBox(height: 8),
+              _SecondaryButton(
+                label: 'Done',
+                onPressed: _activating
+                    ? null
+                    : () => Navigator.of(context).pop(res.committed),
+              ),
+            ] else
+              _PrimaryButton(
+                label: res.committed ? 'Open room plate' : 'Done',
+                onPressed: () => Navigator.of(context).pop(res.committed),
+              ),
           ],
         ),
       ),

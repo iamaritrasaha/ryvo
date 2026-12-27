@@ -11,8 +11,12 @@
 #   - Accepts control ONLY from paired Ryvo Android apps via P-256 ECDH
 #     pairing, mutual HMAC/HKDF session authentication, AES-256-GCM body
 #     encryption, and strictly increasing per-session replay counters.
-#   - Hold onboard BOOT button (GPIO0) for 10 s for full factory reset
-#     (wipes paired phones, Wi-Fi, rotates setup code & SoftAP password).
+#   - Hold onboard BOOT button (GPIO0) for 10 s to reset pairings & Wi-Fi
+#     (keeps the printed card's board ID, setup code & SoftAP password).
+#   - Unique hostname (ryvo-<id6>.local) and SoftAP SSID (ryvo-<id6>-setup)
+#     are derived at boot from NVS "RYID".
+#   - Signed OTA (RSA-3072, chip rev >= 3.0) with automatic rollback;
+#     anti-rollback eFuses stay OFF (software semver check rejects downgrades).
 #   - Safe mode + automatic bootloader rollback stay enabled. Note: with
 #     native ota: removed, safe mode has NO wireless OTA; recover via
 #     bootloader rollback or USB serial reflash.
@@ -51,9 +55,15 @@ esphome:
 
 esp32:
   framework:
+    advanced:
+      minimum_chip_revision: "3.0"
+      signed_ota_verification:
+        verification_key: ../keys/ryvo-release-pub.pem
+        signing_scheme: rsa3072
     sdkconfig_options:
       CONFIG_MBEDTLS_GCM_C: "y"
       CONFIG_MBEDTLS_ECP_DP_SECP256R1_ENABLED: "y"
+      CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE: "y"
 
 logger:
   level: INFO
@@ -64,8 +74,8 @@ wifi:
   power_save_mode: none
   ap:
     ssid: "${node_name}-setup"
-    # WPA2-PSK is set dynamically at boot from NVS "RYAP" (random 16-char
-    # per board). Never falls back to an open hotspot.
+    # Both SSID (ryvo-<id6>-setup) and WPA2-PSK are overridden at boot
+    # from NVS "RYID" / "RYAP". Never falls back to an open hotspot.
     ap_timeout: 90s
 
 safe_mode:
@@ -90,6 +100,7 @@ web_server_base:
 packages:
   board: !include ../boards/esp32-room1.yaml
   relays: !include ../modules/relays.yaml
+  relay_leds: !include ../modules/relay_leds.yaml
   wall_switches: !include ../modules/wall_switches.yaml
   sensors: !include ../modules/sensors.yaml
   auto_mode: !include ../modules/auto_mode.yaml
@@ -99,3 +110,4 @@ packages:
   ota_update: !include ../modules/ota_update_paired.yaml
   wifi_manager: !include ../modules/wifi_manager.yaml
   pairing: !include ../modules/pairing.yaml
+  pairing_relay_leds: !include ../modules/pairing_relay_leds.yaml

@@ -19,6 +19,8 @@
 #include <string>
 #include <vector>
 
+#include <esp_app_desc.h>
+#include <esp_app_format.h>
 #include <esp_ota_ops.h>
 #include <esp_partition.h>
 #include <esp_http_server.h>
@@ -45,9 +47,53 @@
 namespace ryvo_pairing_api {
 
 static const char *const TAG = "ryvo_api";
+static constexpr int RYVO_PROTO_VER = 1;
+static const char *const RYVO_MIN_APP_VER = "1.1.0";
 static constexpr size_t MAX_JSON_BODY = 4096;
 static constexpr size_t MAX_SSE_CLIENTS = 4;
 static constexpr uint32_t SSE_HEARTBEAT_MS = 15000u;
+
+inline bool parse_semver(const std::string &s, uint32_t &maj, uint32_t &min, uint32_t &pat) {
+  maj = min = pat = 0;
+  size_t i = 0;
+  if (i < s.size() && (s[i] == 'v' || s[i] == 'V')) i++;
+  uint32_t parts[3]{0, 0, 0};
+  for (int p = 0; p < 3; p++) {
+    if (i >= s.size() || s[i] < '0' || s[i] > '9') return false;
+    uint64_t val = 0;
+    while (i < s.size() && s[i] >= '0' && s[i] <= '9') {
+      val = val * 10u + static_cast<uint64_t>(s[i] - '0');
+      if (val > 999999u) return false;
+      i++;
+    }
+    parts[p] = static_cast<uint32_t>(val);
+    if (p < 2) {
+      if (i >= s.size() || s[i] != '.') return false;
+      i++;
+    }
+  }
+  if (i != s.size()) return false;
+  maj = parts[0];
+  min = parts[1];
+  pat = parts[2];
+  return true;
+}
+
+inline bool is_newer_semver(const std::string &incoming, const std::string &current) {
+  uint32_t ia = 0, ib = 0, ic = 0, ca = 0, cb = 0, cc = 0;
+  if (!parse_semver(incoming, ia, ib, ic) || !parse_semver(current, ca, cb, cc)) return false;
+  if (ia != ca) return ia > ca;
+  if (ib != cb) return ib > cb;
+  return ic > cc;
+}
+
+inline bool is_valid_room_name(const std::string &s) {
+  if (s.empty() || s.size() > 40) return false;
+  for (unsigned char c : s) {
+    if (c < 0x20 || c == 0x7F) return false;
+  }
+  return true;
+}
 
 struct EntityBindings {
   esphome::switch_::Switch *relays[8]{};
@@ -56,6 +102,7 @@ struct EntityBindings {
   esphome::number::Number *motion_light_timeout{nullptr};
   esphome::number::Number *hidden_switches{nullptr};
   esphome::text::Text *switch_names{nullptr};
+  esphome::text::Text *room_name{nullptr};
   esphome::text::Text *timer_command{nullptr};
   esphome::button::Button *timer_cancel_all{nullptr};
   esphome::text_sensor::TextSensor *active_timers{nullptr};
@@ -76,6 +123,16 @@ struct EntityBindings {
   esphome::button::Button *check_updates{nullptr};
   esphome::sensor::Sensor *upd_progress{nullptr};
   esphome::text_sensor::TextSensor *upd_status{nullptr};
+};
+
+// Optional Relay LED bindings: bound separately by modules/pairing_relay_leds.yaml
+// so nodes without a wired LED strip still compile and honestly report relay_led: null.
+struct RelayLedBindings {
+  esphome::switch_::Switch *sync{nullptr};
+  esphome::number::Number *brightness{nullptr};
+  esphome::number::Number *map{nullptr};
+  esphome::number::Number *on_colors[8]{};
+  esphome::number::Number *off_colors[8]{};
 };
 
 inline bool read_body_limited(httpd_req_t *r, size_t max_bytes, std::string &out) {
@@ -167,6 +224,11 @@ class ApiServer : public esphome::web_server_idf::AsyncWebHandler {
     this->ent_ = b;
   }
 
+  void bind_relay_leds(const RelayLedBindings &lb) {
+    std::lock_guard<std::mutex> lock(this->mu_);
+    this->led_ = lb;
+  }
+
   void register_early() {
     if (this->registered_) return;
     this->registered_ = true;
@@ -202,6 +264,10 @@ class ApiServer : public esphome::web_server_idf::AsyncWebHandler {
 
     if (method == HTTP_POST && path == "/ryvo/v1/pair/start") {
       this->handle_pair_start_(request);
+      return;
+    }
+    if (method == HTTP_POST && path == "/ryvo/v1/pair/wifi") {
+      this->handle_pair_wifi_(request);
       return;
     }
     if (method == HTTP_POST && path == "/ryvo/v1/pair/finish") {
@@ -361,6 +427,66 @@ class ApiServer : public esphome::web_server_idf::AsyncWebHandler {
     std::string resp;
     ryvo_pairing::instance().pair_start(mode, q_c, c_nonce, label, is_ap, code, resp);
     send_plain_json(req, code, resp);
+  }
+
+  void handle_pair_wifi_(esphome::web_server_idf::AsyncWebServerRequest *req) {
+    if (!ryvo_pairing::PairingManager::is_softap_client(*req)) {
+      send_plain_json(req, 403, "{\"ok\":false,\"error\":\"hotspot_only\"}");
+      return;
+    }
+    std::string body;
+    if (!read_body_limited(*req, MAX_JSON_BODY, body)) {
+      send_plain_json(req, 400, "{\"ok\":false,\"error\":\"bad_body\"}");
+      return;
+    }
+    std::string pair_id, ct_b64;
+    int64_t seq_i = 0;
+    if (!ryvo_pairing::json_get_string(body, "pair_id", pair_id) ||
+        !ryvo_pairing::json_get_int(body, "seq", seq_i) || seq_i <= 0 ||
+        !ryvo_pairing::json_get_string(body, "ct", ct_b64)) {
+      send_plain_json(req, 400, "{\"ok\":false,\"error\":\"invalid_params\"}");
+      return;
+    }
+    const uint64_t seq = static_cast<uint64_t>(seq_i);
+    uint8_t confirm_key[32]{};
+    std::string pt;
+    int err_code = 401;
+    std::string err;
+    if (!ryvo_pairing::instance().decrypt_pair_wifi(pair_id, seq, ct_b64, pt, confirm_key, err_code, err)) {
+      ryvo_pairing::wipe(confirm_key, sizeof(confirm_key));
+      send_plain_json(req, err_code, "{\"ok\":false,\"error\":\"" + err + "\"}");
+      return;
+    }
+
+    std::string action;
+    ryvo_pairing::json_get_string(pt, "action", action);
+    int code = 200;
+    std::string res;
+    if (action == "scan") {
+      std::string serr;
+      if (ryvo_wifi::start_scan(serr)) {
+        res = "{\"ok\":true,\"scanning\":true}";
+      } else {
+        code = serr == "busy" ? 409 : 500;
+        res = "{\"ok\":false,\"error\":\"" + serr + "\"}";
+      }
+    } else if (action == "results") {
+      res = ryvo_wifi::build_scan_json();
+    } else {
+      code = 400;
+      res = "{\"ok\":false,\"error\":\"unknown_action\"}";
+    }
+    ryvo_pairing::wipe(pt.data(), pt.size());
+
+    std::string env;
+    const bool ok_enc = ryvo_pairing::PairingManager::encrypt_pair_wifi_reply(
+        confirm_key, pair_id, seq, code, res, env);
+    ryvo_pairing::wipe(confirm_key, sizeof(confirm_key));
+    if (!ok_enc) {
+      send_plain_json(req, 500, "{\"ok\":false,\"error\":\"encrypt_failed\"}");
+      return;
+    }
+    send_plain_json(req, code, env);
   }
 
   void handle_pair_finish_(esphome::web_server_idf::AsyncWebServerRequest *req) {
@@ -540,7 +666,7 @@ class ApiServer : public esphome::web_server_idf::AsyncWebHandler {
     out.append("\",\"expires_in_s\":");
     out.append(std::to_string(exp_s));
     append_str_field(out, "board_id", bid);
-    append_str_field(out, "mdns", esphome::App.get_name() + ".local");
+    append_str_field(out, "mdns", ryvo_pairing::hostname() + ".local");
     out.push_back('}');
     ryvo_pairing::wipe(token.data(), token.size());
     send_encrypted_json(req, snap, path, seq, 200, out);
@@ -583,9 +709,11 @@ class ApiServer : public esphome::web_server_idf::AsyncWebHandler {
     std::string op;
     ryvo_pairing::json_get_string(pt, "op", op);
     EntityBindings ent;
+    RelayLedBindings led;
     {
       std::lock_guard<std::mutex> lock(this->mu_);
       ent = this->ent_;
+      led = this->led_;
     }
 
     int code = 200;
@@ -666,17 +794,100 @@ class ApiServer : public esphome::web_server_idf::AsyncWebHandler {
     } else if (op == "save_switches") {
       std::string names;
       int64_t hidden = -1;
+      bool updated = false;
       if (ryvo_pairing::json_get_string(pt, "names", names) && ent.switch_names != nullptr) {
         ent.switch_names->make_call().set_value(names).perform();
+        updated = true;
       }
-      if (ryvo_pairing::json_get_int(pt, "hidden", hidden) && hidden >= 0 && hidden <= 255 &&
-          ent.hidden_switches != nullptr) {
-        ent.hidden_switches->make_call().set_value(static_cast<float>(hidden)).perform();
+      if (ryvo_pairing::json_get_int(pt, "hidden", hidden)) {
+        if (hidden < 0 || hidden > 255 || ent.hidden_switches == nullptr) {
+          code = 400;
+          res = "{\"ok\":false,\"error\":\"invalid_hidden_mask\"}";
+        } else {
+          ent.hidden_switches->make_call().set_value(static_cast<float>(hidden)).perform();
+          updated = true;
+        }
+      }
+      if (code == 200 && !updated) {
+        code = 400;
+        res = "{\"ok\":false,\"error\":\"missing_switch_fields\"}";
+      }
+    } else if (op == "set_relay_led_sync") {
+      bool state = false;
+      if (!ryvo_pairing::json_get_bool(pt, "state", state) || led.sync == nullptr) {
+        code = led.sync == nullptr ? 404 : 400;
+        res = led.sync == nullptr ? "{\"ok\":false,\"error\":\"relay_led_unavailable\"}"
+                                  : "{\"ok\":false,\"error\":\"invalid_state\"}";
+      } else {
+        if (state) led.sync->turn_on();
+        else led.sync->turn_off();
+      }
+    } else if (op == "set_relay_led_brightness") {
+      double val = 0;
+      if (led.brightness == nullptr) {
+        code = 404;
+        res = "{\"ok\":false,\"error\":\"relay_led_unavailable\"}";
+      } else if (!ryvo_pairing::json_get_double(pt, "value", val) || std::isnan(val) || val < 0 || val > 100) {
+        code = 400;
+        res = "{\"ok\":false,\"error\":\"invalid_brightness\"}";
+      } else {
+        led.brightness->make_call().set_value(static_cast<float>(val)).perform();
+      }
+    } else if (op == "set_relay_led_map") {
+      int64_t mask = -1;
+      if (led.map == nullptr) {
+        code = 404;
+        res = "{\"ok\":false,\"error\":\"relay_led_unavailable\"}";
+      } else if (!ryvo_pairing::json_get_int(pt, "mask", mask) || mask < 0 || mask > 255) {
+        code = 400;
+        res = "{\"ok\":false,\"error\":\"invalid_mask\"}";
+      } else {
+        led.map->make_call().set_value(static_cast<float>(mask)).perform();
+      }
+    } else if (op == "set_relay_led_color") {
+      int64_t ch = 0;
+      bool on = false;
+      int64_t rgb = -1;
+      if (!ryvo_pairing::json_get_int(pt, "ch", ch) || ch < 1 || ch > 8 ||
+          !ryvo_pairing::json_get_bool(pt, "on", on) ||
+          !ryvo_pairing::json_get_int(pt, "rgb", rgb) || rgb < 0 || rgb > 0xFFFFFF) {
+        code = 400;
+        res = "{\"ok\":false,\"error\":\"invalid_led_color\"}";
+      } else {
+        auto *num = on ? led.on_colors[ch - 1] : led.off_colors[ch - 1];
+        if (num == nullptr) {
+          code = 404;
+          res = "{\"ok\":false,\"error\":\"relay_led_unavailable\"}";
+        } else {
+          num->make_call().set_value(static_cast<float>(rgb)).perform();
+        }
+      }
+    } else if (op == "set_room_name") {
+      std::string name;
+      if (!ryvo_pairing::json_get_string(pt, "name", name) || !is_valid_room_name(name) ||
+          ent.room_name == nullptr) {
+        code = ent.room_name == nullptr ? 404 : 400;
+        res = ent.room_name == nullptr ? "{\"ok\":false,\"error\":\"room_name_unavailable\"}"
+                                       : "{\"ok\":false,\"error\":\"invalid_room_name\"}";
+      } else {
+        ent.room_name->make_call().set_value(name).perform();
       }
     } else if (op == "update_check") {
       if (ent.check_updates != nullptr) ent.check_updates->press();
     } else if (op == "update_install") {
-      if (ent.fw_update != nullptr) ent.fw_update->perform(false);
+      if (ent.fw_update == nullptr) {
+        code = 404;
+        res = "{\"ok\":false,\"error\":\"update_unavailable\"}";
+      } else {
+        const std::string cur_v = ent.fw_update->update_info.current_version;
+        const std::string lat_v = ent.fw_update->update_info.latest_version;
+        if (!is_newer_semver(lat_v, cur_v)) {
+          code = 409;
+          res = "{\"ok\":false,\"error\":\"downgrade_rejected\"}";
+        } else {
+          ent.fw_update->perform(false);
+        }
+      }
     } else if (op == "wifi_scan") {
       std::string err;
       if (ryvo_wifi::start_scan(err)) {
@@ -746,6 +957,24 @@ class ApiServer : public esphome::web_server_idf::AsyncWebHandler {
       return;
     }
 
+    static constexpr size_t kAppHeaderProbeLen =
+        sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) + sizeof(esp_app_desc_t);
+    std::string cur_ver;
+    std::string expected_project;
+    {
+      const esp_app_desc_t *running = esp_app_get_description();
+      if (running != nullptr) {
+        cur_ver = running->version;
+        expected_project = running->project_name;
+      }
+    }
+#ifdef ESPHOME_PROJECT_VERSION
+    if (cur_ver.empty()) cur_ver = ESPHOME_PROJECT_VERSION;
+#endif
+#ifdef ESPHOME_PROJECT_NAME
+    if (expected_project.empty()) expected_project = ESPHOME_PROJECT_NAME;
+#endif
+
     const esp_partition_t *target = esp_ota_get_next_update_partition(nullptr);
     esp_ota_handle_t ota_handle = 0;
     if (target == nullptr || esp_ota_begin(target, OTA_WITH_SEQUENTIAL_WRITES, &ota_handle) != ESP_OK) {
@@ -759,6 +988,11 @@ class ApiServer : public esphome::web_server_idf::AsyncWebHandler {
     mbedtls_sha256_starts(&sha, 0);
 
     std::vector<uint8_t> buf(2048);
+    std::vector<uint8_t> hdr_probe;
+    hdr_probe.reserve(kAppHeaderProbeLen);
+    bool header_checked = false;
+    int header_err_code = 0;
+    std::string header_err;
     size_t received = 0;
     bool write_ok = true;
     while (received < r->content_len) {
@@ -770,6 +1004,40 @@ class ApiServer : public esphome::web_server_idf::AsyncWebHandler {
         break;
       }
       mbedtls_sha256_update(&sha, buf.data(), static_cast<size_t>(n));
+      if (!header_checked) {
+        const size_t need = std::min(kAppHeaderProbeLen - hdr_probe.size(), static_cast<size_t>(n));
+        hdr_probe.insert(hdr_probe.end(), buf.data(), buf.data() + need);
+        if (hdr_probe.size() == kAppHeaderProbeLen) {
+          header_checked = true;
+          esp_app_desc_t desc{};
+          memcpy(&desc, hdr_probe.data() + sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t),
+                 sizeof(desc));
+          if (desc.magic_word != ESP_APP_DESC_MAGIC_WORD) {
+            header_err_code = 400;
+            header_err = "invalid_image_header";
+            write_ok = false;
+            break;
+          }
+          char proj_buf[sizeof(desc.project_name) + 1]{};
+          char ver_buf[sizeof(desc.version) + 1]{};
+          memcpy(proj_buf, desc.project_name, sizeof(desc.project_name));
+          memcpy(ver_buf, desc.version, sizeof(desc.version));
+          const std::string inc_proj(proj_buf);
+          const std::string inc_ver(ver_buf);
+          if (!expected_project.empty() && inc_proj != expected_project) {
+            header_err_code = 400;
+            header_err = "wrong_project";
+            write_ok = false;
+            break;
+          }
+          if (!is_newer_semver(inc_ver, cur_ver)) {
+            header_err_code = 409;
+            header_err = "downgrade_rejected";
+            write_ok = false;
+            break;
+          }
+        }
+      }
       if (esp_ota_write(ota_handle, buf.data(), static_cast<size_t>(n)) != ESP_OK) {
         write_ok = false;
         break;
@@ -781,15 +1049,29 @@ class ApiServer : public esphome::web_server_idf::AsyncWebHandler {
     mbedtls_sha256_finish(&sha, got_sha);
     mbedtls_sha256_free(&sha);
 
-    if (!write_ok || received != declared_size || !ryvo_pairing::ct_equal(got_sha, expect_sha, 32)) {
+    if (!header_err.empty()) {
+      esp_ota_abort(ota_handle);
+      send_encrypted_json(req, snap, path, seq, header_err_code,
+                          "{\"ok\":false,\"error\":\"" + header_err + "\"}");
+      ryvo_pairing::wipe(&snap, sizeof(snap));
+      return;
+    }
+
+    if (!header_checked || !write_ok || received != declared_size ||
+        !ryvo_pairing::ct_equal(got_sha, expect_sha, 32)) {
       esp_ota_abort(ota_handle);
       send_encrypted_json(req, snap, path, seq, 400, "{\"ok\":false,\"error\":\"sha256_mismatch\"}");
       ryvo_pairing::wipe(&snap, sizeof(snap));
       return;
     }
 
-    if (esp_ota_end(ota_handle) != ESP_OK) {
-      send_encrypted_json(req, snap, path, seq, 400, "{\"ok\":false,\"error\":\"ota_verify_failed\"}");
+    const esp_err_t end_err = esp_ota_end(ota_handle);
+    if (end_err != ESP_OK) {
+      const char *err_str = (end_err == ESP_ERR_OTA_VALIDATE_FAILED)
+                                ? "ota_signature_invalid"
+                                : "ota_verify_failed";
+      send_encrypted_json(req, snap, path, seq, 400,
+                          std::string("{\"ok\":false,\"error\":\"") + err_str + "\"}");
       ryvo_pairing::wipe(&snap, sizeof(snap));
       return;
     }
@@ -807,13 +1089,15 @@ class ApiServer : public esphome::web_server_idf::AsyncWebHandler {
 
   std::string build_state_json_() {
     EntityBindings ent;
+    RelayLedBindings led;
     {
       std::lock_guard<std::mutex> lock(this->mu_);
       ent = this->ent_;
+      led = this->led_;
     }
 
     std::string out;
-    out.reserve(1024);
+    out.reserve(2560);
     out.append("{\"relays\":[");
     for (int i = 0; i < 8; i++) {
       if (i > 0) out.push_back(',');
@@ -874,17 +1158,72 @@ class ApiServer : public esphome::web_server_idf::AsyncWebHandler {
     out.append(",\"uptime_s\":");
     out.append(std::to_string(esphome::millis() / 1000u));
     append_str_field(out, "board_id", ryvo_pairing::instance().board_id_hex());
-    append_str_field(out, "friendly_name", esphome::App.get_friendly_name());
+    append_str_field(out, "hostname", ryvo_pairing::hostname() + ".local");
+    append_str_field(out, "ap_ssid", ryvo_pairing::ap_ssid());
+    out.append(",\"proto_ver\":");
+    out.append(std::to_string(RYVO_PROTO_VER));
+    append_str_field(out, "min_app_ver", RYVO_MIN_APP_VER);
+    const std::string saved_room =
+        (ent.room_name != nullptr && !ent.room_name->state.empty())
+            ? ent.room_name->state
+            : esphome::App.get_friendly_name();
+    append_str_field(out, "room_name", saved_room);
+    append_str_field(out, "friendly_name", saved_room);
     append_str_field(out, "upd_status", ent.upd_status != nullptr ? ent.upd_status->state : "");
     out.append(",\"upd_progress\":");
     append_num_or_null(out, ent.upd_progress, 0);
     if (ent.fw_update != nullptr) {
-      append_str_field(out, "cur_ver", ent.fw_update->update_info.current_version);
-      append_str_field(out, "lat_ver", ent.fw_update->update_info.latest_version);
+      const std::string cur_v = ent.fw_update->update_info.current_version;
+      const std::string lat_v = ent.fw_update->update_info.latest_version;
+      append_str_field(out, "cur_ver", cur_v);
+      append_str_field(out, "fw_ver", cur_v);
+      append_str_field(out, "lat_ver", lat_v);
+      append_str_field(out, "upd_title", ent.fw_update->update_info.title);
       append_str_field(out, "rel_summary", ent.fw_update->update_info.summary);
       append_str_field(out, "rel_url", ent.fw_update->update_info.release_url);
       out.append(",\"upd_avail\":");
-      append_bool(out, ent.fw_update->state == esphome::update::UPDATE_STATE_AVAILABLE);
+      append_bool(out, ent.fw_update->state == esphome::update::UPDATE_STATE_AVAILABLE &&
+                           is_newer_semver(lat_v, cur_v));
+    }
+    if (led.sync != nullptr || led.brightness != nullptr || led.map != nullptr) {
+      out.append(",\"relay_led\":{\"sync\":");
+      if (led.sync != nullptr && led.sync->has_state()) append_bool(out, led.sync->state);
+      else out.append("null");
+      out.append(",\"brightness\":");
+      if (led.brightness != nullptr && led.brightness->has_state() && !std::isnan(led.brightness->state)) {
+        out.append(std::to_string(static_cast<int>(std::lround(led.brightness->state))));
+      } else {
+        out.append("null");
+      }
+      out.append(",\"map\":");
+      if (led.map != nullptr && led.map->has_state() && !std::isnan(led.map->state)) {
+        out.append(std::to_string(static_cast<int>(std::lround(led.map->state))));
+      } else {
+        out.append("null");
+      }
+      out.append(",\"on\":[");
+      for (int i = 0; i < 8; i++) {
+        if (i > 0) out.push_back(',');
+        auto *n = led.on_colors[i];
+        if (n != nullptr && n->has_state() && !std::isnan(n->state)) {
+          out.append(std::to_string(static_cast<int>(std::lround(n->state))));
+        } else {
+          out.append("null");
+        }
+      }
+      out.append("],\"off\":[");
+      for (int i = 0; i < 8; i++) {
+        if (i > 0) out.push_back(',');
+        auto *n = led.off_colors[i];
+        if (n != nullptr && n->has_state() && !std::isnan(n->state)) {
+          out.append(std::to_string(static_cast<int>(std::lround(n->state))));
+        } else {
+          out.append("null");
+        }
+      }
+      out.append("]}");
+    } else {
+      out.append(",\"relay_led\":null");
     }
     out.append(",\"wifi\":");
     out.append(ryvo_wifi::build_status_json());
@@ -895,6 +1234,7 @@ class ApiServer : public esphome::web_server_idf::AsyncWebHandler {
   bool registered_{false};
   std::mutex mu_;
   EntityBindings ent_{};
+  RelayLedBindings led_{};
   std::mutex sse_mu_;
   SseClient *sse_clients_[MAX_SSE_CLIENTS]{};
   uint32_t last_state_hash_{0};
@@ -910,6 +1250,7 @@ inline void ApiServer::on_revoked_trampoline_(uint8_t key_id) {
 }
 
 inline void bind_entities(const EntityBindings &b) { instance().bind(b); }
+inline void bind_relay_leds(const RelayLedBindings &lb) { instance().bind_relay_leds(lb); }
 inline void register_early() { instance().register_early(); }
 inline void tick() { instance().tick(); }
 

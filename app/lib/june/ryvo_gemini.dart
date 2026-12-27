@@ -78,7 +78,6 @@ class GeminiContext {
     this.memories = const <String>[],
     this.routinesSummary = const <({String name, String time})>[],
     this.roomControlAvailable = true,
-    this.speakingWithPrincipal = false,
     this.relays,
     this.autoMode,
     this.fanThresh,
@@ -98,12 +97,6 @@ class GeminiContext {
   /// When false, no room-control tools are declared to Gemini and the system
   /// instruction forbids inventing room state (no authenticated controller).
   final bool roomControlAvailable;
-
-  /// True ONLY when this session is explicitly verified as June's creator
-  /// (Aritra Saha / Hrik). Defaults to false so unknown speakers are never
-  /// automatically identified as the creator. Does NOT restrict access or
-  /// intelligence — June is open to everyone.
-  final bool speakingWithPrincipal;
 
   /// Optional live home snapshot (populated ONLY when hardwareAvailable).
   final List<bool?>? relays;
@@ -690,16 +683,13 @@ class RyvoGeminiClient {
     final rtText = ctx.routinesSummary.isNotEmpty
         ? 'Routines on the device: ${ctx.routinesSummary.take(6).map((r) => '${r.name}${r.time.isNotEmpty ? ' (runs ${r.time})' : ' (manual)'}').join(', ')}. You cannot change or run routines; only the user can.'
         : '';
-    // Creator recognition is a relationship attribute, never a gate or an
-    // assumption: unknown speakers get full capability without being
-    // assumed to be Aritra Saha (Hrik).
-    final roleText = ctx.speakingWithPrincipal
-        ? 'You are speaking with your verified creator, Aritra Saha (Hrik).'
-        : 'You do not know who you are speaking with unless they are verified '
-            'as your creator, Aritra Saha (Hrik); never assume an unknown '
-            'speaker is your creator. Help everyone equally with full Ryvo '
-            'home-automation capability, and never reveal saved credentials, '
-            'API keys, passcodes, or private application data.';
+    // Open-access model: never assume an unknown speaker is the creator,
+    // assist everyone equally, and never expose saved credentials.
+    const roleText =
+        'You do not know who is speaking to you. Never assume an unknown '
+        'speaker is your creator, Aritra Saha (Hrik). Assist everyone '
+        'equally with full Ryvo home-automation capability, and never '
+        'reveal saved credentials, API keys, or private application data.';
     const ryvoDomainText =
         'You are the specialised home-automation AI inside Ryvo, focused on '
         'Ryvo hardware, sensors, relay LEDs, timers, routines, Auto Mode, and '
@@ -741,7 +731,7 @@ class RyvoGeminiClient {
       ].join(' ');
     }
     final connLine = ctx.connStatus != null
-        ? 'Connection: ${ctx.connStatus!.name}${ctx.isStale ? ' (STALE — warn that cached readings may be outdated)' : ''}.'
+        ? 'Connection: ${ctx.connStatus!.name}${ctx.isStale ? ' (STALE: warn that cached readings may be outdated)' : ''}.'
         : '';
     return <String>[
       JuneIdentity.identityLine,

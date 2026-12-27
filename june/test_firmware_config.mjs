@@ -198,12 +198,8 @@ test("routine queue exists: start-or-queue, stop cancels, depth published (B10)"
 });
 
 // --- Relay LED Synchronisation -------------------------------------------
-test("relay LED strip: internal light, board substitutions, sentinel pin", () => {
+test("relay LED strip: internal light, board substitutions, confirmed GPIO13", () => {
   const ledYaml = read("firmware/modules/relay_leds.yaml");
-  // The light entity lives in the feature module and consumes the
-  // board's physical substitutions; the board keeps NO light of its own
-  // (the recovery/public nodes include the board and must stay
-  // flashable even while the LED data pin is unset).
   assert.match(
     ledYaml,
     /platform: esp32_rmt_led_strip[\s\S]*?id: relay_led_strip[\s\S]*?internal: true[\s\S]*?pin: \$\{relay_led_strip_pin\}[\s\S]*?chipset: \$\{relay_led_strip_chipset\}[\s\S]*?rgb_order: \$\{relay_led_strip_rgb_order\}[\s\S]*?restore_mode: ALWAYS_OFF[\s\S]*?default_transition_length: 0s/,
@@ -212,20 +208,17 @@ test("relay LED strip: internal light, board substitutions, sentinel pin", () =>
   assert.match(ledYaml, /num_leds: 8/, "one LED per relay");
   assert.equal((ledYaml.match(/GPIO\d+/g) || []).length, 0, "module must not invent a pin");
   assert.ok(!boardYaml.includes("esp32_rmt_led_strip"), "board file must not define the LED light");
-  // The repository does not record the strip's data pin, so the board
-  // documents it as an INTENTIONAL INVALID sentinel: `esphome config`
-  // fails loudly until the real pin replaces it. Chipset/RGB order are
-  // adjustable substitutions (WS2812-family default, GRB).
-  assert.match(boardYaml, /relay_led_strip_pin: GPIO255/, "unknown pin must stay a loud sentinel");
+  assert.match(boardYaml, /relay_led_strip_pin: GPIO13/, "confirmed WS2812 data pin");
   assert.match(boardYaml, /relay_led_strip_chipset: WS2812/);
   assert.match(boardYaml, /relay_led_strip_rgb_order: GRB/);
 });
 
-test("only nodes that opt into relay LED sync pay for the unset pin", () => {
+test("sellable public node and full node include relay LEDs; minimal recovery does not", () => {
   assert.match(nodeYaml, /relay_leds: !include \.\.\/modules\/relay_leds\.yaml/, "full node opts in");
-  for (const f of ["firmware/nodes/ryvo-room1.yaml", "firmware/nodes/ryvo-room1-public.yaml"]) {
-    assert.ok(!read(f).includes("modules/relay_leds.yaml"), `${f} must not require the LED pin`);
-  }
+  const pubYaml = read("firmware/nodes/ryvo-room1-public.yaml");
+  assert.match(pubYaml, /relay_leds: !include \.\.\/modules\/relay_leds\.yaml/, "public sell build includes relay LEDs");
+  assert.match(pubYaml, /pairing_relay_leds: !include \.\.\/modules\/pairing_relay_leds\.yaml/, "public sell build binds relay LEDs to paired API");
+  assert.ok(!read("firmware/nodes/ryvo-room1.yaml").includes("modules/relay_leds.yaml"), "minimal recovery node omits relay LEDs");
 });
 
 test("one authoritative mapping: single script, 150 ms poll, real states", () => {

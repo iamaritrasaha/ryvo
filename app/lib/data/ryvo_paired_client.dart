@@ -5,8 +5,10 @@ import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 import 'package:ryvo/core/local_http_policy.dart';
+import 'package:ryvo/core/ryvo_compat.dart';
 import 'package:ryvo/core/ryvo_constants.dart';
 import 'package:ryvo/data/ryvo_pairing_crypto.dart';
+import 'package:ryvo/data/ryvo_sse_client.dart';
 
 class PairedBoardSession {
   PairedBoardSession({
@@ -17,6 +19,10 @@ class PairedBoardSession {
     required this.friendlyName,
     required this.fwVersion,
     required this.expiresAt,
+    this.hostname = '',
+    this.apSsid = '',
+    this.protoVer,
+    this.minAppVer = '',
   });
 
   final Uint8List sid8;
@@ -26,9 +32,53 @@ class PairedBoardSession {
   final String friendlyName;
   final String fwVersion;
   final DateTime expiresAt;
+  final String hostname;
+  final String apSsid;
+  final int? protoVer;
+  final String minAppVer;
   int seq = 0;
 
   bool get isExpired => DateTime.now().isAfter(expiresAt);
+}
+
+/// Active ephemeral ECDH pairing handshake held across SoftAP Wi-Fi scan and finish.
+class ActivePairingHandshake {
+  ActivePairingHandshake({
+    required this.baseUrl,
+    required this.mode,
+    required this.boardId,
+    required this.keyId,
+    required this.pairIdHex,
+    required this.pairId8,
+    required this.cNonceHex,
+    required this.bNonceHex,
+    required this.pairKey,
+    required this.confirmKey,
+    required this.friendlyName,
+    required this.fwVersion,
+    this.hostname = '',
+    this.apSsid = '',
+    this.protoVer,
+    this.minAppVer = '',
+  });
+
+  final String baseUrl;
+  final String mode;
+  final String boardId;
+  final int keyId;
+  final String pairIdHex;
+  final Uint8List pairId8;
+  final String cNonceHex;
+  final String bNonceHex;
+  final Uint8List pairKey;
+  final Uint8List confirmKey;
+  final String friendlyName;
+  final String fwVersion;
+  final String hostname;
+  final String apSsid;
+  final int? protoVer;
+  final String minAppVer;
+  int wifiScanSeq = 0;
 }
 
 class PairedDeviceInfo {
@@ -54,6 +104,8 @@ class PairingHandshakeResult {
     this.fwVersion = '',
     this.committed = false,
     this.mac = '',
+    this.hostname = '',
+    this.apSsid = '',
   });
 
   final bool ok;
@@ -65,6 +117,8 @@ class PairingHandshakeResult {
   final String fwVersion;
   final bool committed;
   final String mac;
+  final String hostname;
+  final String apSsid;
 }
 
 class OpenLanWindowResult {
@@ -114,6 +168,14 @@ class RyvoPairedClient {
 
   PairedBoardSession? get activeSession => _session;
   bool get hasCredentials => _baseUrl != null && _keyId != null && _pairKey != null;
+  String? get baseUrl => _baseUrl;
+  int? get keyId => _keyId;
+  String? get expectedBoardId => _expectedBoardId;
+  RyvoPairingCrypto get pairingCrypto => crypto;
+
+  void clearSession() {
+    _session = null;
+  }
 
   void configure({
     required String baseUrl,
@@ -132,30 +194,27 @@ class RyvoPairedClient {
     _session = null;
   }
 
-  /// Runs ephemeral P-256 ECDH pairing with the board (`mode`: `'ap'` or `'lan'`).
-  /// Verifies the board's `board_confirm` and `fin_mac` in constant time before
-  /// returning the new per-phone 256-bit `pair_key`.
-  Future<PairingHandshakeResult> pairWithBoard({
+  /// Step 1 of pairing: runs ephemeral P-256 ECDH with the board and verifies
+  /// `board_confirm`, returning an active handshake that can optionally scan
+  /// 2.4 GHz Wi-Fi over the SoftAP before calling [pairFinishSession].
+  Future<({ActivePairingHandshake? handshake, String? error})> pairStartSession({
     required String baseUrl,
     required String mode,
     required String code,
     required String phoneLabel,
     String? expectedBoardId,
-    String? wifiSsid,
-    String? wifiPassword,
-    bool wifiHidden = false,
   }) async {
     final Uri origin;
     try {
       origin = LocalHttpPolicy.normalizeDeviceBaseUrl(baseUrl);
     } on InsecureUrlException catch (e) {
-      return PairingHandshakeResult(ok: false, error: e.message);
+      return (handshake: null, error: e.message);
     }
     final cleanCode = PairingQrPayload.normalizeCode(code);
     if (cleanCode.length < 8) {
-      return const PairingHandshakeResult(
-        ok: false,
-        error: 'Enter the full pairing code shown on your Ryvo setup output.',
+      return (
+        handshake: null,
+        error: 'Enter the full pairing code shown on your Ryvo setup card.',
       );
     }
 
@@ -175,10 +234,14 @@ class RyvoPairedClient {
       timeout: const Duration(seconds: 8),
     );
     final startJson = _tryDecodeMap(startResp.body);
-    if (startResp.statusCode != 200 || startJson == null || startJson['ok'] != true) {
-      return PairingHandshakeResult(
-        ok: false,
-        error: _friendlyPairError('${startJson?['error'] ?? startResp.statusCode}'),
+    if (startResp.statusCode != 200 ||
+        startJson == null ||
+        startJson['ok'] != true) {
+      return (
+        handshake: null,
+        error: _friendlyPairError(
+          '${startJson?['error'] ?? startResp.statusCode}',
+        ),
       );
     }
 
@@ -186,10 +249,22 @@ class RyvoPairedClient {
     if (expectedBoardId != null &&
         expectedBoardId.isNotEmpty &&
         boardId != expectedBoardId.toLowerCase()) {
-      return const PairingHandshakeResult(
-        ok: false,
-        error: 'This board ID does not match the QR code. Pairing aborted.',
+      return (
+        handshake: null,
+        error: 'This board ID does not match the scanned card. Pairing aborted.',
       );
+    }
+
+    final protoVer = startJson['proto_ver'] is int
+        ? startJson['proto_ver'] as int
+        : null;
+    final minAppVer = '${startJson['min_app_ver'] ?? ''}';
+    final compatErr = RyvoCompat.checkBoardCompat(
+      protoVer: protoVer,
+      minAppVer: minAppVer,
+    );
+    if (compatErr != null) {
+      return (handshake: null, error: compatErr);
     }
 
     final pairIdHex = '${startJson['pair_id'] ?? ''}';
@@ -197,7 +272,9 @@ class RyvoPairedClient {
     final qBoard = RyvoPairingCrypto.fromHex('${startJson['q_b'] ?? ''}');
     final bNonceHex = '${startJson['b_nonce'] ?? ''}';
     final bNonce = RyvoPairingCrypto.fromHex(bNonceHex);
-    final boardConfirm = RyvoPairingCrypto.fromHex('${startJson['board_confirm'] ?? ''}');
+    final boardConfirm = RyvoPairingCrypto.fromHex(
+      '${startJson['board_confirm'] ?? ''}',
+    );
     final keyId = startJson['key_id'] is int ? startJson['key_id'] as int : 0;
     if (pairId8 == null ||
         pairId8.length != 8 ||
@@ -209,8 +286,8 @@ class RyvoPairedClient {
         boardConfirm.length != 32 ||
         keyId < 1 ||
         keyId > 4) {
-      return const PairingHandshakeResult(
-        ok: false,
+      return (
+        handshake: null,
         error: 'Malformed pairing response from board.',
       );
     }
@@ -233,33 +310,122 @@ class RyvoPairedClient {
     );
     final expectBoardBytes = RyvoPairingCrypto.fromHex(expectBoardMac)!;
     if (!RyvoPairingCrypto.ctEqual(boardConfirm, expectBoardBytes)) {
-      return const PairingHandshakeResult(
-        ok: false,
+      return (
+        handshake: null,
         error: 'Pairing code did not match this board (verification failed).',
       );
     }
 
+    return (
+      handshake: ActivePairingHandshake(
+        baseUrl: origin.toString(),
+        mode: mode,
+        boardId: boardId,
+        keyId: keyId,
+        pairIdHex: pairIdHex,
+        pairId8: pairId8,
+        cNonceHex: cNonceHex,
+        bNonceHex: bNonceHex,
+        pairKey: keys.pairKey,
+        confirmKey: keys.confirmKey,
+        friendlyName: '${startJson['friendly_name'] ?? 'Ryvo Room 1'}',
+        fwVersion: '${startJson['fw_version'] ?? ''}',
+        hostname: '${startJson['hostname'] ?? ''}'.trim().toLowerCase(),
+        apSsid: '${startJson['ap_ssid'] ?? ''}'.trim(),
+        protoVer: protoVer,
+        minAppVer: minAppVer,
+      ),
+      error: null,
+    );
+  }
+
+  /// Encrypted SoftAP-only 2.4 GHz Wi-Fi scan request during onboarding.
+  Future<Map<String, dynamic>> sendPairWifiOp(
+    ActivePairingHandshake hs,
+    String action,
+  ) async {
+    final seq = ++hs.wifiScanSeq;
+    final ct = await crypto.encryptPairWifiScanReq(
+      confirmKey: hs.confirmKey,
+      pairId8: hs.pairId8,
+      pairIdHex: hs.pairIdHex,
+      seq: seq,
+      action: action,
+    );
+    final uri = Uri.parse(hs.baseUrl).resolve('/ryvo/v1/pair/wifi');
+    final resp = await _sendPlainPost(
+      uri,
+      <String, dynamic>{
+        'pair_id': hs.pairIdHex,
+        'seq': seq,
+        'ct': ct,
+      },
+      timeout: const Duration(seconds: 8),
+    );
+    final env = _tryDecodeMap(resp.body);
+    if (env != null && env['ct'] is String) {
+      final plain = await crypto.decryptPairWifiScanResp(
+        confirmKey: hs.confirmKey,
+        pairId8: hs.pairId8,
+        pairIdHex: hs.pairIdHex,
+        seq: seq,
+        statusCode: resp.statusCode,
+        ctBase64: env['ct'] as String,
+      );
+      if (plain == null) {
+        throw const PairedApiException(
+          'Wi-Fi scan authentication failed.',
+          code: 'bad_resp_mac',
+        );
+      }
+      final decoded = _tryDecodeMap(plain);
+      if (decoded == null) {
+        throw const PairedApiException('Unreadable Wi-Fi scan reply.');
+      }
+      if (resp.statusCode >= 400) {
+        throw PairedApiException(
+          _friendlyPairError('${decoded['error'] ?? resp.statusCode}'),
+          statusCode: resp.statusCode,
+          code: '${decoded['error'] ?? ''}',
+        );
+      }
+      return decoded;
+    }
+    throw PairedApiException(
+      _friendlyPairError('${env?['error'] ?? resp.statusCode}'),
+      statusCode: resp.statusCode,
+      code: '${env?['error'] ?? ''}',
+    );
+  }
+
+  /// Step 2 of pairing: verifies `fin_mac` in constant time before returning `pair_key`.
+  Future<PairingHandshakeResult> pairFinishSession(
+    ActivePairingHandshake hs, {
+    String? wifiSsid,
+    String? wifiPassword,
+    bool wifiHidden = false,
+  }) async {
     final phoneConfirmHex = await crypto.computeHmacHex(
-      keys.confirmKey,
-      'c|$pairIdHex|$keyId|$cNonceHex|$bNonceHex',
+      hs.confirmKey,
+      'c|${hs.pairIdHex}|${hs.keyId}|${hs.cNonceHex}|${hs.bNonceHex}',
     );
 
     final finishBody = <String, dynamic>{
-      'pair_id': pairIdHex,
+      'pair_id': hs.pairIdHex,
       'phone_confirm': phoneConfirmHex,
     };
     if (wifiSsid != null && wifiSsid.isNotEmpty) {
       finishBody['enc_wifi'] = await crypto.encryptPairWifi(
-        confirmKey: keys.confirmKey,
-        pairId8: pairId8,
-        pairIdHex: pairIdHex,
+        confirmKey: hs.confirmKey,
+        pairId8: hs.pairId8,
+        pairIdHex: hs.pairIdHex,
         ssid: wifiSsid,
         password: wifiPassword ?? '',
         hidden: wifiHidden,
       );
     }
 
-    final finUri = origin.resolve('/ryvo/v1/pair/finish');
+    final finUri = Uri.parse(hs.baseUrl).resolve('/ryvo/v1/pair/finish');
     final finResp = await _sendPlainPost(
       finUri,
       finishBody,
@@ -279,8 +445,8 @@ class RyvoPairedClient {
     final finMac = RyvoPairingCrypto.fromHex('${finJson['fin_mac'] ?? ''}');
     final expectFin = RyvoPairingCrypto.fromHex(
       await crypto.computeHmacHex(
-        keys.confirmKey,
-        'f|$pairIdHex|${committed ? '1' : '0'}',
+        hs.confirmKey,
+        'f|${hs.pairIdHex}|${committed ? '1' : '0'}',
       ),
     )!;
     if (finMac == null || !RyvoPairingCrypto.ctEqual(finMac, expectFin)) {
@@ -292,13 +458,46 @@ class RyvoPairedClient {
 
     return PairingHandshakeResult(
       ok: true,
-      boardId: boardId,
-      keyId: keyId,
-      pairKeyHex: RyvoPairingCrypto.toHex(keys.pairKey),
-      friendlyName: '${startJson['friendly_name'] ?? 'Ryvo Room 1'}',
-      fwVersion: '${startJson['fw_version'] ?? ''}',
+      boardId: hs.boardId,
+      keyId: hs.keyId,
+      pairKeyHex: RyvoPairingCrypto.toHex(hs.pairKey),
+      friendlyName: hs.friendlyName,
+      fwVersion: hs.fwVersion,
       committed: committed,
       mac: '${finJson['mac'] ?? ''}',
+      hostname: hs.hostname,
+      apSsid: hs.apSsid,
+    );
+  }
+
+  /// Runs ephemeral P-256 ECDH pairing with the board (`mode`: `'ap'` or `'lan'`).
+  /// Verifies the board's `board_confirm` and `fin_mac` in constant time before
+  /// returning the new per-phone 256-bit `pair_key`.
+  Future<PairingHandshakeResult> pairWithBoard({
+    required String baseUrl,
+    required String mode,
+    required String code,
+    required String phoneLabel,
+    String? expectedBoardId,
+    String? wifiSsid,
+    String? wifiPassword,
+    bool wifiHidden = false,
+  }) async {
+    final started = await pairStartSession(
+      baseUrl: baseUrl,
+      mode: mode,
+      code: code,
+      phoneLabel: phoneLabel,
+      expectedBoardId: expectedBoardId,
+    );
+    if (started.handshake == null) {
+      return PairingHandshakeResult(ok: false, error: started.error);
+    }
+    return pairFinishSession(
+      started.handshake!,
+      wifiSsid: wifiSsid,
+      wifiPassword: wifiPassword,
+      wifiHidden: wifiHidden,
     );
   }
 
@@ -376,6 +575,16 @@ class RyvoPairedClient {
       );
     }
 
+    final protoVer = j['proto_ver'] is int ? j['proto_ver'] as int : null;
+    final minAppVer = '${j['min_app_ver'] ?? ''}';
+    final compatErr = RyvoCompat.checkBoardCompat(
+      protoVer: protoVer,
+      minAppVer: minAppVer,
+    );
+    if (compatErr != null) {
+      throw PairedApiException(compatErr, code: 'incompatible_version');
+    }
+
     final ttlS = j['expires_in_s'] is int ? j['expires_in_s'] as int : 900;
     final sess = PairedBoardSession(
       sid8: sid8,
@@ -383,7 +592,11 @@ class RyvoPairedClient {
       sKey: sKey,
       boardId: boardId,
       friendlyName: '${j['friendly_name'] ?? 'Ryvo Room 1'}',
-      fwVersion: '${j['fw_version'] ?? ''}',
+      fwVersion: '${j['fw_ver'] ?? j['fw_version'] ?? ''}',
+      hostname: '${j['hostname'] ?? ''}'.trim().toLowerCase(),
+      apSsid: '${j['ap_ssid'] ?? ''}'.trim(),
+      protoVer: protoVer,
+      minAppVer: minAppVer,
       expiresAt: DateTime.now().add(Duration(seconds: ttlS - 30)),
     );
     _session = sess;
@@ -634,10 +847,253 @@ class RyvoPairedClient {
     'invalid_code' => 'Pairing code was rejected. Check the code and retry.',
     'last_phone' => 'Cannot revoke the only remaining paired phone from the app.',
     'busy' => 'Another setup request is already in progress.',
+    'downgrade_rejected' =>
+      'Update rejected: firmware version must be newer than the installed version.',
+    'ota_signature_invalid' =>
+      'Update rejected: firmware signature is invalid or file was tampered with.',
+    'wrong_project' =>
+      'Update rejected: firmware file is not built for this Ryvo board.',
+    'invalid_image_header' =>
+      'Update rejected: file is not a valid ESP32 firmware image.',
+    'ota_verify_failed' =>
+      'Update rejected: board could not verify the firmware image.',
+    'invalid_room_name' =>
+      'Enter a valid room name (1 to 40 characters, no control characters).',
+    'relay_led_unavailable' =>
+      'Relay LED settings are unavailable on this board.',
     _ => 'Board error: $code',
   };
 
   void close() {
     if (_ownsClient) _client.close();
+  }
+}
+
+/// Authenticated, AES-256-GCM encrypted `/ryvo/v1/events` SSE client.
+/// Enforces strictly increasing SSE sequence numbers (`n > lastSseSeq`).
+class PairedRyvoSseClient implements RyvoEventStream {
+  PairedRyvoSseClient({
+    required this.pairedClient,
+    http.Client Function()? clientFactory,
+  }) : _clientFactory = clientFactory ?? http.Client.new;
+
+  final RyvoPairedClient pairedClient;
+  final http.Client Function() _clientFactory;
+  final StreamController<SseEvent> _eventsCtrl =
+      StreamController<SseEvent>.broadcast();
+  final StreamController<void> _unauthCtrl = StreamController<void>.broadcast();
+  final StreamController<void> _discCtrl = StreamController<void>.broadcast();
+
+  bool _active = false;
+  bool _disposed = false;
+  int _generation = 0;
+  int _backoffStep = 0;
+  bool _retriedAuth = false;
+  DateTime _lastKickAt = DateTime.fromMillisecondsSinceEpoch(0);
+  http.Client? _currentClient;
+  Timer? _retryTimer;
+
+  static const List<Duration> _backoffSchedule = <Duration>[
+    Duration(seconds: 1),
+    Duration(seconds: 2),
+    Duration(seconds: 4),
+    Duration(seconds: 8),
+    Duration(seconds: 15),
+  ];
+
+  @override
+  Stream<SseEvent> get events => _eventsCtrl.stream;
+
+  @override
+  Stream<void> get onUnauthorized => _unauthCtrl.stream;
+
+  @override
+  Stream<void> get onDisconnected => _discCtrl.stream;
+
+  @override
+  void connect({
+    required String baseUrl,
+    required String username,
+    required String password,
+  }) {
+    if (_disposed) return;
+    _active = true;
+    _backoffStep = 0;
+    _retriedAuth = false;
+    unawaited(_openStream());
+  }
+
+  @override
+  void kick() {
+    if (_disposed || !_active) return;
+    final now = DateTime.now();
+    if (now.difference(_lastKickAt) < RyvoConstants.sseKickThrottle) return;
+    _lastKickAt = now;
+    unawaited(_openStream());
+  }
+
+  @override
+  void disconnect() {
+    _active = false;
+    _generation++;
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    _currentClient?.close();
+    _currentClient = null;
+  }
+
+  @override
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    disconnect();
+    unawaited(_eventsCtrl.close());
+    unawaited(_unauthCtrl.close());
+    unawaited(_discCtrl.close());
+  }
+
+  Future<void> _openStream() async {
+    final baseUrl = pairedClient.baseUrl;
+    if (!_active || _disposed || baseUrl == null || !pairedClient.hasCredentials) {
+      return;
+    }
+
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    _currentClient?.close();
+    final gen = ++_generation;
+
+    PairedBoardSession sess;
+    try {
+      sess = await pairedClient.ensureSession(forceNew: _retriedAuth);
+    } on PairedApiException catch (e) {
+      if (gen != _generation || !_active || _disposed) return;
+      if (e.statusCode == 401) {
+        if (!_unauthCtrl.isClosed) _unauthCtrl.add(null);
+        disconnect();
+        return;
+      }
+      _scheduleReconnect(gen);
+      return;
+    } catch (_) {
+      if (gen != _generation || !_active || _disposed) return;
+      _scheduleReconnect(gen);
+      return;
+    }
+    if (gen != _generation || !_active || _disposed) return;
+
+    const path = '/ryvo/v1/events';
+    final seq = ++sess.seq;
+    final String sig;
+    final Uri uri;
+    try {
+      sig = await pairedClient.pairingCrypto.computeHmacHex(
+        sess.sKey,
+        'GET\n$path\n${sess.sidHex}\n$seq',
+      );
+      uri = Uri.parse(baseUrl).resolve(path);
+      LocalHttpPolicy.validateDeviceUri(uri);
+    } catch (_) {
+      _scheduleReconnect(gen);
+      return;
+    }
+    if (gen != _generation || !_active || _disposed) return;
+
+    final client = _clientFactory();
+    _currentClient = client;
+
+    try {
+      final req = http.Request('GET', uri)
+        ..followRedirects = false
+        ..headers['Accept'] = 'text/event-stream'
+        ..headers['Cache-Control'] = 'no-cache'
+        ..headers['X-Ryvo-Session'] = sess.sidHex
+        ..headers['X-Ryvo-Seq'] = '$seq'
+        ..headers['X-Ryvo-Sig'] = sig;
+      final res = await client
+          .send(req)
+          .timeout(const Duration(seconds: 8));
+      if (gen != _generation || !_active || _disposed) {
+        client.close();
+        return;
+      }
+      if (res.statusCode == 401) {
+        client.close();
+        if (!_retriedAuth) {
+          _retriedAuth = true;
+          unawaited(_openStream());
+          return;
+        }
+        if (!_unauthCtrl.isClosed) _unauthCtrl.add(null);
+        disconnect();
+        return;
+      }
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        client.close();
+        _scheduleReconnect(gen);
+        return;
+      }
+
+      _backoffStep = 0;
+      _retriedAuth = false;
+      final parser = SseParser();
+      var lastSseSeq = 0;
+
+      await for (final chunk in res.stream.transform(utf8.decoder)) {
+        if (gen != _generation || !_active || _disposed) break;
+        final frames = parser.addChunk(chunk);
+        for (final f in frames) {
+          if (f.event != 'state') continue;
+          Map<String, dynamic>? env;
+          try {
+            final d = jsonDecode(f.data);
+            if (d is Map<String, dynamic>) env = d;
+          } catch (_) {}
+          if (env == null) continue;
+          final nRaw = env['n'];
+          final ct = env['ct'];
+          final n = nRaw is int ? nRaw : 0;
+          if (n <= lastSseSeq || ct is! String) continue;
+          final plain = await pairedClient.pairingCrypto.decryptSseEvent(
+            sKey: sess.sKey,
+            sid8: sess.sid8,
+            sidHex: sess.sidHex,
+            sseSeq: n,
+            ctBase64: ct,
+          );
+          if (plain == null || gen != _generation || !_active || _disposed) {
+            continue;
+          }
+          lastSseSeq = n;
+          if (!_eventsCtrl.isClosed) {
+            _eventsCtrl.add(SseEvent(event: 'paired_state', data: plain));
+          }
+        }
+      }
+      if (gen == _generation && _active && !_disposed) {
+        _scheduleReconnect(gen);
+      }
+    } catch (_) {
+      if (gen == _generation && _active && !_disposed) {
+        _scheduleReconnect(gen);
+      }
+    } finally {
+      if (identical(_currentClient, client)) _currentClient = null;
+      client.close();
+    }
+  }
+
+  void _scheduleReconnect(int gen) {
+    if (gen != _generation || !_active || _disposed) return;
+    if (!_discCtrl.isClosed) _discCtrl.add(null);
+    final delay = _backoffSchedule[
+        _backoffStep.clamp(0, _backoffSchedule.length - 1)];
+    _backoffStep++;
+    _retryTimer?.cancel();
+    _retryTimer = Timer(delay, () {
+      if (gen == _generation && _active && !_disposed) {
+        unawaited(_openStream());
+      }
+    });
   }
 }

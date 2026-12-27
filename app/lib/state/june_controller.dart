@@ -697,9 +697,6 @@ class JuneController extends ChangeNotifier {
                 .toList()
           : const <({String name, String time})>[],
       roomControlAvailable: hwReady,
-      // Creator recognition is strictly a verified relationship attribute,
-      // never assumed for unknown speakers and never an access gate.
-      speakingWithPrincipal: identity.isPrincipalVerified,
       relays: hwReady ? rs.relays : null,
       autoMode: hwReady ? rs.autoMode : null,
       fanThresh: hwReady ? rs.fanThresh : null,
@@ -774,7 +771,6 @@ class JuneController extends ChangeNotifier {
       structuredMemories: _memories,
       activeIdentityScope: identity.memoryScope,
       onMemoriesRetrieved: retrievedIds.addAll,
-      speakingWithPrincipal: identity.isPrincipalVerified,
       hardwareAvailable: hwReady,
       switchNames: hwReady ? room!.state.names : const <String>[],
       now: _nowFn(),

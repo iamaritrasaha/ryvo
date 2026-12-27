@@ -44,3 +44,15 @@ text:
     restore_value: true
     set_action:
       - script.execute: sync_nvs_soon
+
+  - platform: template
+    id: room_name_cfg
+    name: "Room Name"
+    mode: text
+    min_length: 0
+    max_length: 40
+    initial_value: "${friendly_name}"
+    optimistic: true
+    restore_value: true
+    set_action:
+      - script.execute: sync_nvs_soon

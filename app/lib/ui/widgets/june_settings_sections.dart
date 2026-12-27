@@ -79,336 +79,27 @@ class _CardShell extends StatelessWidget {
   }
 }
 
-/// June identity section: principal enrolment / verification / guest
-/// switching. The ONLY surface where identity state can be changed —
-/// all logic lives in the shared `JuneIdentityManager`, never here.
-class _IdentitySettingsCard extends StatefulWidget {
+/// June identity section: displays June's open-access status with no
+/// enrollment, passcode, or creator verification controls.
+class _IdentitySettingsCard extends StatelessWidget {
   const _IdentitySettingsCard({required this.june});
 
   final JuneController june;
 
   @override
-  State<_IdentitySettingsCard> createState() => _IdentitySettingsCardState();
-}
-
-class _IdentitySettingsCardState extends State<_IdentitySettingsCard> {
-  String? _feedback;
-  bool _feedbackOk = false;
-
-  void _setFeedback(String text, {required bool ok}) {
-    if (mounted) {
-      setState(() {
-        _feedback = text;
-        _feedbackOk = ok;
-      });
-    }
-  }
-
-  Future<String?> _promptPasscode({
-    required String title,
-    required String actionLabel,
-    String fieldLabel = 'PRINCIPAL PASSCODE',
-    String? secondFieldLabel,
-  }) {
-    // The dialog OWNS its TextEditingControllers (created in initState,
-    // disposed in dispose, which runs only after the route has fully
-    // exited). Disposing controllers right after `await showDialog`
-    // breaks the still-animating TextFields — controllers must outlive
-    // the route's exit animation.
-    return showDialog<String?>(
-      context: context,
-      builder: (ctx) => _PasscodeDialog(
-        title: title,
-        actionLabel: actionLabel,
-        fieldLabel: fieldLabel,
-        secondFieldLabel: secondFieldLabel,
-      ),
-    );
-  }
-
-  Future<void> _verify() async {
-    final res = await _promptPasscode(
-      title: 'Verify creator (optional)',
-      actionLabel: 'Verify',
-      fieldLabel: 'CREATOR PASSCODE',
-    );
-    if (res == null) return;
-    final r = await widget.june.identity.verifyPrincipal(res);
-    if (!mounted) return;
-    if (r.ok) {
-      _setFeedback('Creator relationship verified for this session.', ok: true);
-    } else if (r.reason == 'wrong-passcode') {
-      _setFeedback('Wrong passcode. June remains open to use.', ok: false);
-    } else {
-      _setFeedback('Could not verify.', ok: false);
-    }
-  }
-
-  @override
   Widget build(BuildContext context) {
     final c = RyvoColors.of(context);
-    final identity = widget.june.identity;
-    return ListenableBuilder(
-      listenable: identity,
-      builder: (context, _) {
-        final enrolled = identity.isEnrolled;
-        final verified = identity.isPrincipalVerified;
-        final canEnroll = identity.canEnroll;
-        final badge = verified ? 'Creator' : 'Open';
-        final badgeColor = verified ? c.ok : c.ink3;
-        return _CardShell(
-          title: 'June Identity',
-          badge: badge,
-          badgeColor: badgeColor,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              Text(
-                verified
-                    ? 'Creator relationship verified for this session '
-                          '(Aritra Saha / Hrik). June stays open to everyone '
-                          'without requiring verification for chat or home '
-                          'automation; hardware control still uses Ryvo board '
-                          'authentication.'
-                    : (enrolled
-                          ? 'June is open to everyone — no verification is '
-                                'required to chat or control Ryvo when a board '
-                                'is connected. A legacy passcode is saved for '
-                                'optional creator recognition only; unknown '
-                                'speakers are not assumed to be the creator.'
-                          : 'June is open to everyone — no enrollment or '
-                                'verification is required to chat, ask '
-                                'questions, or use Ryvo home automation. '
-                                'Unknown speakers are not assumed to be the '
-                                'creator, and hardware control always uses '
-                                'Ryvo board authentication.'),
-                style: TextStyle(fontSize: 12, height: 1.45, color: c.ink2),
-              ),
-              if (_feedback != null) ...<Widget>[
-                const SizedBox(height: 6),
-                Text(
-                  _feedback!,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: _feedbackOk ? c.ok : c.danger,
-                  ),
-                ),
-              ],
-              if (canEnroll && enrolled) ...<Widget>[
-                const SizedBox(height: 10),
-                if (!verified)
-                  FilledButton(
-                    onPressed: _verify,
-                    style: FilledButton.styleFrom(
-                      minimumSize: const Size(0, 42),
-                      backgroundColor: c.accent,
-                      foregroundColor: c.accentInk,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(9),
-                      ),
-                    ),
-                    child: Text(
-                      'VERIFY CREATOR (OPTIONAL)',
-                      style: RyvoTheme.monoBase.copyWith(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 0.7,
-                      ),
-                    ),
-                  )
-                else
-                  Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: OutlinedButton(
-                          onPressed: () {
-                            widget.june.identity.clearCreatorVerification();
-                            _setFeedback(
-                              'Creator verification cleared. June remains open.',
-                              ok: true,
-                            );
-                          },
-                          style: OutlinedButton.styleFrom(
-                            minimumSize: const Size(0, 42),
-                            side: BorderSide(color: c.lineStrong),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(9),
-                            ),
-                          ),
-                          child: Text(
-                            'CLEAR CREATOR',
-                            style: RyvoTheme.monoBase.copyWith(
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: 0.6,
-                              color: c.ink,
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: OutlinedButton(
-                          onPressed: () async {
-                            final r = await widget.june.identity
-                                .clearPrincipalPasscode();
-                            if (!mounted) return;
-                            _setFeedback(
-                              r.ok
-                                  ? 'Legacy passcode removed. Stored memories preserved.'
-                                  : 'Could not remove legacy passcode.',
-                              ok: r.ok,
-                            );
-                          },
-                          style: OutlinedButton.styleFrom(
-                            minimumSize: const Size(0, 42),
-                            side: BorderSide(color: c.lineStrong),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(9),
-                            ),
-                          ),
-                          child: Text(
-                            'REMOVE PASSCODE',
-                            style: RyvoTheme.monoBase.copyWith(
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: 0.6,
-                              color: c.ink,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-              ],
-            ],
-          ),
-        );
-      },
-    );
-  }
-}
-
-/// Passcode dialog that OWNS its TextEditingControllers. They are
-/// created in initState and disposed in dispose — which the framework
-/// runs only once the dialog route has fully exited, so the still
-/// animating TextFields never touch a disposed controller.
-class _PasscodeDialog extends StatefulWidget {
-  const _PasscodeDialog({
-    required this.title,
-    required this.actionLabel,
-    required this.fieldLabel,
-    this.secondFieldLabel,
-  });
-
-  final String title;
-  final String actionLabel;
-  final String fieldLabel;
-  final String? secondFieldLabel;
-
-  @override
-  State<_PasscodeDialog> createState() => _PasscodeDialogState();
-}
-
-class _PasscodeDialogState extends State<_PasscodeDialog> {
-  final TextEditingController _first = TextEditingController();
-  final TextEditingController _second = TextEditingController();
-
-  @override
-  void dispose() {
-    _first.dispose();
-    _second.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final c = RyvoColors.of(context);
-    final hasSecond = widget.secondFieldLabel != null;
-    return AlertDialog(
-      key: const ValueKey<String>('june-identity-dialog'),
-      backgroundColor: c.plate,
-      title: Text(widget.title, style: TextStyle(color: c.ink)),
-      // Scrollable: keeps the fields reachable when the on-screen
-      // keyboard shrinks the dialog on small screens.
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            Text(
-              widget.fieldLabel,
-              style: RyvoTheme.monoBase.copyWith(
-                fontSize: 10,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 0.7,
-                color: c.ink3,
-              ),
-            ),
-            const SizedBox(height: 5),
-            TextField(
-              key: const ValueKey<String>('june-identity-passcode-first'),
-              controller: _first,
-              autofocus: true,
-              obscureText: true,
-              autocorrect: false,
-              enableSuggestions: false,
-              style: RyvoTheme.monoBase.copyWith(fontSize: 12, color: c.ink),
-              decoration: const InputDecoration(
-                isDense: true,
-                contentPadding: EdgeInsets.fromLTRB(12, 12, 12, 12),
-              ),
-            ),
-            if (widget.secondFieldLabel != null) ...<Widget>[
-              const SizedBox(height: 10),
-              Text(
-                widget.secondFieldLabel!,
-                style: RyvoTheme.monoBase.copyWith(
-                  fontSize: 10,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.7,
-                  color: c.ink3,
-                ),
-              ),
-              const SizedBox(height: 5),
-              TextField(
-                key: const ValueKey<String>('june-identity-passcode-second'),
-                controller: _second,
-                obscureText: true,
-                autocorrect: false,
-                enableSuggestions: false,
-                style: RyvoTheme.monoBase.copyWith(
-                  fontSize: 12,
-                  color: c.ink,
-                ),
-                decoration: const InputDecoration(
-                  isDense: true,
-                  contentPadding: EdgeInsets.fromLTRB(12, 12, 12, 12),
-                ),
-              ),
-            ],
-          ],
-        ),
+    return _CardShell(
+      title: 'June Identity',
+      badge: 'Open',
+      badgeColor: c.ink3,
+      child: Text(
+        'June is open to everyone. No enrollment or verification is required '
+        'to chat, ask questions, or use Ryvo home automation. Created by '
+        'Aritra Saha (Hrik). Unknown speakers are not assumed to be the '
+        'creator, and hardware control always uses Ryvo board authentication.',
+        style: TextStyle(fontSize: 12, height: 1.45, color: c.ink2),
       ),
-      actions: <Widget>[
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(null),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(
-          style: FilledButton.styleFrom(
-            backgroundColor: c.accent,
-            foregroundColor: c.accentInk,
-          ),
-          onPressed: () => Navigator.of(context).pop(
-            hasSecond
-                ? '${_first.text}\u0000${_second.text}'
-                : _first.text,
-          ),
-          child: Text(widget.actionLabel),
-        ),
-      ],
     );
   }
 }
@@ -1164,7 +855,7 @@ class _MemorySettingsCardState extends State<_MemorySettingsCard> {
                         setState(() {
                           _err = null;
                           _info = res.conflicts.isNotEmpty
-                              ? 'Saved (conflicts with an earlier note — review Uncertain).'
+                              ? 'Saved (conflicts with an earlier note; review Uncertain).'
                               : null;
                         });
                       } else {

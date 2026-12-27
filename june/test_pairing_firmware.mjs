@@ -58,6 +58,40 @@ assert.ok(apiHdr.includes('esp_ota_abort'), 'streaming OTA must abort on verific
 assert.ok(apiHdr.includes('esp_ota_set_boot_partition'), 'must set boot partition only after verify');
 assert.ok(apiHdr.includes('close_revoked'), 'revoked phone SSE stream must close immediately');
 assert.ok(apiHdr.includes('routine_stop'), 'all_off must trigger routine_stop first');
+for (const token of [
+  'bind_relay_leds',
+  'set_relay_led_sync',
+  'set_relay_led_brightness',
+  'set_relay_led_map',
+  'set_relay_led_color',
+  'relay_led_unavailable',
+  'upd_title',
+  'is_newer_semver',
+  'downgrade_rejected',
+  'ota_signature_invalid',
+  'ESP_APP_DESC_MAGIC_WORD',
+  'set_room_name',
+  'RYVO_PROTO_VER',
+  'RYVO_MIN_APP_VER',
+  '/ryvo/v1/pair/wifi',
+]) {
+  assert.ok(apiHdr.includes(token), `ryvo_pairing_api.h missing parity/hardening feature: ${token}`);
+}
+// Card-preserving 10 s reset: factory_reset must NOT call rotate_ap_pw_locked_ or rotate_setup_code_locked_.
+const resetBody = pairHdr.slice(pairHdr.indexOf('void factory_reset()'), pairHdr.indexOf('void schedule_reboot('));
+assert.ok(!resetBody.includes('rotate_ap_pw_locked_'), '10s reset must keep printed card SoftAP password');
+assert.ok(!resetBody.includes('rotate_setup_code_locked_'), '10s reset must keep printed card setup code');
+// Signed OTA + rollback enabled, anti-rollback eFuses stay OFF.
+assert.ok(pubActive.includes('signed_ota_verification:'), 'signed_ota_verification must be enabled');
+assert.ok(pubActive.includes('minimum_chip_revision: "3.0"'), 'must require ESP32 rev 3.0+ for RSA-3072');
+assert.ok(pubActive.includes('CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE: "y"'), 'rollback must be enabled');
+assert.ok(!pubActive.includes('CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK'), 'anti-rollback eFuses must stay off');
+assert.ok(pubActive.includes('relay_leds.yaml'), 'sell build must include relay_leds.yaml');
+assert.ok(pubActive.includes('pairing_relay_leds.yaml'), 'sell build must bind relay LEDs');
+assert.ok(pubActive.includes('https://github.com/iamaritrasaha/ryvo/releases/latest/download/manifest.json'));
+const ledBindYaml = fs.readFileSync(path.join(root, 'firmware/modules/pairing_relay_leds.yaml'), 'utf8');
+assert.ok(ledBindYaml.includes('bind_relay_leds'), 'pairing_relay_leds.yaml must bind Relay LED entities');
+assert.ok(!ledBindYaml.match(/GPIO\d+/), 'pairing_relay_leds.yaml must not invent a GPIO pin');
 
 // 5. Wi-Fi manager skips SETUP_HTML & HTTP routes when RYVO_PAIRED_ONLY is defined.
 assert.ok(wifiHdr.includes('#ifndef RYVO_PAIRED_ONLY'), 'ryvo_wifi_manager.h must gate HTTP/SETUP_HTML under RYVO_PAIRED_ONLY');

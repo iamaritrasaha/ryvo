@@ -78,7 +78,7 @@ class _JuneStandaloneScreenState extends State<JuneStandaloneScreen> {
       stt: voiceOn ? AndroidSttBackend() : null,
       greeting:
           "Hi, I'm June. I can chat, remember things for you, and speak "
-          'English, Hindi, or Bengali — no controller needed. Connect and '
+          'English, Hindi, or Bengali, no controller needed. Connect and '
           'sign in to a Ryvo board whenever you want room control.',
     );
     _june.init();

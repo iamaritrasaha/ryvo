@@ -226,6 +226,7 @@ class _SignInScreenState extends State<SignInScreen>
         builder: (_) => PairWizardScreen(
           prefs: widget.controller.prefs,
           secrets: widget.controller.secrets,
+          onActivatePairedSession: widget.controller.activatePairedSession,
           onToggleTheme: () => _toggleTheme(context),
         ),
       ),
@@ -1136,7 +1137,7 @@ class _SignInScreenState extends State<SignInScreen>
             ),
             child: Text(
               "Hi, I'm June. I can talk things through, remember what matters, "
-              'and speak English, Hindi, or Bengali — even without your Ryvo '
+              'and speak English, Hindi, or Bengali, even without your Ryvo '
               'board connected.',
               style: TextStyle(fontSize: 13.5, height: 1.48, color: juneInk),
             ),
@@ -1481,6 +1482,36 @@ class _SignInScreenState extends State<SignInScreen>
                       ),
                     ),
                     const SizedBox(height: 12),
+                    if (ctrl.hasStoredPairing) ...<Widget>[
+                      SizedBox(
+                        height: 48,
+                        child: RyvoPressScale(
+                          child: FilledButton.icon(
+                            onPressed: ctrl.signingIn
+                                ? null
+                                : () => ctrl.reconnectSavedPairing(),
+                            style: FilledButton.styleFrom(
+                              backgroundColor: c.ok,
+                              foregroundColor: Colors.white,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(14),
+                              ),
+                            ),
+                            icon: const Icon(Icons.lock_rounded, size: 18),
+                            label: Text(
+                              ctrl.signingIn
+                                  ? 'Connecting…'
+                                  : 'Reconnect paired Ryvo',
+                              style: const TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                    ],
                     SizedBox(
                       height: 48,
                       child: RyvoPressScale(

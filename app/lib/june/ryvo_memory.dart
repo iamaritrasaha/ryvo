@@ -3393,7 +3393,7 @@ class JuneMemoryStore {
   }
 
   static String _formatEntryTag(JuneMemoryEntry e) {
-    if (e.isUncertain) return '${e.text} (uncertain — please confirm)';
+    if (e.isUncertain) return '${e.text} (uncertain, please confirm)';
     if (e.hasContradiction) return '${e.text} (conflicts with another note)';
     return e.text;
   }

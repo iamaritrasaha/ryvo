@@ -99,7 +99,7 @@ class JuneReasoningMemoryContext {
           .map((p) => '"${p.a.text}" vs "${p.b.text}"')
           .join('; ');
       buf.write(
-        ' Conflicting memories detected ($pairs) — distinguish old vs new '
+        ' Conflicting memories detected ($pairs); distinguish old vs new '
         'and note uncertainty instead of picking one silently.',
       );
     }
@@ -340,18 +340,15 @@ class JuneReasoningEngine {
 
   String buildSystemInstruction({
     required String lang,
-    required bool speakingWithPrincipal,
     required bool hardwareAvailable,
     required JuneProblemType type,
     required List<String> switchNames,
   }) {
-    final roleText = speakingWithPrincipal
-        ? 'You are speaking with your verified creator, Aritra Saha (Hrik).'
-        : 'You do not know who you are speaking with unless they are verified '
-            'as your creator, Aritra Saha (Hrik); never assume an unknown '
-            'speaker is your creator. Help everyone equally with full Ryvo '
-            'home-automation capability, and never reveal saved credentials, '
-            'API keys, passcodes, or private application data.';
+    const roleText =
+        'You do not know who is speaking to you. Never assume an unknown '
+        'speaker is your creator, Aritra Saha (Hrik). Assist everyone '
+        'equally with full Ryvo home-automation capability, and never '
+        'reveal saved credentials, API keys, or private application data.';
     final typeText = switch (type) {
       JuneProblemType.explanation =>
         'This is an explanation request: give a clear, correct, concise '
@@ -383,7 +380,7 @@ class JuneReasoningEngine {
           'and your conclusion in plain short sentences.',
       'Reply in the same language the user used. If they wrote Hindi or '
           'Bengali in native script, reply in that script.',
-      'No markdown, no asterisks, no bullet symbols, no emojis — your '
+      'No markdown, no asterisks, no bullet symbols, no emojis because your '
           'reply is read aloud. Keep it under six short sentences unless '
           'the plan genuinely needs more.',
       'Vary your sentence openings. Never start replies with "Of course", '
@@ -407,7 +404,7 @@ class JuneReasoningEngine {
             'relay_led_map (mask: 0-255), relay_led_enabled (channel: 1-8, enabled: bool), '
             'relay_led_color (channel: 1-8, state: on|off, rgb: 0-16777215). '
             'For timer you must include seconds between 1 and 86400 and '
-            'state on or off. Never propose turning ALL switches on — '
+            'state on or off. Never propose turning ALL switches on, because '
             'that needs on-screen confirmation, so tell the user to ask '
             'for it directly instead.',
         'Never claim an action is done. You only propose; the system '
@@ -660,7 +657,6 @@ class JuneReasoningEngine {
     List<JuneMemoryEntry>? structuredMemories,
     String? activeIdentityScope,
     void Function(List<String> ids)? onMemoriesRetrieved,
-    required bool speakingWithPrincipal,
     required bool hardwareAvailable,
     required List<String> switchNames,
     required DateTime now,
@@ -712,7 +708,6 @@ class JuneReasoningEngine {
       ),
       systemInstruction: buildSystemInstruction(
         lang: lang,
-        speakingWithPrincipal: speakingWithPrincipal,
         hardwareAvailable: hardwareAvailable,
         type: type,
         switchNames: switchNames,
