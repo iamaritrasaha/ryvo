@@ -719,6 +719,8 @@ class EsptoolBackend:
             self.port,
             "--baud",
             str(self.baud),
+            "--after",
+            "no-reset",
             "write-flash",
             "--flash-mode",
             flash_plan["flash_mode"],
@@ -726,14 +728,39 @@ class EsptoolBackend:
             flash_plan["flash_freq"],
             "--flash-size",
             flash_plan["flash_size"],
-            "--verify",
         ]
         for off, path in images:
             cmd.append(hex(off))
             cmd.append(str(path))
         proc = subprocess.run(cmd, capture_output=True, text=True)
         if proc.returncode != 0:
-            raise ProvisionError("esptool write-flash or flash verification failed")
+            raise ProvisionError("esptool write-flash failed")
+
+        # esptool 5.x removed --verify from write-flash; run explicit verify-flash.
+        vcmd = [
+            sys.executable,
+            "-m",
+            "esptool",
+            "--chip",
+            "esp32",
+            "--port",
+            self.port,
+            "--baud",
+            str(self.baud),
+            "verify-flash",
+            "--flash-mode",
+            flash_plan["flash_mode"],
+            "--flash-freq",
+            flash_plan["flash_freq"],
+            "--flash-size",
+            flash_plan["flash_size"],
+        ]
+        for off, path in images:
+            vcmd.append(hex(off))
+            vcmd.append(str(path))
+        vproc = subprocess.run(vcmd, capture_output=True, text=True)
+        if vproc.returncode != 0:
+            raise ProvisionError("esptool verify-flash failed")
 
     def capture_boot_lines(self, timeout_s: float = 45.0) -> List[str]:
         import serial
@@ -761,12 +788,21 @@ class EsptoolBackend:
                     break
         return lines
 
-    def run_factory_led_test(self, id6: str, timeout_s: float = 12.0) -> List[str]:
+    def run_factory_led_test(self, id6: str, timeout_s: float = 15.0) -> List[str]:
         import serial
 
         lines: List[str] = []
         deadline = time.monotonic() + timeout_s
-        with serial.Serial(self.port, 115200, timeout=0.5) as ser:
+        ser = serial.Serial()
+        ser.port = self.port
+        ser.baudrate = 115200
+        ser.timeout = 0.5
+        # Keep DTR/RTS deasserted so opening the port does not reset the ESP32.
+        ser.dtr = False
+        ser.rts = False
+        ser.open()
+        try:
+            ser.reset_input_buffer()
             ser.write(f"RYVO_FACTORY_LED_TEST {id6}\n".encode("ascii"))
             ser.flush()
             while time.monotonic() < deadline:
@@ -778,6 +814,8 @@ class EsptoolBackend:
                     lines.append(line)
                 if "FACTORY_LED_TEST DONE" in line or "FACTORY_LED_TEST REJECTED" in line or "FACTORY_LED_TEST ABORTED" in line:
                     break
+        finally:
+            ser.close()
         return lines
 
     def close(self) -> None:
