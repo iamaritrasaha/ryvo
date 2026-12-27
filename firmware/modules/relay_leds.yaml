@@ -64,12 +64,18 @@ globals:
     type: int
     restore_value: false
     initial_value: '-1'
+  # Set transiently by the USB-serial unclaimed-only factory LED test.
+  - id: relay_led_factory_test_active
+    type: bool
+    restore_value: false
+    initial_value: 'false'
 
 script:
   # The single authoritative relay-to-LED state mapping.
   - id: update_relay_leds
     then:
       - lambda: |-
+          if (id(relay_led_factory_test_active)) return;
           const bool sync = id(relay_led_sync).state;
           const uint32_t map = (uint32_t) id(relay_led_map).state;
           const uint32_t on[8] = {

@@ -21,9 +21,13 @@
 
 #include <esp_app_desc.h>
 #include <esp_app_format.h>
+#include <esp_crt_bundle.h>
+#include <esp_http_client.h>
 #include <esp_ota_ops.h>
 #include <esp_partition.h>
 #include <esp_http_server.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 #include <lwip/sockets.h>
 #include <mbedtls/sha256.h>
 
@@ -41,6 +45,7 @@
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
 
+#include "ryvo_ota_meta.h"
 #include "ryvo_pairing.h"
 #include "ryvo_wifi_manager.h"
 
@@ -50,41 +55,96 @@ static const char *const TAG = "ryvo_api";
 static constexpr int RYVO_PROTO_VER = 1;
 static const char *const RYVO_MIN_APP_VER = "1.1.0";
 static constexpr size_t MAX_JSON_BODY = 4096;
+static constexpr size_t MAX_MANIFEST_BODY = 16384;
 static constexpr size_t MAX_SSE_CLIENTS = 4;
 static constexpr uint32_t SSE_HEARTBEAT_MS = 15000u;
 
-inline bool parse_semver(const std::string &s, uint32_t &maj, uint32_t &min, uint32_t &pat) {
-  maj = min = pat = 0;
-  size_t i = 0;
-  if (i < s.size() && (s[i] == 'v' || s[i] == 'V')) i++;
-  uint32_t parts[3]{0, 0, 0};
-  for (int p = 0; p < 3; p++) {
-    if (i >= s.size() || s[i] < '0' || s[i] > '9') return false;
-    uint64_t val = 0;
-    while (i < s.size() && s[i] >= '0' && s[i] <= '9') {
-      val = val * 10u + static_cast<uint64_t>(s[i] - '0');
-      if (val > 999999u) return false;
-      i++;
-    }
-    parts[p] = static_cast<uint32_t>(val);
-    if (p < 2) {
-      if (i >= s.size() || s[i] != '.') return false;
-      i++;
-    }
-  }
-  if (i != s.size()) return false;
-  maj = parts[0];
-  min = parts[1];
-  pat = parts[2];
-  return true;
+#if defined(ESPHOME_PROJECT_NAME) && defined(ESPHOME_PROJECT_VERSION)
+extern const ryvo_ota_meta::RyvoImageMeta kRyvoImageMeta
+    __attribute__((section(".rodata_custom_desc"), used)) = {
+    ryvo_ota_meta::RYVO_META_MAGIC,
+    ryvo_ota_meta::RYVO_META_VER,
+    static_cast<uint16_t>(RYVO_PROTO_VER),
+    ESPHOME_PROJECT_NAME,
+    ESPHOME_PROJECT_VERSION,
+};
+#endif
+
+inline std::string current_ryvo_version() {
+#ifdef ESPHOME_PROJECT_VERSION
+  return std::string(ESPHOME_PROJECT_VERSION);
+#else
+  const esp_app_desc_t *running = esp_app_get_description();
+  return (running != nullptr) ? std::string(running->version) : "";
+#endif
+}
+
+inline std::string current_ryvo_project() {
+#ifdef ESPHOME_PROJECT_NAME
+  return std::string(ESPHOME_PROJECT_NAME);
+#else
+  const esp_app_desc_t *running = esp_app_get_description();
+  return (running != nullptr) ? std::string(running->project_name) : "";
+#endif
 }
 
 inline bool is_newer_semver(const std::string &incoming, const std::string &current) {
-  uint32_t ia = 0, ib = 0, ic = 0, ca = 0, cb = 0, cc = 0;
-  if (!parse_semver(incoming, ia, ib, ic) || !parse_semver(current, ca, cb, cc)) return false;
-  if (ia != ca) return ia > ca;
-  if (ib != cb) return ib > cb;
-  return ic > cc;
+  return ryvo_ota_meta::is_newer_semver(incoming, current);
+}
+
+inline std::string resolve_manifest_bin_url(const std::string &manifest_url, const std::string &path) {
+  if (path.rfind("https://", 0) == 0) return path;
+  if (path.rfind("http://", 0) == 0) return "";  // refuse plaintext HTTP firmware URLs
+  const size_t slash = manifest_url.rfind('/');
+  if (slash == std::string::npos) return "";
+  return manifest_url.substr(0, slash + 1) + path;
+}
+
+inline bool extract_manifest_ota_fields(const std::string &json, std::string &proj_out, std::string &ver_out,
+                                        std::string &path_out, std::string &sha256_out,
+                                        std::string &title_out, std::string &summary_out,
+                                        std::string &rel_url_out) {
+  proj_out.clear();
+  ver_out.clear();
+  path_out.clear();
+  sha256_out.clear();
+  title_out.clear();
+  summary_out.clear();
+  rel_url_out.clear();
+  ryvo_pairing::json_get_string(json, "project_name", proj_out);
+  ryvo_pairing::json_get_string(json, "version", ver_out);
+  ryvo_pairing::json_get_string(json, "name", title_out);
+  const size_t ota_pos = json.find("\"ota\"");
+  if (ota_pos == std::string::npos) return false;
+  const size_t brace = json.find('{', ota_pos);
+  if (brace == std::string::npos) return false;
+  int depth = 0;
+  size_t end = brace;
+  bool in_str = false;
+  for (; end < json.size(); end++) {
+    const char c = json[end];
+    if (in_str) {
+      if (c == '\\') {
+        end++;
+        continue;
+      }
+      if (c == '"') in_str = false;
+      continue;
+    }
+    if (c == '"') in_str = true;
+    else if (c == '{') depth++;
+    else if (c == '}') {
+      depth--;
+      if (depth == 0) break;
+    }
+  }
+  if (end >= json.size()) return false;
+  const std::string ota_obj = json.substr(brace, end - brace + 1);
+  ryvo_pairing::json_get_string(ota_obj, "path", path_out);
+  ryvo_pairing::json_get_string(ota_obj, "sha256", sha256_out);
+  ryvo_pairing::json_get_string(ota_obj, "summary", summary_out);
+  ryvo_pairing::json_get_string(ota_obj, "release_url", rel_url_out);
+  return !path_out.empty();
 }
 
 inline bool is_valid_room_name(const std::string &s) {
@@ -229,6 +289,11 @@ class ApiServer : public esphome::web_server_idf::AsyncWebHandler {
     this->led_ = lb;
   }
 
+  void set_manifest_url(const std::string &url) {
+    std::lock_guard<std::mutex> lock(this->mu_);
+    this->manifest_url_ = url;
+  }
+
   void register_early() {
     if (this->registered_) return;
     this->registered_ = true;
@@ -238,6 +303,12 @@ class ApiServer : public esphome::web_server_idf::AsyncWebHandler {
     if (esphome::web_server_base::global_web_server_base != nullptr) {
       esphome::web_server_base::global_web_server_base->add_handler_without_auth(this);
       ESP_LOGI(TAG, "Paired-only /ryvo/v1/* handler registered (web control page removed)");
+#if defined(ESPHOME_PROJECT_NAME) && defined(ESPHOME_PROJECT_VERSION)
+      // Reference kRyvoImageMeta so --gc-sections retains it in .rodata_custom_desc (offset 288).
+      ESP_LOGI(TAG, "Ryvo firmware metadata: project=%s version=%s proto=%u",
+               kRyvoImageMeta.project_name, kRyvoImageMeta.project_version,
+               static_cast<unsigned>(kRyvoImageMeta.proto_ver));
+#endif
     }
   }
 
@@ -873,19 +944,26 @@ class ApiServer : public esphome::web_server_idf::AsyncWebHandler {
         ent.room_name->make_call().set_value(name).perform();
       }
     } else if (op == "update_check") {
-      if (ent.check_updates != nullptr) ent.check_updates->press();
+      std::string err;
+      if (!this->start_manifest_task_(false, err)) {
+        code = err == "busy" ? 409 : 400;
+        res = "{\"ok\":false,\"error\":\"" + err + "\"}";
+      } else {
+        code = 202;
+        res = "{\"ok\":true,\"checking\":true}";
+      }
     } else if (op == "update_install") {
       if (ent.fw_update == nullptr) {
         code = 404;
         res = "{\"ok\":false,\"error\":\"update_unavailable\"}";
       } else {
-        const std::string cur_v = ent.fw_update->update_info.current_version;
-        const std::string lat_v = ent.fw_update->update_info.latest_version;
-        if (!is_newer_semver(lat_v, cur_v)) {
-          code = 409;
-          res = "{\"ok\":false,\"error\":\"downgrade_rejected\"}";
+        std::string err;
+        if (!this->start_manifest_task_(true, err)) {
+          code = (err == "downgrade_rejected" || err == "busy") ? 409 : 400;
+          res = "{\"ok\":false,\"error\":\"" + err + "\"}";
         } else {
-          ent.fw_update->perform(false);
+          code = 202;
+          res = "{\"ok\":true,\"installing\":true}";
         }
       }
     } else if (op == "wifi_scan") {
@@ -957,23 +1035,8 @@ class ApiServer : public esphome::web_server_idf::AsyncWebHandler {
       return;
     }
 
-    static constexpr size_t kAppHeaderProbeLen =
-        sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) + sizeof(esp_app_desc_t);
-    std::string cur_ver;
-    std::string expected_project;
-    {
-      const esp_app_desc_t *running = esp_app_get_description();
-      if (running != nullptr) {
-        cur_ver = running->version;
-        expected_project = running->project_name;
-      }
-    }
-#ifdef ESPHOME_PROJECT_VERSION
-    if (cur_ver.empty()) cur_ver = ESPHOME_PROJECT_VERSION;
-#endif
-#ifdef ESPHOME_PROJECT_NAME
-    if (expected_project.empty()) expected_project = ESPHOME_PROJECT_NAME;
-#endif
+    const std::string cur_ver = current_ryvo_version();
+    const std::string expected_project = current_ryvo_project();
 
     const esp_partition_t *target = esp_ota_get_next_update_partition(nullptr);
     esp_ota_handle_t ota_handle = 0;
@@ -989,7 +1052,7 @@ class ApiServer : public esphome::web_server_idf::AsyncWebHandler {
 
     std::vector<uint8_t> buf(2048);
     std::vector<uint8_t> hdr_probe;
-    hdr_probe.reserve(kAppHeaderProbeLen);
+    hdr_probe.reserve(ryvo_ota_meta::APP_HEADER_PROBE_LEN);
     bool header_checked = false;
     int header_err_code = 0;
     std::string header_err;
@@ -1005,34 +1068,12 @@ class ApiServer : public esphome::web_server_idf::AsyncWebHandler {
       }
       mbedtls_sha256_update(&sha, buf.data(), static_cast<size_t>(n));
       if (!header_checked) {
-        const size_t need = std::min(kAppHeaderProbeLen - hdr_probe.size(), static_cast<size_t>(n));
+        const size_t need = std::min(ryvo_ota_meta::APP_HEADER_PROBE_LEN - hdr_probe.size(), static_cast<size_t>(n));
         hdr_probe.insert(hdr_probe.end(), buf.data(), buf.data() + need);
-        if (hdr_probe.size() == kAppHeaderProbeLen) {
+        if (hdr_probe.size() == ryvo_ota_meta::APP_HEADER_PROBE_LEN) {
           header_checked = true;
-          esp_app_desc_t desc{};
-          memcpy(&desc, hdr_probe.data() + sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t),
-                 sizeof(desc));
-          if (desc.magic_word != ESP_APP_DESC_MAGIC_WORD) {
-            header_err_code = 400;
-            header_err = "invalid_image_header";
-            write_ok = false;
-            break;
-          }
-          char proj_buf[sizeof(desc.project_name) + 1]{};
-          char ver_buf[sizeof(desc.version) + 1]{};
-          memcpy(proj_buf, desc.project_name, sizeof(desc.project_name));
-          memcpy(ver_buf, desc.version, sizeof(desc.version));
-          const std::string inc_proj(proj_buf);
-          const std::string inc_ver(ver_buf);
-          if (!expected_project.empty() && inc_proj != expected_project) {
-            header_err_code = 400;
-            header_err = "wrong_project";
-            write_ok = false;
-            break;
-          }
-          if (!is_newer_semver(inc_ver, cur_ver)) {
-            header_err_code = 409;
-            header_err = "downgrade_rejected";
+          if (!ryvo_ota_meta::validate_ryvo_image_meta(hdr_probe.data(), hdr_probe.size(),
+                                                       expected_project, cur_ver, header_err_code, header_err)) {
             write_ok = false;
             break;
           }
@@ -1087,13 +1128,307 @@ class ApiServer : public esphome::web_server_idf::AsyncWebHandler {
     ryvo_pairing::instance().schedule_reboot(800u);
   }
 
+  struct ManifestState {
+    bool checked{false};
+    bool avail{false};
+    std::string lat_ver;
+    std::string title;
+    std::string summary;
+    std::string rel_url;
+    std::string status_override;
+  };
+
+  struct ManifestTaskArgs {
+    ApiServer *self;
+    bool install;
+    std::string url;
+  };
+
+  void set_ota_status_(const std::string &status, float progress = -1.0f) {
+    EntityBindings ent;
+    {
+      std::lock_guard<std::mutex> lock(this->mu_);
+      ent = this->ent_;
+    }
+    if (ent.upd_status != nullptr) ent.upd_status->publish_state(status);
+    if (progress >= 0.0f && ent.upd_progress != nullptr) ent.upd_progress->publish_state(progress);
+  }
+
+  bool start_manifest_task_(bool install, std::string &err_out) {
+    std::string url;
+    {
+      std::lock_guard<std::mutex> lock(this->mu_);
+      if (this->ota_task_busy_) {
+        err_out = "busy";
+        return false;
+      }
+      if (this->manifest_url_.rfind("https://", 0) != 0) {
+        err_out = "invalid_manifest_url";
+        return false;
+      }
+      if (install && this->manifest_.checked && !this->manifest_.avail) {
+        err_out = "downgrade_rejected";
+        return false;
+      }
+      url = this->manifest_url_;
+      this->ota_task_busy_ = true;
+    }
+    auto *args = new ManifestTaskArgs{this, install, url};
+    if (xTaskCreate(&ApiServer::manifest_task_entry_, "ryvo_ota_chk", 8192, args, 3, nullptr) != pdPASS) {
+      delete args;
+      std::lock_guard<std::mutex> lock(this->mu_);
+      this->ota_task_busy_ = false;
+      err_out = "task_failed";
+      return false;
+    }
+    return true;
+  }
+
+  static void manifest_task_entry_(void *param) {
+    auto *args = static_cast<ManifestTaskArgs *>(param);
+    args->self->run_manifest_task_(args->install, args->url);
+    delete args;
+    vTaskDelete(nullptr);
+  }
+
+  void run_manifest_task_(bool install, const std::string &manifest_url) {
+    struct BusyGuard {
+      ApiServer *self;
+      ~BusyGuard() {
+        std::lock_guard<std::mutex> lock(self->mu_);
+        self->ota_task_busy_ = false;
+      }
+    } guard{this};
+
+    const std::string cur_ver = current_ryvo_version();
+    const std::string expected_proj = current_ryvo_project();
+
+    esp_http_client_config_t cfg{};
+    cfg.url = manifest_url.c_str();
+    cfg.timeout_ms = 12000;
+    cfg.buffer_size = 2048;
+    cfg.buffer_size_tx = 1024;
+    cfg.max_redirection_count = 5;
+    cfg.crt_bundle_attach = esp_crt_bundle_attach;
+
+    esp_http_client_handle_t client = esp_http_client_init(&cfg);
+    if (client == nullptr) {
+      this->set_ota_status_("Manifest client error");
+      return;
+    }
+
+    std::string body;
+    bool ok = esp_http_client_open(client, 0) == ESP_OK;
+    if (ok) {
+      const int64_t clen = esp_http_client_fetch_headers(client);
+      const int http_code = esp_http_client_get_status_code(client);
+      if (http_code != 200 || clen > static_cast<int64_t>(MAX_MANIFEST_BODY)) {
+        ok = false;
+      } else {
+        char tmp[512];
+        while (body.size() < MAX_MANIFEST_BODY) {
+          const int n = esp_http_client_read(client, tmp, sizeof(tmp));
+          if (n < 0) {
+            ok = false;
+            break;
+          }
+          if (n == 0) break;
+          body.append(tmp, static_cast<size_t>(n));
+        }
+      }
+    }
+    esp_http_client_close(client);
+    esp_http_client_cleanup(client);
+
+    if (!ok || body.empty()) {
+      this->set_ota_status_("Update check failed");
+      return;
+    }
+
+    std::string m_proj, m_ver, m_path, m_sha, m_title, m_summary, m_url;
+    if (!extract_manifest_ota_fields(body, m_proj, m_ver, m_path, m_sha, m_title, m_summary, m_url)) {
+      this->set_ota_status_("Invalid manifest");
+      return;
+    }
+
+    ManifestState st{};
+    st.checked = true;
+    st.lat_ver = m_ver;
+    st.title = m_title;
+    st.summary = m_summary;
+    st.rel_url = m_url;
+
+    if (m_proj.empty() || m_proj != expected_proj) {
+      st.avail = false;
+      st.status_override = "Wrong project";
+      {
+        std::lock_guard<std::mutex> lock(this->mu_);
+        this->manifest_ = st;
+      }
+      this->set_ota_status_("Wrong project");
+      return;
+    }
+
+    if (!is_newer_semver(m_ver, cur_ver)) {
+      st.avail = false;
+      st.status_override = (m_ver == cur_ver) ? "Up to date" : "Downgrade blocked";
+      {
+        std::lock_guard<std::mutex> lock(this->mu_);
+        this->manifest_ = st;
+      }
+      this->set_ota_status_(st.status_override);
+      return;
+    }
+
+    st.avail = true;
+    {
+      std::lock_guard<std::mutex> lock(this->mu_);
+      this->manifest_ = st;
+    }
+    if (!install) {
+      this->set_ota_status_("Update available");
+      return;
+    }
+
+    const std::string bin_url = resolve_manifest_bin_url(manifest_url, m_path);
+    if (bin_url.empty()) {
+      this->set_ota_status_("Invalid update URL");
+      return;
+    }
+
+    this->set_ota_status_("Downloading", 0.0f);
+    esp_http_client_config_t dcfg{};
+    dcfg.url = bin_url.c_str();
+    dcfg.timeout_ms = 20000;
+    dcfg.buffer_size = 2048;
+    dcfg.buffer_size_tx = 1024;
+    dcfg.max_redirection_count = 5;
+    dcfg.crt_bundle_attach = esp_crt_bundle_attach;
+
+    esp_http_client_handle_t dl = esp_http_client_init(&dcfg);
+    if (dl == nullptr) {
+      this->set_ota_status_("Download error");
+      return;
+    }
+
+    if (esp_http_client_open(dl, 0) != ESP_OK) {
+      esp_http_client_cleanup(dl);
+      this->set_ota_status_("Download error");
+      return;
+    }
+    const int64_t total_len = esp_http_client_fetch_headers(dl);
+    const int dstatus = esp_http_client_get_status_code(dl);
+    if (dstatus != 200 || total_len > 2 * 1024 * 1024) {
+      esp_http_client_close(dl);
+      esp_http_client_cleanup(dl);
+      this->set_ota_status_("Download failed");
+      return;
+    }
+
+    const esp_partition_t *target = esp_ota_get_next_update_partition(nullptr);
+    esp_ota_handle_t ota_handle = 0;
+    if (target == nullptr || esp_ota_begin(target, OTA_WITH_SEQUENTIAL_WRITES, &ota_handle) != ESP_OK) {
+      esp_http_client_close(dl);
+      esp_http_client_cleanup(dl);
+      this->set_ota_status_("OTA begin failed");
+      return;
+    }
+
+    mbedtls_sha256_context sha;
+    mbedtls_sha256_init(&sha);
+    mbedtls_sha256_starts(&sha, 0);
+
+    std::vector<uint8_t> buf(2048);
+    std::vector<uint8_t> hdr_probe;
+    hdr_probe.reserve(ryvo_ota_meta::APP_HEADER_PROBE_LEN);
+    bool header_checked = false;
+    int header_err_code = 0;
+    std::string header_err;
+    size_t received = 0;
+    int last_pct = -1;
+    bool write_ok = true;
+
+    while (true) {
+      const int n = esp_http_client_read(dl, reinterpret_cast<char *>(buf.data()), buf.size());
+      if (n < 0) {
+        write_ok = false;
+        break;
+      }
+      if (n == 0) break;
+      mbedtls_sha256_update(&sha, buf.data(), static_cast<size_t>(n));
+      if (!header_checked) {
+        const size_t need = std::min(ryvo_ota_meta::APP_HEADER_PROBE_LEN - hdr_probe.size(), static_cast<size_t>(n));
+        hdr_probe.insert(hdr_probe.end(), buf.data(), buf.data() + need);
+        if (hdr_probe.size() == ryvo_ota_meta::APP_HEADER_PROBE_LEN) {
+          header_checked = true;
+          if (!ryvo_ota_meta::validate_ryvo_image_meta(hdr_probe.data(), hdr_probe.size(),
+                                                       expected_proj, cur_ver, header_err_code, header_err)) {
+            write_ok = false;
+            break;
+          }
+        }
+      }
+      if (esp_ota_write(ota_handle, buf.data(), static_cast<size_t>(n)) != ESP_OK) {
+        write_ok = false;
+        break;
+      }
+      received += static_cast<size_t>(n);
+      if (total_len > 0) {
+        const int pct = static_cast<int>((received * 100u) / static_cast<size_t>(total_len));
+        if (pct != last_pct && (pct - last_pct >= 5 || pct == 100)) {
+          last_pct = pct;
+          this->set_ota_status_("Downloading", static_cast<float>(pct));
+        }
+      }
+    }
+
+    esp_http_client_close(dl);
+    esp_http_client_cleanup(dl);
+
+    uint8_t got_sha[32]{};
+    mbedtls_sha256_finish(&sha, got_sha);
+    mbedtls_sha256_free(&sha);
+
+    if (!header_err.empty()) {
+      esp_ota_abort(ota_handle);
+      this->set_ota_status_(header_err);
+      return;
+    }
+    if (!header_checked || !write_ok || received == 0) {
+      esp_ota_abort(ota_handle);
+      this->set_ota_status_("Download failed");
+      return;
+    }
+    if (!m_sha.empty()) {
+      uint8_t exp_sha[32]{};
+      if (!ryvo_pairing::from_hex(m_sha, exp_sha, 32) || !ryvo_pairing::ct_equal(got_sha, exp_sha, 32)) {
+        esp_ota_abort(ota_handle);
+        this->set_ota_status_("sha256_mismatch");
+        return;
+      }
+    }
+    const esp_err_t end_err = esp_ota_end(ota_handle);
+    if (end_err != ESP_OK) {
+      this->set_ota_status_(end_err == ESP_ERR_OTA_VALIDATE_FAILED ? "ota_signature_invalid" : "ota_verify_failed");
+      return;
+    }
+    if (esp_ota_set_boot_partition(target) != ESP_OK) {
+      this->set_ota_status_("set_boot_failed");
+      return;
+    }
+    this->set_ota_status_("Installing - restarting", 100.0f);
+    ryvo_pairing::instance().schedule_reboot(800u);
+  }
+
   std::string build_state_json_() {
     EntityBindings ent;
     RelayLedBindings led;
+    ManifestState mst;
     {
       std::lock_guard<std::mutex> lock(this->mu_);
       ent = this->ent_;
       led = this->led_;
+      mst = this->manifest_;
     }
 
     std::string out;
@@ -1172,19 +1507,23 @@ class ApiServer : public esphome::web_server_idf::AsyncWebHandler {
     append_str_field(out, "upd_status", ent.upd_status != nullptr ? ent.upd_status->state : "");
     out.append(",\"upd_progress\":");
     append_num_or_null(out, ent.upd_progress, 0);
-    if (ent.fw_update != nullptr) {
-      const std::string cur_v = ent.fw_update->update_info.current_version;
-      const std::string lat_v = ent.fw_update->update_info.latest_version;
-      append_str_field(out, "cur_ver", cur_v);
-      append_str_field(out, "fw_ver", cur_v);
-      append_str_field(out, "lat_ver", lat_v);
-      append_str_field(out, "upd_title", ent.fw_update->update_info.title);
-      append_str_field(out, "rel_summary", ent.fw_update->update_info.summary);
-      append_str_field(out, "rel_url", ent.fw_update->update_info.release_url);
-      out.append(",\"upd_avail\":");
-      append_bool(out, ent.fw_update->state == esphome::update::UPDATE_STATE_AVAILABLE &&
-                           is_newer_semver(lat_v, cur_v));
-    }
+    const std::string cur_v = current_ryvo_version();
+    const std::string lat_v = mst.checked ? mst.lat_ver
+                                          : (ent.fw_update != nullptr ? ent.fw_update->update_info.latest_version : "");
+    append_str_field(out, "cur_ver", cur_v);
+    append_str_field(out, "fw_ver", cur_v);
+    append_str_field(out, "lat_ver", lat_v);
+    append_str_field(out, "upd_title", mst.checked ? mst.title
+                                                   : (ent.fw_update != nullptr ? ent.fw_update->update_info.title : ""));
+    append_str_field(out, "rel_summary", mst.checked ? mst.summary
+                                                     : (ent.fw_update != nullptr ? ent.fw_update->update_info.summary : ""));
+    append_str_field(out, "rel_url", mst.checked ? mst.rel_url
+                                                 : (ent.fw_update != nullptr ? ent.fw_update->update_info.release_url : ""));
+    out.append(",\"upd_avail\":");
+    append_bool(out, mst.checked ? (mst.avail && is_newer_semver(lat_v, cur_v))
+                                 : (ent.fw_update != nullptr &&
+                                    ent.fw_update->state == esphome::update::UPDATE_STATE_AVAILABLE &&
+                                    is_newer_semver(lat_v, cur_v)));
     if (led.sync != nullptr || led.brightness != nullptr || led.map != nullptr) {
       out.append(",\"relay_led\":{\"sync\":");
       if (led.sync != nullptr && led.sync->has_state()) append_bool(out, led.sync->state);
@@ -1232,6 +1571,9 @@ class ApiServer : public esphome::web_server_idf::AsyncWebHandler {
   }
 
   bool registered_{false};
+  bool ota_task_busy_{false};
+  std::string manifest_url_;
+  ManifestState manifest_{};
   std::mutex mu_;
   EntityBindings ent_{};
   RelayLedBindings led_{};
@@ -1251,6 +1593,7 @@ inline void ApiServer::on_revoked_trampoline_(uint8_t key_id) {
 
 inline void bind_entities(const EntityBindings &b) { instance().bind(b); }
 inline void bind_relay_leds(const RelayLedBindings &lb) { instance().bind_relay_leds(lb); }
+inline void set_manifest_url(const std::string &url) { instance().set_manifest_url(url); }
 inline void register_early() { instance().register_early(); }
 inline void tick() { instance().tick(); }
 

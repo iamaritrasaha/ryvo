@@ -855,6 +855,8 @@ class RyvoPairedClient {
       'Update rejected: firmware file is not built for this Ryvo board.',
     'invalid_image_header' =>
       'Update rejected: file is not a valid ESP32 firmware image.',
+    'missing_ryvo_metadata' =>
+      'Update rejected: firmware image is missing Ryvo version metadata.',
     'ota_verify_failed' =>
       'Update rejected: board could not verify the firmware image.',
     'invalid_room_name' =>

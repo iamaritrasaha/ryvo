@@ -7,6 +7,9 @@ const pubYaml = fs.readFileSync(path.join(root, 'firmware/nodes/ryvo-room1-publi
 const otaYaml = fs.readFileSync(path.join(root, 'firmware/modules/ota_update_paired.yaml'), 'utf8');
 const pairHdr = fs.readFileSync(path.join(root, 'firmware/modules/ryvo_pairing.h'), 'utf8');
 const apiHdr = fs.readFileSync(path.join(root, 'firmware/modules/ryvo_pairing_api.h'), 'utf8');
+const otaMetaHdr = fs.readFileSync(path.join(root, 'firmware/modules/ryvo_ota_meta.h'), 'utf8');
+const factoryLedHdr = fs.readFileSync(path.join(root, 'firmware/modules/ryvo_factory_led_test.h'), 'utf8');
+const relayLedsYaml = fs.readFileSync(path.join(root, 'firmware/modules/relay_leds.yaml'), 'utf8');
 const wifiHdr = fs.readFileSync(path.join(root, 'firmware/modules/ryvo_wifi_manager.h'), 'utf8');
 
 // 1. Public paired-only node must have zero secrets, zero web control page, zero Basic Auth, zero captive portal, zero api/native ota.
@@ -69,7 +72,13 @@ for (const token of [
   'is_newer_semver',
   'downgrade_rejected',
   'ota_signature_invalid',
-  'ESP_APP_DESC_MAGIC_WORD',
+  'validate_ryvo_image_meta',
+  'extract_manifest_ota_fields',
+  'current_ryvo_version',
+  'current_ryvo_project',
+  'set_manifest_url',
+  'esp_crt_bundle_attach',
+  '.rodata_custom_desc',
   'set_room_name',
   'RYVO_PROTO_VER',
   'RYVO_MIN_APP_VER',
@@ -77,6 +86,29 @@ for (const token of [
 ]) {
   assert.ok(apiHdr.includes(token), `ryvo_pairing_api.h missing parity/hardening feature: ${token}`);
 }
+assert.ok(!apiHdr.includes('ryvo_factory_led'), 'factory LED test must have zero HTTP/API surface');
+assert.ok(otaMetaHdr.includes('RYVO_META_MAGIC') && otaMetaHdr.includes('missing_ryvo_metadata'),
+  'ryvo_ota_meta.h must enforce Ryvo metadata magic');
+assert.ok(pubActive.includes('CONFIG_APP_PROJECT_VER_FROM_CONFIG: "y"'),
+  'ryvo-room1-public.yaml must embed Ryvo version into esp_app_desc_t');
+assert.ok(pubActive.includes('CONFIG_APP_PROJECT_VER:'),
+  'ryvo-room1-public.yaml must set CONFIG_APP_PROJECT_VER');
+for (const tok of [
+  'UART_NUM_0',
+  'has_any_phone()',
+  'any_relay_on_',
+  'RYVO_FACTORY_LED_TEST ',
+  'COLOR=RED',
+  'COLOR=GREEN',
+  'COLOR=BLUE',
+  'FACTORY_LED_TEST DONE',
+]) {
+  assert.ok(factoryLedHdr.includes(tok), `ryvo_factory_led_test.h missing required guard/phase: ${tok}`);
+}
+assert.ok(!factoryLedHdr.includes('turn_on') && !factoryLedHdr.includes('turn_off'),
+  'factory LED test must never switch any relay');
+assert.ok(relayLedsYaml.includes('relay_led_factory_test_active'),
+  'relay_leds.yaml must yield to transient factory LED test');
 // Card-preserving 10 s reset: factory_reset must NOT call rotate_ap_pw_locked_ or rotate_setup_code_locked_.
 const resetBody = pairHdr.slice(pairHdr.indexOf('void factory_reset()'), pairHdr.indexOf('void schedule_reboot('));
 assert.ok(!resetBody.includes('rotate_ap_pw_locked_'), '10s reset must keep printed card SoftAP password');
@@ -91,6 +123,7 @@ assert.ok(pubActive.includes('pairing_relay_leds.yaml'), 'sell build must bind r
 assert.ok(pubActive.includes('https://github.com/iamaritrasaha/ryvo/releases/latest/download/manifest.json'));
 const ledBindYaml = fs.readFileSync(path.join(root, 'firmware/modules/pairing_relay_leds.yaml'), 'utf8');
 assert.ok(ledBindYaml.includes('bind_relay_leds'), 'pairing_relay_leds.yaml must bind Relay LED entities');
+assert.ok(ledBindYaml.includes('ryvo_factory_led_test.h'), 'pairing_relay_leds.yaml must wire factory LED test');
 assert.ok(!ledBindYaml.match(/GPIO\d+/), 'pairing_relay_leds.yaml must not invent a GPIO pin');
 
 // 5. Wi-Fi manager skips SETUP_HTML & HTTP routes when RYVO_PAIRED_ONLY is defined.

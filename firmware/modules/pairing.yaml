@@ -8,6 +8,7 @@
 
 esphome:
   includes:
+    - ../modules/ryvo_ota_meta.h
     - ../modules/ryvo_pairing.h
     - ../modules/ryvo_pairing_api.h
   on_boot:
@@ -15,6 +16,7 @@ esphome:
       then:
         - lambda: |-
             ryvo_pairing::apply_boot_security();
+            ryvo_pairing_api::set_manifest_url("${update_manifest_url}");
             ryvo_pairing_api::register_early();
     - priority: -100
       then:

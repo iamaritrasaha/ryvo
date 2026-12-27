@@ -60,6 +60,9 @@ APP_DIR = REPO_ROOT / "app"
 
 MIN_CHIP_REVISION = 300  # ESP32 rev 3.0+
 ESP_APP_DESC_MAGIC = 0xABCD5432
+RYVO_META_OFFSET = 288
+RYVO_META_MAGIC = 0x52594D54  # "RYMT"
+RYVO_META_VER = 1
 CARD_W_PX = 1240  # 105 mm at 300 DPI (A7 landscape)
 CARD_H_PX = 874   # 74 mm at 300 DPI
 
@@ -129,14 +132,21 @@ def read_esphome_defines(build_dir: pathlib.Path) -> Dict[str, str]:
 
 
 def parse_app_desc(app_bin_path: pathlib.Path) -> Dict[str, str]:
-    """Read project_name and version from ESP-IDF esp_app_desc_t (offset 32)."""
+    """Read project_name and version from RYMT custom desc (offset 288) or esp_app_desc_t (offset 32)."""
     with open(app_bin_path, "rb") as f:
-        head = f.read(32 + 256)
+        head = f.read(RYVO_META_OFFSET + 72)
     if len(head) < 32 + 256 or head[0] != 0xE9:
         raise ProvisionError("App image header magic is invalid (expected 0xE9)")
     magic, _sec, _res = struct.unpack_from("<III", head, 32)
     if magic != ESP_APP_DESC_MAGIC:
         raise ProvisionError("App image missing esp_app_desc_t magic (0xABCD5432)")
+    if len(head) >= RYVO_META_OFFSET + 72:
+        m_magic, m_ver, _m_proto = struct.unpack_from("<IHH", head, RYVO_META_OFFSET)
+        if m_magic == RYVO_META_MAGIC and m_ver == RYVO_META_VER:
+            m_proj = head[RYVO_META_OFFSET + 8 : RYVO_META_OFFSET + 40].split(b"\x00", 1)[0].decode("utf-8", errors="replace").strip()
+            m_version = head[RYVO_META_OFFSET + 40 : RYVO_META_OFFSET + 72].split(b"\x00", 1)[0].decode("utf-8", errors="replace").strip()
+            if m_proj and m_version:
+                return {"project_name": m_proj, "version": m_version}
     version = head[32 + 16 : 32 + 48].split(b"\x00", 1)[0].decode("utf-8", errors="replace").strip()
     project = head[32 + 48 : 32 + 80].split(b"\x00", 1)[0].decode("utf-8", errors="replace").strip()
     if not version or not project:
@@ -328,6 +338,25 @@ def verify_backup_file(
         )
 
     return {"path": str(resolved), "size": size, "sha256": actual_sha}
+
+
+def verify_factory_led_lines(lines: List[str]) -> None:
+    """Confirm the unclaimed USB-serial RGB LED sequence ran cleanly and turned off."""
+    clean = [_ANSI_RE.sub("", line).strip() for line in lines]
+    for line in clean:
+        for marker in _CRASH_MARKERS:
+            if marker in line:
+                raise ProvisionError(f"Factory LED test failed: detected '{marker}'")
+        if "FACTORY_LED_TEST REJECTED" in line or "FACTORY_LED_TEST ABORTED" in line:
+            raise ProvisionError("Factory LED test was rejected or aborted by board")
+    for required in (
+        "FACTORY_LED_TEST COLOR=RED",
+        "FACTORY_LED_TEST COLOR=GREEN",
+        "FACTORY_LED_TEST COLOR=BLUE",
+        "FACTORY_LED_TEST DONE",
+    ):
+        if not any(required in s for s in clean):
+            raise ProvisionError(f"Factory LED test incomplete: missing '{required}'")
 
 
 def parse_boot_lines(lines: List[str]) -> Dict[str, str]:
@@ -732,6 +761,25 @@ class EsptoolBackend:
                     break
         return lines
 
+    def run_factory_led_test(self, id6: str, timeout_s: float = 12.0) -> List[str]:
+        import serial
+
+        lines: List[str] = []
+        deadline = time.monotonic() + timeout_s
+        with serial.Serial(self.port, 115200, timeout=0.5) as ser:
+            ser.write(f"RYVO_FACTORY_LED_TEST {id6}\n".encode("ascii"))
+            ser.flush()
+            while time.monotonic() < deadline:
+                raw = ser.readline()
+                if not raw:
+                    continue
+                line = raw.decode("utf-8", errors="replace").strip()
+                if line:
+                    lines.append(line)
+                if "FACTORY_LED_TEST DONE" in line or "FACTORY_LED_TEST REJECTED" in line or "FACTORY_LED_TEST ABORTED" in line:
+                    break
+        return lines
+
     def close(self) -> None:
         if self._esp is not None:
             try:
@@ -938,14 +986,19 @@ def run_provision(
                 raise ProvisionError("Relay-OFF check was not confirmed; no PASSED card generated")
             summary["relay_off_check"] = "PASS"
 
-            # Gate 4: mandatory visual 8-LED check by eye (default OFF color is black).
+            # Gate 4: trigger factory-only unclaimed USB-serial RGB LED test (no relays switched),
+            # verify sequence in memory, then require operator confirmation by eye.
             print(
-                "LED check (GPIO13, 8-LED WS2812 strip): default OFF color is black, "
-                "so LEDs start dark when relays are OFF."
+                "Starting factory-only LED test on GPIO13 (all 8 LEDs: Red -> Green -> Blue -> Off, no relays switched)..."
             )
+            led_lines = active_backend.run_factory_led_test(pair_info["id6"])
+            try:
+                verify_factory_led_lines(led_lines)
+            finally:
+                led_lines.clear()
             led_ans = _prompt(
-                "After visually testing LEDs 1 to 8 by eye (no dead, stuck, or swapped LED), "
-                "type 'PASS' to confirm: ",
+                "Confirm all 8 LEDs lit cleanly in Red, Green, and Blue, then turned Off (no dead, stuck, or swapped LED). "
+                "Type 'PASS' to confirm by eye: ",
                 input_fn,
             )
             if led_ans != "PASS":

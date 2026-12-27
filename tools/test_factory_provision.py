@@ -165,6 +165,14 @@ class FakeBoard:
     def capture_boot_lines(self, timeout_s: float = 45.0) -> List[str]:
         return list(self.boot_lines)
 
+    def run_factory_led_test(self, id6: str, timeout_s: float = 12.0) -> List[str]:
+        return [
+            "[I][ryvo_factory_led:128]: FACTORY_LED_TEST COLOR=RED",
+            "[I][ryvo_factory_led:55]: FACTORY_LED_TEST COLOR=GREEN",
+            "[I][ryvo_factory_led:59]: FACTORY_LED_TEST COLOR=BLUE",
+            "[I][ryvo_factory_led:66]: FACTORY_LED_TEST DONE",
+        ]
+
     def close(self) -> None:
         pass
 
