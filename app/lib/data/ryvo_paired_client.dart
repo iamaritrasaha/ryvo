@@ -97,6 +97,7 @@ class PairingHandshakeResult {
   const PairingHandshakeResult({
     required this.ok,
     this.error,
+    this.errorCode,
     this.boardId = '',
     this.keyId = 0,
     this.pairKeyHex = '',
@@ -110,6 +111,7 @@ class PairingHandshakeResult {
 
   final bool ok;
   final String? error;
+  final String? errorCode;
   final String boardId;
   final int keyId;
   final String pairKeyHex;
@@ -223,16 +225,36 @@ class RyvoPairedClient {
     final cNonceHex = RyvoPairingCrypto.toHex(cNonce);
 
     final startUri = origin.resolve('/ryvo/v1/pair/start');
-    final startResp = await _sendPlainPost(
-      startUri,
-      <String, dynamic>{
-        'mode': mode,
-        'q_c': RyvoPairingCrypto.toHex(kp.pubSec1),
-        'c_nonce': cNonceHex,
-        'label': phoneLabel.trim().isEmpty ? 'Ryvo phone' : phoneLabel.trim(),
-      },
-      timeout: const Duration(seconds: 8),
-    );
+    final http.Response startResp;
+    try {
+      startResp = await _sendPlainPost(
+        startUri,
+        <String, dynamic>{
+          'mode': mode,
+          'q_c': RyvoPairingCrypto.toHex(kp.pubSec1),
+          'c_nonce': cNonceHex,
+          'label': phoneLabel.trim().isEmpty ? 'Ryvo phone' : phoneLabel.trim(),
+        },
+        timeout: const Duration(seconds: 8),
+      );
+    } on TimeoutException {
+      return (
+        handshake: null,
+        error:
+            'Timed out reaching the board. Check that your phone is still connected to its hotspot and try again.',
+      );
+    } on SocketException catch (e) {
+      return (
+        handshake: null,
+        error:
+            'Could not reach the board (${e.message}). Stay connected to the board hotspot and try again.',
+      );
+    } on Object catch (e) {
+      return (
+        handshake: null,
+        error: 'Could not start pairing with the board ($e).',
+      );
+    }
     final startJson = _tryDecodeMap(startResp.body);
     if (startResp.statusCode != 200 ||
         startJson == null ||
@@ -426,18 +448,43 @@ class RyvoPairedClient {
     }
 
     final finUri = Uri.parse(hs.baseUrl).resolve('/ryvo/v1/pair/finish');
-    final finResp = await _sendPlainPost(
-      finUri,
-      finishBody,
-      timeout: const Duration(seconds: 10),
-    );
+    final http.Response finResp;
+    try {
+      finResp = await _sendPlainPost(
+        finUri,
+        finishBody,
+        timeout: const Duration(seconds: 10),
+      );
+    } on TimeoutException {
+      return const PairingHandshakeResult(
+        ok: false,
+        errorCode: 'timeout',
+        error:
+            'Timed out waiting for the board to finish pairing. Stay connected to the board hotspot and tap Retry pairing.',
+      );
+    } on SocketException catch (e) {
+      return PairingHandshakeResult(
+        ok: false,
+        errorCode: 'network_error',
+        error:
+            'Lost connection to the board (${e.message}). Check that you are on the board hotspot and tap Retry pairing.',
+      );
+    } on Object catch (e) {
+      return PairingHandshakeResult(
+        ok: false,
+        errorCode: 'error',
+        error: 'Could not finish pairing ($e).',
+      );
+    }
     final finJson = _tryDecodeMap(finResp.body);
     if ((finResp.statusCode != 200 && finResp.statusCode != 202) ||
         finJson == null ||
         finJson['ok'] != true) {
+      final errCode = '${finJson?['error'] ?? finResp.statusCode}';
       return PairingHandshakeResult(
         ok: false,
-        error: _friendlyPairError('${finJson?['error'] ?? finResp.statusCode}'),
+        errorCode: errCode,
+        error: _friendlyPairError(errCode),
       );
     }
 
@@ -847,6 +894,8 @@ class RyvoPairedClient {
     'invalid_code' => 'Pairing code was rejected. Check the code and retry.',
     'last_phone' => 'Cannot revoke the only remaining paired phone from the app.',
     'busy' => 'Another setup request is already in progress.',
+    'no_handshake' =>
+      'Pairing session expired before finishing. Tap Retry pairing to reconnect.',
     'downgrade_rejected' =>
       'Update rejected: firmware version must be newer than the installed version.',
     'ota_signature_invalid' =>

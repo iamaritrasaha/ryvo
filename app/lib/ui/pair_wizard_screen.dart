@@ -454,14 +454,21 @@ class _PairWizardScreenState extends State<PairWizardScreen>
       _result = null;
     });
 
-    final res = _activeHs != null && _mode == 'ap'
-        ? await _client.pairFinishSession(
-            _activeHs!,
-            wifiSsid: _wifiSsidCtrl.text.trim(),
-            wifiPassword: _wifiPassCtrl.text,
-            wifiHidden: _wifiHidden,
-          )
-        : await _client.pairWithBoard(
+    PairingHandshakeResult res;
+    try {
+      final prevHs = _activeHs;
+      _activeHs = null;
+      if (prevHs != null && _mode == 'ap') {
+        res = await _client.pairFinishSession(
+          prevHs,
+          wifiSsid: _wifiSsidCtrl.text.trim(),
+          wifiPassword: _wifiPassCtrl.text,
+          wifiHidden: _wifiHidden,
+        );
+        // The board's initial scan handshake expires after 90 s; retry once cleanly
+        // with a fresh handshake while still connected to the board hotspot.
+        if (!res.ok && res.errorCode == 'no_handshake') {
+          res = await _client.pairWithBoard(
             baseUrl: _hostCtrl.text.trim(),
             mode: _mode,
             code: _codeCtrl.text.trim(),
@@ -469,16 +476,37 @@ class _PairWizardScreenState extends State<PairWizardScreen>
                 ? 'My Phone'
                 : _labelCtrl.text.trim(),
             expectedBoardId: _boardId.isNotEmpty ? _boardId : null,
-            wifiSsid: _mode == 'ap' ? _wifiSsidCtrl.text.trim() : null,
-            wifiPassword: _mode == 'ap' ? _wifiPassCtrl.text : null,
+            wifiSsid: _wifiSsidCtrl.text.trim(),
+            wifiPassword: _wifiPassCtrl.text,
             wifiHidden: _wifiHidden,
           );
-    _activeHs = null;
-
-    // Release SoftAP immediately after pairing finishes or fails so Android
-    // reconnects the phone to home Wi-Fi cleanly.
-    if (_mode == 'ap') {
-      await _releaseSoftAp();
+        }
+      } else {
+        res = await _client.pairWithBoard(
+          baseUrl: _hostCtrl.text.trim(),
+          mode: _mode,
+          code: _codeCtrl.text.trim(),
+          phoneLabel: _labelCtrl.text.trim().isEmpty
+              ? 'My Phone'
+              : _labelCtrl.text.trim(),
+          expectedBoardId: _boardId.isNotEmpty ? _boardId : null,
+          wifiSsid: _mode == 'ap' ? _wifiSsidCtrl.text.trim() : null,
+          wifiPassword: _mode == 'ap' ? _wifiPassCtrl.text : null,
+          wifiHidden: _wifiHidden,
+        );
+      }
+    } catch (e) {
+      res = PairingHandshakeResult(
+        ok: false,
+        error:
+            'Could not finish pairing ($e). Stay connected to the board hotspot and tap Retry pairing.',
+      );
+    } finally {
+      // Release SoftAP immediately after pairing finishes or fails so Android
+      // reconnects the phone to home Wi-Fi cleanly.
+      if (_mode == 'ap') {
+        await _releaseSoftAp();
+      }
     }
 
     if (!mounted) return;
