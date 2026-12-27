@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:ryvo/core/local_http_policy.dart';
 import 'package:ryvo/core/ryvo_compat.dart';
 import 'package:ryvo/core/ryvo_constants.dart';
 import 'package:ryvo/data/ryvo_api_client.dart';
@@ -19,6 +21,8 @@ class RyvoSessionController extends ChangeNotifier {
     required this.api,
     required this.discovery,
     RyvoPairedClient? pairedClient,
+    this.discoveryResolveTimeout = const Duration(seconds: 6),
+    this.lanProbe,
   }) : _injectedPairedClient = pairedClient {
     _themeMode = prefs.getThemeMode();
     _savedUrl = prefs.getDeviceUrl() ?? 'http://${RyvoConstants.defaultHostname}';
@@ -45,6 +49,8 @@ class RyvoSessionController extends ChangeNotifier {
   final RyvoApiClient api;
   final RyvoDiscoveryService discovery;
   final RyvoPairedClient? _injectedPairedClient;
+  final Duration discoveryResolveTimeout;
+  final Future<List<String>> Function()? lanProbe;
   RyvoPairedClient? _ownedPairedClient;
 
   StreamSubscription<List<DiscoveredDevice>>? _devicesSub;
@@ -282,6 +288,213 @@ class RyvoSessionController extends ChangeNotifier {
     );
   }
 
+  String? _findDiscoveredUrlForHost(String cleanHost) {
+    if (cleanHost.isEmpty) return null;
+    for (final dev in _discovered) {
+      if (dev.localHostname.toLowerCase() == cleanHost && dev.ip.isNotEmpty) {
+        return dev.baseUrl;
+      }
+    }
+    return null;
+  }
+
+  Future<String?> _waitForDiscoveredUrlForHost(
+    String cleanHost,
+    Duration timeout,
+  ) async {
+    final existing = _findDiscoveredUrlForHost(cleanHost);
+    if (existing != null || timeout <= Duration.zero) return existing;
+
+    final wasScanning = _scanning;
+    _scanning = true;
+    final completer = Completer<String?>();
+    late final StreamSubscription<List<DiscoveredDevice>> sub;
+    sub = discovery.devicesStream.listen((list) {
+      for (final dev in list) {
+        if (dev.localHostname.toLowerCase() == cleanHost && dev.ip.isNotEmpty) {
+          if (!completer.isCompleted) completer.complete(dev.baseUrl);
+          return;
+        }
+      }
+    });
+    try {
+      // Restart discovery so a fresh mDNS query goes out over the current Wi-Fi
+      // (especially right after releasing the board's setup hotspot).
+      await discovery.start();
+      return await completer.future.timeout(
+        timeout,
+        onTimeout: () => _findDiscoveredUrlForHost(cleanHost),
+      );
+    } catch (_) {
+      return _findDiscoveredUrlForHost(cleanHost);
+    } finally {
+      await sub.cancel();
+      if (!wasScanning) {
+        _scanning = false;
+        await discovery.stop();
+      }
+    }
+  }
+
+  Future<List<String>> _defaultLanPort80Probe() async {
+    final prefixes = <String>{};
+    try {
+      final ifaces = await NetworkInterface.list(
+        type: InternetAddressType.IPv4,
+        includeLoopback: false,
+        includeLinkLocal: false,
+      );
+      for (final iface in ifaces) {
+        for (final addr in iface.addresses) {
+          final ip = addr.address;
+          if (!LocalHttpPolicy.isLocalHost(ip)) continue;
+          final parts = ip.split('.');
+          if (parts.length == 4) {
+            final prefix = '${parts[0]}.${parts[1]}.${parts[2]}';
+            // Skip SoftAP setup subnet and loopback/link-local ranges.
+            if (prefix != '192.168.4' && !prefix.startsWith('127.')) {
+              prefixes.add(prefix);
+            }
+          }
+        }
+      }
+    } catch (_) {
+      return const <String>[];
+    }
+
+    final found = <String>[];
+    for (final prefix in prefixes.take(2)) {
+      final targets = <String>[
+        for (var host = 1; host <= 254; host++) '$prefix.$host',
+      ];
+      for (var i = 0; i < targets.length; i += 32) {
+        final batch = targets.skip(i).take(32);
+        await Future.wait(
+          batch.map((ip) async {
+            Socket? sock;
+            try {
+              sock = await Socket.connect(
+                ip,
+                80,
+                timeout: const Duration(milliseconds: 250),
+              );
+              found.add('http://$ip');
+            } catch (_) {
+              // Host unreachable or port 80 closed.
+            } finally {
+              sock?.destroy();
+            }
+          }),
+        );
+      }
+    }
+    return found;
+  }
+
+  static String _shortError(Object err) {
+    final raw = '$err'.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (raw.isEmpty) return err.runtimeType.toString();
+    return raw.length > 140 ? '${raw.substring(0, 140)}...' : raw;
+  }
+
+  bool _isFatalPairedError(PairedApiException e) =>
+      e.statusCode == 401 ||
+      e.code == 'board_mismatch' ||
+      e.code == 'bad_board_proof' ||
+      e.code == 'incompatible_version';
+
+  Future<bool> _tryConnectPairedCandidate({
+    required RyvoPairedClient client,
+    required String candidate,
+    required String boardId,
+    required int keyId,
+    required String pairKeyHex,
+    required String cleanHost,
+    String? fallbackName,
+    String? fallbackVersion,
+    String? mac,
+  }) async {
+    client.configure(
+      baseUrl: candidate,
+      keyId: keyId,
+      pairKeyHex: pairKeyHex,
+      expectedBoardId: boardId,
+    );
+    final sess = await client.ensureSession(forceNew: true);
+    final state = await client.getState();
+    final protoVer = state['proto_ver'] is int
+        ? state['proto_ver'] as int
+        : sess.protoVer;
+    final minAppVer = state['min_app_ver'] is String
+        ? state['min_app_ver'] as String
+        : sess.minAppVer;
+    final compatErr = RyvoCompat.checkBoardCompat(
+      protoVer: protoVer,
+      minAppVer: minAppVer,
+    );
+    if (compatErr != null) {
+      throw PairedApiException(compatErr, code: 'incompatible_version');
+    }
+    final wifi = state['wifi'] is Map
+        ? Map<String, dynamic>.from(state['wifi'] as Map)
+        : const <String, dynamic>{};
+    final ip = wifi['ip'] is String ? (wifi['ip'] as String).trim() : '';
+    final stateHost = state['hostname'] is String
+        ? (state['hostname'] as String).trim().toLowerCase()
+        : '';
+    final mdns = stateHost.isNotEmpty
+        ? stateHost
+        : (wifi['mdns'] is String
+              ? (wifi['mdns'] as String).trim().toLowerCase()
+              : sess.hostname);
+    final stateAp = state['ap_ssid'] is String
+        ? (state['ap_ssid'] as String).trim()
+        : sess.apSsid;
+    final ssid = wifi['ssid'] is String ? (wifi['ssid'] as String).trim() : '';
+    final relaysRaw = state['relays'];
+    final relay1On = relaysRaw is List && relaysRaw.isNotEmpty
+        ? relaysRaw[0] == true
+        : false;
+    final rawRoom = state['room_name'] is String
+        ? (state['room_name'] as String).trim()
+        : '';
+    final rawName = state['friendly_name'] is String
+        ? (state['friendly_name'] as String).trim()
+        : '';
+    final rawVer = (state['fw_ver'] is String && (state['fw_ver'] as String).trim().isNotEmpty)
+        ? (state['fw_ver'] as String).trim()
+        : (state['cur_ver'] is String
+              ? (state['cur_ver'] as String).trim()
+              : '');
+    final ver = rawVer.isNotEmpty
+        ? rawVer
+        : (sess.fwVersion.isNotEmpty ? sess.fwVersion : fallbackVersion);
+    final name = rawRoom.isNotEmpty
+        ? rawRoom
+        : (rawName.isNotEmpty
+              ? rawName
+              : (sess.friendlyName.isNotEmpty
+                    ? sess.friendlyName
+                    : (fallbackName ?? 'Ryvo Room')));
+    _node = VerifiedNodeInfo(
+      baseUrl: client.baseUrl ?? candidate,
+      deviceName: name,
+      relay1On: relay1On,
+      projectVersion: ver,
+      mdnsHostname: mdns.isNotEmpty ? mdns : (cleanHost.isNotEmpty ? cleanHost : null),
+      wifiSsid: ssid.isNotEmpty ? ssid : null,
+      wifiIp: ip.isNotEmpty ? ip : null,
+      mac: mac,
+    );
+    if (mdns.isNotEmpty) _pairHostname = mdns;
+    if (stateAp.isNotEmpty) _pairApSsid = stateAp;
+    _savedUrl = _node!.baseUrl;
+    _savedDeviceName = name;
+    _lastVerifiedAt = DateTime.now();
+    _authError = null;
+    return true;
+  }
+
   Future<bool> _connectPairedWithFallback({
     required String baseUrl,
     required String boardId,
@@ -295,103 +508,52 @@ class RyvoSessionController extends ChangeNotifier {
     // Strictly connect ONLY to this board's address or its own unique hostname.
     // Never fall back to a shared fixed hostname like ryvo-room1.local.
     final cleanHost = (boardHostname ?? '').trim().toLowerCase();
-    final candidates = <String>[
-      if (baseUrl.trim().isNotEmpty) baseUrl.trim(),
-      if (cleanHost.isNotEmpty &&
-          Uri.tryParse(baseUrl)?.host.toLowerCase() != cleanHost)
-        'http://$cleanHost',
-    ];
+    final trimmedBase = baseUrl.trim();
+    final baseHost = Uri.tryParse(trimmedBase)?.host.toLowerCase() ?? '';
+    final discoveredUrl = _findDiscoveredUrlForHost(cleanHost);
+
+    final candidates = <String>[];
+    void addCandidate(String url) {
+      if (url.isNotEmpty && !candidates.contains(url)) {
+        candidates.add(url);
+      }
+    }
+
+    // Prefer an already-resolved IPv4 (either saved or from matching NSD record)
+    // before .local because Android's system DNS often skips .local lookups.
+    if (trimmedBase.isNotEmpty && !baseHost.endsWith('.local')) {
+      addCandidate(trimmedBase);
+    }
+    if (discoveredUrl != null) {
+      addCandidate(discoveredUrl);
+    }
+    addCandidate(trimmedBase);
+    if (cleanHost.isNotEmpty && baseHost != cleanHost) {
+      addCandidate('http://$cleanHost');
+    }
+
     final client = _ensurePairedClient();
     PairedApiException? lastPairedErr;
     Object? lastErr;
+    var fatal = false;
 
     for (final candidate in candidates) {
       try {
-        client.configure(
-          baseUrl: candidate,
+        return await _tryConnectPairedCandidate(
+          client: client,
+          candidate: candidate,
+          boardId: boardId,
           keyId: keyId,
           pairKeyHex: pairKeyHex,
-          expectedBoardId: boardId,
-        );
-        final sess = await client.ensureSession(forceNew: true);
-        final state = await client.getState();
-        final protoVer = state['proto_ver'] is int
-            ? state['proto_ver'] as int
-            : sess.protoVer;
-        final minAppVer = state['min_app_ver'] is String
-            ? state['min_app_ver'] as String
-            : sess.minAppVer;
-        final compatErr = RyvoCompat.checkBoardCompat(
-          protoVer: protoVer,
-          minAppVer: minAppVer,
-        );
-        if (compatErr != null) {
-          throw PairedApiException(compatErr, code: 'incompatible_version');
-        }
-        final wifi = state['wifi'] is Map
-            ? Map<String, dynamic>.from(state['wifi'] as Map)
-            : const <String, dynamic>{};
-        final ip = wifi['ip'] is String ? (wifi['ip'] as String).trim() : '';
-        final stateHost = state['hostname'] is String
-            ? (state['hostname'] as String).trim().toLowerCase()
-            : '';
-        final mdns = stateHost.isNotEmpty
-            ? stateHost
-            : (wifi['mdns'] is String
-                  ? (wifi['mdns'] as String).trim().toLowerCase()
-                  : sess.hostname);
-        final stateAp = state['ap_ssid'] is String
-            ? (state['ap_ssid'] as String).trim()
-            : sess.apSsid;
-        final ssid = wifi['ssid'] is String ? (wifi['ssid'] as String).trim() : '';
-        final relaysRaw = state['relays'];
-        final relay1On = relaysRaw is List && relaysRaw.isNotEmpty
-            ? relaysRaw[0] == true
-            : false;
-        final rawRoom = state['room_name'] is String
-            ? (state['room_name'] as String).trim()
-            : '';
-        final rawName = state['friendly_name'] is String
-            ? (state['friendly_name'] as String).trim()
-            : '';
-        final rawVer = (state['fw_ver'] is String && (state['fw_ver'] as String).trim().isNotEmpty)
-            ? (state['fw_ver'] as String).trim()
-            : (state['cur_ver'] is String
-                  ? (state['cur_ver'] as String).trim()
-                  : '');
-        final ver = rawVer.isNotEmpty
-            ? rawVer
-            : (sess.fwVersion.isNotEmpty ? sess.fwVersion : fallbackVersion);
-        final name = rawRoom.isNotEmpty
-            ? rawRoom
-            : (rawName.isNotEmpty
-                  ? rawName
-                  : (sess.friendlyName.isNotEmpty
-                        ? sess.friendlyName
-                        : (fallbackName ?? 'Ryvo Room')));
-        _node = VerifiedNodeInfo(
-          baseUrl: client.baseUrl ?? candidate,
-          deviceName: name,
-          relay1On: relay1On,
-          projectVersion: ver,
-          mdnsHostname: mdns.isNotEmpty ? mdns : (cleanHost.isNotEmpty ? cleanHost : null),
-          wifiSsid: ssid.isNotEmpty ? ssid : null,
-          wifiIp: ip.isNotEmpty ? ip : null,
+          cleanHost: cleanHost,
+          fallbackName: fallbackName,
+          fallbackVersion: fallbackVersion,
           mac: mac,
         );
-        if (mdns.isNotEmpty) _pairHostname = mdns;
-        if (stateAp.isNotEmpty) _pairApSsid = stateAp;
-        _savedUrl = _node!.baseUrl;
-        _savedDeviceName = name;
-        _lastVerifiedAt = DateTime.now();
-        _authError = null;
-        return true;
       } on PairedApiException catch (e) {
         lastPairedErr = e;
-        if (e.statusCode == 401 ||
-            e.code == 'board_mismatch' ||
-            e.code == 'bad_board_proof' ||
-            e.code == 'incompatible_version') {
+        if (_isFatalPairedError(e)) {
+          fatal = true;
           break;
         }
       } catch (e) {
@@ -399,11 +561,86 @@ class RyvoSessionController extends ChangeNotifier {
       }
     }
 
+    // If direct hostname resolution failed (common on Android right after leaving
+    // the setup hotspot), run a fresh _ryvo._tcp NSD lookup for this exact hostname.
+    if (!fatal && cleanHost.isNotEmpty && discoveredUrl == null) {
+      final nsdUrl = await _waitForDiscoveredUrlForHost(
+        cleanHost,
+        discoveryResolveTimeout,
+      );
+      if (nsdUrl != null && !candidates.contains(nsdUrl)) {
+        candidates.add(nsdUrl);
+        try {
+          return await _tryConnectPairedCandidate(
+            client: client,
+            candidate: nsdUrl,
+            boardId: boardId,
+            keyId: keyId,
+            pairKeyHex: pairKeyHex,
+            cleanHost: cleanHost,
+            fallbackName: fallbackName,
+            fallbackVersion: fallbackVersion,
+            mac: mac,
+          );
+        } on PairedApiException catch (e) {
+          lastPairedErr = e;
+          if (_isFatalPairedError(e)) fatal = true;
+        } catch (e) {
+          lastErr = e;
+        }
+      }
+    }
+
+    // Final fallback when both .local DNS and multicast NSD are blocked on the
+    // phone/router: probe local RFC1918 /24 port-80 hosts and trust strictly the
+    // board that passes cryptographic board_id + board_proof verification.
+    if (!fatal &&
+        cleanHost.isNotEmpty &&
+        (lanProbe != null || Platform.isAndroid)) {
+      final probed = lanProbe != null
+          ? await lanProbe!()
+          : await _defaultLanPort80Probe();
+      for (final probeUrl in probed) {
+        if (candidates.contains(probeUrl)) continue;
+        final probeUri = Uri.tryParse(probeUrl);
+        if (probeUri == null || !LocalHttpPolicy.isLocalHost(probeUri.host)) {
+          continue;
+        }
+        candidates.add(probeUrl);
+        try {
+          return await _tryConnectPairedCandidate(
+            client: client,
+            candidate: probeUrl,
+            boardId: boardId,
+            keyId: keyId,
+            pairKeyHex: pairKeyHex,
+            cleanHost: cleanHost,
+            fallbackName: fallbackName,
+            fallbackVersion: fallbackVersion,
+            mac: mac,
+          );
+        } on PairedApiException catch (e) {
+          // Skip non-Ryvo LAN web servers (HTML, redirects, 404/405) and other boards.
+          // Do not abort on unknown_key either, in case an unpaired Ryvo sits at a lower IP.
+          if (e.code == 'bad_board_proof' || e.code == 'incompatible_version') {
+            lastPairedErr = e;
+            break;
+          }
+          if (e.statusCode == 401 && e.code == 'unknown_key') {
+            lastPairedErr = e;
+          }
+          continue;
+        } catch (e) {
+          lastErr ??= e;
+        }
+      }
+    }
+
     _node = null;
     client.clearSession();
     _authError = lastPairedErr?.message ??
         (lastErr != null
-            ? 'Could not reach your paired Ryvo board on this Wi-Fi.'
+            ? 'Could not reach your paired Ryvo board on this Wi-Fi (${_shortError(lastErr)}).'
             : 'Could not verify your paired Ryvo board.');
     return false;
   }

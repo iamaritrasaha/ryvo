@@ -46,6 +46,7 @@ class PairWizardScreen extends StatefulWidget {
     this.onActivatePairedSession,
     this.onSaveRoomAndSwitches,
     this.onToggleTheme,
+    this.readAuthError,
   });
 
   final RyvoPrefs prefs;
@@ -71,6 +72,7 @@ class PairWizardScreen extends StatefulWidget {
   final Future<String?> Function(String roomName, List<String> switchNames)?
   onSaveRoomAndSwitches;
   final VoidCallback? onToggleTheme;
+  final String? Function()? readAuthError;
 
   @override
   State<PairWizardScreen> createState() => _PairWizardScreenState();
@@ -601,10 +603,12 @@ class _PairWizardScreenState extends State<PairWizardScreen>
         Navigator.of(context).pop(true);
       }
     } else {
+      final detail = widget.readAuthError?.call()?.trim();
       setState(() {
-        _error =
-            'Could not reach ${res.friendlyName} ($targetHost) yet. Make sure your phone is '
-            'back on "${_wifiSsidCtrl.text.trim()}" and wait a few seconds, then tap retry.';
+        _error = (detail != null && detail.isNotEmpty)
+            ? detail
+            : 'Could not reach ${res.friendlyName} ($targetHost) yet. Make sure your phone is '
+                  'back on "${_wifiSsidCtrl.text.trim()}" and wait a few seconds, then tap retry.';
       });
     }
   }

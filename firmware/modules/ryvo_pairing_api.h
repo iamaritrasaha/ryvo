@@ -58,6 +58,7 @@ static constexpr size_t MAX_JSON_BODY = 4096;
 static constexpr size_t MAX_MANIFEST_BODY = 16384;
 static constexpr size_t MAX_SSE_CLIENTS = 4;
 static constexpr uint32_t SSE_HEARTBEAT_MS = 15000u;
+static constexpr size_t HTTPD_STACK_SIZE_BYTES = 16384u;
 
 #if defined(ESPHOME_PROJECT_NAME) && defined(ESPHOME_PROJECT_VERSION)
 extern const ryvo_ota_meta::RyvoImageMeta kRyvoImageMeta
@@ -213,13 +214,71 @@ inline bool read_body_limited(httpd_req_t *r, size_t max_bytes, std::string &out
   return true;
 }
 
-inline void send_plain_json(esphome::web_server_idf::AsyncWebServerRequest *req, int code, const std::string &body) {
-  auto *resp = req->beginResponse(code, "application/json", body);
-  resp->addHeader("Cache-Control", "no-store");
-  req->send(resp);
+inline const char *http_status_line(int code) {
+  switch (code) {
+    case 200:
+      return "200 OK";
+    case 202:
+      return "202 Accepted";
+    case 400:
+      return "400 Bad Request";
+    case 401:
+      return "401 Unauthorized";
+    case 403:
+      return "403 Forbidden";
+    case 404:
+      return "404 Not Found";
+    case 409:
+      return "409 Conflict";
+    case 413:
+      return "413 Payload Too Large";
+    case 429:
+      return "429 Too Many Requests";
+    case 503:
+      return "503 Service Unavailable";
+    default:
+      return "500 Internal Server Error";
+  }
 }
 
-inline void send_encrypted_json(esphome::web_server_idf::AsyncWebServerRequest *req,
+inline bool get_req_header(httpd_req_t *r, const char *name, std::string &out) {
+  out.clear();
+  const size_t len = httpd_req_get_hdr_value_len(r, name);
+  if (len == 0 || len > 512) return false;
+  out.resize(len);
+  if (httpd_req_get_hdr_value_str(r, name, out.data(), len + 1) != ESP_OK) {
+    out.clear();
+    return false;
+  }
+  return true;
+}
+
+inline std::string get_req_path(httpd_req_t *r) {
+  const char *uri = (r != nullptr && r->uri != nullptr) ? r->uri : "/";
+  const char *q = strchr(uri, '?');
+  const size_t len = (q != nullptr) ? static_cast<size_t>(q - uri) : strlen(uri);
+  return std::string(uri, len);
+}
+
+inline void send_plain_json(httpd_req_t *req, int code, const std::string &body) {
+  httpd_resp_set_status(req, http_status_line(code));
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_set_hdr(req, "Accept-Ranges", "none");
+  httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  httpd_resp_send(req, body.data(), static_cast<ssize_t>(body.size()));
+}
+
+inline void send_plain_text(httpd_req_t *req, int code, const char *text) {
+  httpd_resp_set_status(req, http_status_line(code));
+  httpd_resp_set_type(req, "text/plain");
+  httpd_resp_set_hdr(req, "Accept-Ranges", "none");
+  httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  httpd_resp_send(req, text, HTTPD_RESP_USE_STRLEN);
+}
+
+inline void send_encrypted_json(httpd_req_t *req,
                                 const ryvo_pairing::SessionSnapshot &snap,
                                 const std::string &path, uint64_t seq, int code, const std::string &plain_json) {
   std::string env;
@@ -277,7 +336,7 @@ inline bool send_chunk_nb(int fd, const char *data, size_t len) {
   return true;
 }
 
-class ApiServer : public esphome::web_server_idf::AsyncWebHandler {
+class ApiServer {
  public:
   void bind(const EntityBindings &b) {
     std::lock_guard<std::mutex> lock(this->mu_);
@@ -300,36 +359,79 @@ class ApiServer : public esphome::web_server_idf::AsyncWebHandler {
     ryvo_wifi::set_callbacks(&ryvo_pairing::commit_pending_pair, &ryvo_pairing::clear_pending_pair);
     ryvo_pairing::set_reset_wipe_cb(&ryvo_wifi::clear_saved_wifi);
     ryvo_pairing::set_session_revoked_cb(&ApiServer::on_revoked_trampoline_);
-    if (esphome::web_server_base::global_web_server_base != nullptr) {
-      esphome::web_server_base::global_web_server_base->add_handler_without_auth(this);
-      ESP_LOGI(TAG, "Paired-only /ryvo/v1/* handler registered (web control page removed)");
+    ESP_LOGI(TAG, "Paired-only /ryvo/v1/* handler registered (web control page removed)");
 #if defined(ESPHOME_PROJECT_NAME) && defined(ESPHOME_PROJECT_VERSION)
-      // Reference kRyvoImageMeta so --gc-sections retains it in .rodata_custom_desc (offset 288).
-      ESP_LOGI(TAG, "Ryvo firmware metadata: project=%s version=%s proto=%u",
-               kRyvoImageMeta.project_name, kRyvoImageMeta.project_version,
-               static_cast<unsigned>(kRyvoImageMeta.proto_ver));
+    // Reference kRyvoImageMeta so --gc-sections retains it in .rodata_custom_desc (offset 288).
+    ESP_LOGI(TAG, "Ryvo firmware metadata: project=%s version=%s proto=%u",
+             kRyvoImageMeta.project_name, kRyvoImageMeta.project_version,
+             static_cast<unsigned>(kRyvoImageMeta.proto_ver));
 #endif
+  }
+
+  void start_server() {
+    if (this->httpd_ != nullptr) return;
+    uint16_t port = 80;
+    if (esphome::web_server_base::global_web_server_base != nullptr) {
+      port = esphome::web_server_base::global_web_server_base->get_port();
     }
+    // Start dedicated ESP-IDF httpd directly with a 16 KB task stack instead of
+    // ESPHome WebServerBase's 4352-byte stack, which overflows during ECDH / AES-GCM / state replies.
+    httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+    config.stack_size = HTTPD_STACK_SIZE_BYTES;
+    config.server_port = port;
+    config.lru_purge_enable = true;
+    config.uri_match_fn = [](const char *, const char *, size_t) { return true; };
+    config.close_fn = &ApiServer::safe_close_with_shutdown_;
+
+    if (httpd_start(&this->httpd_, &config) != ESP_OK) {
+      this->httpd_ = nullptr;
+      ESP_LOGE(TAG, "Failed to start paired-only HTTP server on port %u", static_cast<unsigned>(port));
+      return;
+    }
+
+    const httpd_uri_t h_get = {
+        .uri = "",
+        .method = HTTP_GET,
+        .handler = &ApiServer::httpd_dispatch_trampoline_,
+        .user_ctx = this,
+    };
+    const httpd_uri_t h_post = {
+        .uri = "",
+        .method = HTTP_POST,
+        .handler = &ApiServer::httpd_dispatch_trampoline_,
+        .user_ctx = this,
+    };
+    const httpd_uri_t h_opt = {
+        .uri = "",
+        .method = HTTP_OPTIONS,
+        .handler = &ApiServer::httpd_dispatch_trampoline_,
+        .user_ctx = this,
+    };
+    httpd_register_uri_handler(this->httpd_, &h_get);
+    httpd_register_uri_handler(this->httpd_, &h_post);
+    httpd_register_uri_handler(this->httpd_, &h_opt);
+    ESP_LOGI(TAG, "Started paired-only HTTP server on port %u (stack=%u)",
+             static_cast<unsigned>(port), static_cast<unsigned>(config.stack_size));
   }
 
-  bool canHandle(esphome::web_server_idf::AsyncWebServerRequest *) const override {
-    // Handle every request on port 80 so non-/ryvo/v1/* paths always get 404 plain text.
-    return true;
+  static void safe_close_with_shutdown_(httpd_handle_t, int sockfd) {
+    shutdown(sockfd, SHUT_RD);
+    close(sockfd);
   }
 
-  bool isRequestHandlerTrivial() const override { return false; }
+  static esp_err_t httpd_dispatch_trampoline_(httpd_req_t *r) {
+    auto *self = static_cast<ApiServer *>(r->user_ctx);
+    if (self != nullptr) self->handle_request_(r);
+    return ESP_OK;
+  }
 
-  void handleRequest(esphome::web_server_idf::AsyncWebServerRequest *request) override {
-    char url_buf[esphome::web_server_idf::AsyncWebServerRequest::URL_BUF_SIZE];
-    const auto url_ref = request->url_to(url_buf);
-    const std::string path(url_ref.c_str(), url_ref.size());
-    const auto method = request->method();
+  void handle_request_(httpd_req_t *request) {
+    const std::string path = get_req_path(request);
+    const auto method = request->method;
 
     if (path.rfind("/ryvo/v1/", 0) != 0) {
-      auto *resp = request->beginResponse(404, "text/plain",
-                                          "Ryvo web control is disabled. Use the paired Ryvo Android app.");
-      resp->addHeader("Cache-Control", "no-store");
-      request->send(resp);
+      send_plain_text(request, 404,
+                      "Ryvo web control is disabled. Use the paired Ryvo Android app.");
       return;
     }
 
@@ -458,33 +560,33 @@ class ApiServer : public esphome::web_server_idf::AsyncWebHandler {
     delete c;
   }
 
-  bool verify_get_(esphome::web_server_idf::AsyncWebServerRequest *req, const std::string &path,
+  bool verify_get_(httpd_req_t *req, const std::string &path,
                    ryvo_pairing::SessionSnapshot &snap, uint64_t &seq_out) {
-    const auto sid_h = req->get_header("X-Ryvo-Session");
-    const auto seq_h = req->get_header("X-Ryvo-Seq");
-    const auto sig_h = req->get_header("X-Ryvo-Sig");
-    if (!sid_h.has_value() || !seq_h.has_value() || !sig_h.has_value()) return false;
-    if (!parse_u64_header(*seq_h, seq_out)) return false;
-    const std::string msg = "GET\n" + path + "\n" + *sid_h + "\n" + *seq_h;
-    return ryvo_pairing::instance().verify_hmac_request(*sid_h, seq_out, *sig_h, msg, snap);
+    std::string sid_h, seq_h, sig_h;
+    if (!get_req_header(req, "X-Ryvo-Session", sid_h) ||
+        !get_req_header(req, "X-Ryvo-Seq", seq_h) ||
+        !get_req_header(req, "X-Ryvo-Sig", sig_h)) return false;
+    if (!parse_u64_header(seq_h, seq_out)) return false;
+    const std::string msg = "GET\n" + path + "\n" + sid_h + "\n" + seq_h;
+    return ryvo_pairing::instance().verify_hmac_request(sid_h, seq_out, sig_h, msg, snap);
   }
 
-  bool decrypt_post_(esphome::web_server_idf::AsyncWebServerRequest *req, const std::string &path,
+  bool decrypt_post_(httpd_req_t *req, const std::string &path,
                      std::string &pt_out, ryvo_pairing::SessionSnapshot &snap, uint64_t &seq_out) {
-    const auto sid_h = req->get_header("X-Ryvo-Session");
-    const auto seq_h = req->get_header("X-Ryvo-Seq");
-    if (!sid_h.has_value() || !seq_h.has_value()) return false;
-    if (!parse_u64_header(*seq_h, seq_out)) return false;
+    std::string sid_h, seq_h;
+    if (!get_req_header(req, "X-Ryvo-Session", sid_h) ||
+        !get_req_header(req, "X-Ryvo-Seq", seq_h)) return false;
+    if (!parse_u64_header(seq_h, seq_out)) return false;
     std::string body;
-    if (!read_body_limited(*req, MAX_JSON_BODY, body)) return false;
+    if (!read_body_limited(req, MAX_JSON_BODY, body)) return false;
     std::string ct_b64;
     if (!ryvo_pairing::json_get_string(body, "ct", ct_b64)) return false;
-    return ryvo_pairing::instance().decrypt_post_request(*sid_h, seq_out, path, ct_b64, pt_out, snap);
+    return ryvo_pairing::instance().decrypt_post_request(sid_h, seq_out, path, ct_b64, pt_out, snap);
   }
 
-  void handle_pair_start_(esphome::web_server_idf::AsyncWebServerRequest *req) {
+  void handle_pair_start_(httpd_req_t *req) {
     std::string body;
-    if (!read_body_limited(*req, MAX_JSON_BODY, body)) {
+    if (!read_body_limited(req, MAX_JSON_BODY, body)) {
       send_plain_json(req, 400, "{\"ok\":false,\"error\":\"bad_body\"}");
       return;
     }
@@ -493,20 +595,20 @@ class ApiServer : public esphome::web_server_idf::AsyncWebHandler {
     ryvo_pairing::json_get_string(body, "q_c", q_c);
     ryvo_pairing::json_get_string(body, "c_nonce", c_nonce);
     ryvo_pairing::json_get_string(body, "label", label);
-    const bool is_ap = ryvo_pairing::PairingManager::is_softap_client(*req);
+    const bool is_ap = ryvo_pairing::PairingManager::is_softap_client(req);
     int code = 400;
     std::string resp;
     ryvo_pairing::instance().pair_start(mode, q_c, c_nonce, label, is_ap, code, resp);
     send_plain_json(req, code, resp);
   }
 
-  void handle_pair_wifi_(esphome::web_server_idf::AsyncWebServerRequest *req) {
-    if (!ryvo_pairing::PairingManager::is_softap_client(*req)) {
+  void handle_pair_wifi_(httpd_req_t *req) {
+    if (!ryvo_pairing::PairingManager::is_softap_client(req)) {
       send_plain_json(req, 403, "{\"ok\":false,\"error\":\"hotspot_only\"}");
       return;
     }
     std::string body;
-    if (!read_body_limited(*req, MAX_JSON_BODY, body)) {
+    if (!read_body_limited(req, MAX_JSON_BODY, body)) {
       send_plain_json(req, 400, "{\"ok\":false,\"error\":\"bad_body\"}");
       return;
     }
@@ -560,9 +662,9 @@ class ApiServer : public esphome::web_server_idf::AsyncWebHandler {
     send_plain_json(req, code, env);
   }
 
-  void handle_pair_finish_(esphome::web_server_idf::AsyncWebServerRequest *req) {
+  void handle_pair_finish_(httpd_req_t *req) {
     std::string body;
-    if (!read_body_limited(*req, MAX_JSON_BODY, body)) {
+    if (!read_body_limited(req, MAX_JSON_BODY, body)) {
       send_plain_json(req, 400, "{\"ok\":false,\"error\":\"bad_body\"}");
       return;
     }
@@ -570,7 +672,7 @@ class ApiServer : public esphome::web_server_idf::AsyncWebHandler {
     ryvo_pairing::json_get_string(body, "pair_id", pair_id);
     ryvo_pairing::json_get_string(body, "phone_confirm", phone_confirm);
     ryvo_pairing::json_get_string(body, "enc_wifi", enc_wifi);
-    const bool is_ap = ryvo_pairing::PairingManager::is_softap_client(*req);
+    const bool is_ap = ryvo_pairing::PairingManager::is_softap_client(req);
 
     bool want_wifi = false, wifi_hidden = false, is_ap_mode = false;
     std::string wifi_ssid, wifi_pass, fin_mac, board_id, err;
@@ -623,9 +725,9 @@ class ApiServer : public esphome::web_server_idf::AsyncWebHandler {
     send_plain_json(req, 200, out);
   }
 
-  void handle_auth_hello_(esphome::web_server_idf::AsyncWebServerRequest *req) {
+  void handle_auth_hello_(httpd_req_t *req) {
     std::string body;
-    if (!read_body_limited(*req, MAX_JSON_BODY, body)) {
+    if (!read_body_limited(req, MAX_JSON_BODY, body)) {
       send_plain_json(req, 400, "{\"ok\":false,\"error\":\"bad_body\"}");
       return;
     }
@@ -639,7 +741,7 @@ class ApiServer : public esphome::web_server_idf::AsyncWebHandler {
     send_plain_json(req, code, resp);
   }
 
-  void handle_get_state_(esphome::web_server_idf::AsyncWebServerRequest *req, const std::string &path) {
+  void handle_get_state_(httpd_req_t *req, const std::string &path) {
     ryvo_pairing::SessionSnapshot snap{};
     uint64_t seq = 0;
     if (!this->verify_get_(req, path, snap, seq)) {
@@ -650,7 +752,7 @@ class ApiServer : public esphome::web_server_idf::AsyncWebHandler {
     ryvo_pairing::wipe(&snap, sizeof(snap));
   }
 
-  void handle_sse_(esphome::web_server_idf::AsyncWebServerRequest *req, const std::string &path) {
+  void handle_sse_(httpd_req_t *req, const std::string &path) {
     ryvo_pairing::SessionSnapshot snap{};
     uint64_t seq = 0;
     if (!this->verify_get_(req, path, snap, seq)) {
@@ -674,7 +776,7 @@ class ApiServer : public esphome::web_server_idf::AsyncWebHandler {
       return;
     }
 
-    httpd_req_t *r = *req;
+    httpd_req_t *r = req;
     httpd_resp_set_type(r, "text/event-stream");
     httpd_resp_set_hdr(r, "Cache-Control", "no-store");
     httpd_resp_set_hdr(r, "Connection", "keep-alive");
@@ -700,7 +802,7 @@ class ApiServer : public esphome::web_server_idf::AsyncWebHandler {
     }
   }
 
-  void handle_pair_devices_(esphome::web_server_idf::AsyncWebServerRequest *req, const std::string &path) {
+  void handle_pair_devices_(httpd_req_t *req, const std::string &path) {
     ryvo_pairing::SessionSnapshot snap{};
     uint64_t seq = 0;
     if (!this->verify_get_(req, path, snap, seq)) {
@@ -713,7 +815,7 @@ class ApiServer : public esphome::web_server_idf::AsyncWebHandler {
     ryvo_pairing::wipe(&snap, sizeof(snap));
   }
 
-  void handle_pair_open_(esphome::web_server_idf::AsyncWebServerRequest *req, const std::string &path) {
+  void handle_pair_open_(httpd_req_t *req, const std::string &path) {
     std::string pt;
     ryvo_pairing::SessionSnapshot snap{};
     uint64_t seq = 0;
@@ -745,7 +847,7 @@ class ApiServer : public esphome::web_server_idf::AsyncWebHandler {
     ryvo_pairing::wipe(&snap, sizeof(snap));
   }
 
-  void handle_pair_revoke_(esphome::web_server_idf::AsyncWebServerRequest *req, const std::string &path) {
+  void handle_pair_revoke_(httpd_req_t *req, const std::string &path) {
     std::string pt;
     ryvo_pairing::SessionSnapshot snap{};
     uint64_t seq = 0;
@@ -768,7 +870,7 @@ class ApiServer : public esphome::web_server_idf::AsyncWebHandler {
     ryvo_pairing::wipe(&snap, sizeof(snap));
   }
 
-  void handle_cmd_(esphome::web_server_idf::AsyncWebServerRequest *req, const std::string &path) {
+  void handle_cmd_(httpd_req_t *req, const std::string &path) {
     std::string pt;
     ryvo_pairing::SessionSnapshot snap{};
     uint64_t seq = 0;
@@ -1005,30 +1107,29 @@ class ApiServer : public esphome::web_server_idf::AsyncWebHandler {
     ryvo_pairing::wipe(&snap, sizeof(snap));
   }
 
-  void handle_ota_upload_(esphome::web_server_idf::AsyncWebServerRequest *req, const std::string &path) {
-    const auto sid_h = req->get_header("X-Ryvo-Session");
-    const auto seq_h = req->get_header("X-Ryvo-Seq");
-    const auto sha_h = req->get_header("X-Ryvo-Body-Sha256");
-    const auto size_h = req->get_header("X-Ryvo-Body-Size");
-    const auto sig_h = req->get_header("X-Ryvo-Sig");
+  void handle_ota_upload_(httpd_req_t *req, const std::string &path) {
+    std::string sid_h, seq_h, sha_h, size_h, sig_h;
     uint64_t seq = 0, declared_size = 0;
     uint8_t expect_sha[32]{};
-    if (!sid_h.has_value() || !seq_h.has_value() || !sha_h.has_value() ||
-        !size_h.has_value() || !sig_h.has_value() ||
-        !parse_u64_header(*seq_h, seq) || !parse_u64_header(*size_h, declared_size) ||
-        !ryvo_pairing::from_hex(*sha_h, expect_sha, 32)) {
+    if (!get_req_header(req, "X-Ryvo-Session", sid_h) ||
+        !get_req_header(req, "X-Ryvo-Seq", seq_h) ||
+        !get_req_header(req, "X-Ryvo-Body-Sha256", sha_h) ||
+        !get_req_header(req, "X-Ryvo-Body-Size", size_h) ||
+        !get_req_header(req, "X-Ryvo-Sig", sig_h) ||
+        !parse_u64_header(seq_h, seq) || !parse_u64_header(size_h, declared_size) ||
+        !ryvo_pairing::from_hex(sha_h, expect_sha, 32)) {
       send_plain_json(req, 401, "{\"ok\":false,\"error\":\"unauthorized\"}");
       return;
     }
 
-    const std::string signed_msg = "U\n" + path + "\n" + *sid_h + "\n" + *seq_h + "\n" + *sha_h + "\n" + *size_h;
+    const std::string signed_msg = "U\n" + path + "\n" + sid_h + "\n" + seq_h + "\n" + sha_h + "\n" + size_h;
     ryvo_pairing::SessionSnapshot snap{};
-    if (!ryvo_pairing::instance().verify_hmac_request(*sid_h, seq, *sig_h, signed_msg, snap)) {
+    if (!ryvo_pairing::instance().verify_hmac_request(sid_h, seq, sig_h, signed_msg, snap)) {
       send_plain_json(req, 401, "{\"ok\":false,\"error\":\"unauthorized\"}");
       return;
     }
 
-    httpd_req_t *r = *req;
+    httpd_req_t *r = req;
     if (declared_size == 0 || declared_size != r->content_len || declared_size > 2u * 1024u * 1024u) {
       send_encrypted_json(req, snap, path, seq, 400, "{\"ok\":false,\"error\":\"invalid_size\"}");
       ryvo_pairing::wipe(&snap, sizeof(snap));
@@ -1571,6 +1672,7 @@ class ApiServer : public esphome::web_server_idf::AsyncWebHandler {
   }
 
   bool registered_{false};
+  httpd_handle_t httpd_{nullptr};
   bool ota_task_busy_{false};
   std::string manifest_url_;
   ManifestState manifest_{};
@@ -1595,6 +1697,7 @@ inline void bind_entities(const EntityBindings &b) { instance().bind(b); }
 inline void bind_relay_leds(const RelayLedBindings &lb) { instance().bind_relay_leds(lb); }
 inline void set_manifest_url(const std::string &url) { instance().set_manifest_url(url); }
 inline void register_early() { instance().register_early(); }
+inline void start_server() { instance().start_server(); }
 inline void tick() { instance().tick(); }
 
 }  // namespace ryvo_pairing_api

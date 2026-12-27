@@ -227,6 +227,7 @@ class _SignInScreenState extends State<SignInScreen>
           prefs: widget.controller.prefs,
           secrets: widget.controller.secrets,
           onActivatePairedSession: widget.controller.activatePairedSession,
+          readAuthError: () => widget.controller.authError,
           onToggleTheme: () => _toggleTheme(context),
         ),
       ),
@@ -1489,7 +1490,26 @@ class _SignInScreenState extends State<SignInScreen>
                           child: FilledButton.icon(
                             onPressed: ctrl.signingIn
                                 ? null
-                                : () => ctrl.reconnectSavedPairing(),
+                                : () {
+                                    final typed = _urlCtrl.text.trim();
+                                    final host =
+                                        Uri.tryParse(
+                                              typed.contains('://')
+                                                  ? typed
+                                                  : 'http://$typed',
+                                            )?.host
+                                            .toLowerCase() ??
+                                        '';
+                                    final override =
+                                        (typed.isNotEmpty &&
+                                            host.isNotEmpty &&
+                                            !host.endsWith('.local'))
+                                        ? typed
+                                        : null;
+                                    ctrl.reconnectSavedPairing(
+                                      overrideBaseUrl: override,
+                                    );
+                                  },
                             style: FilledButton.styleFrom(
                               backgroundColor: c.ok,
                               foregroundColor: Colors.white,

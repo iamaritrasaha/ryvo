@@ -69,6 +69,7 @@ esphome:
             b.upd_progress = id(update_download_progress);
             b.upd_status = id(update_status);
             ryvo_pairing_api::bind_entities(b);
+            ryvo_pairing_api::start_server();
 
 interval:
   - interval: 200ms

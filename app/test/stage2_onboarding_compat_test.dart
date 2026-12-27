@@ -51,14 +51,19 @@ class _MemSecrets implements SecretStore {
 }
 
 class _FakeDiscovery implements RyvoDiscoveryService {
+  _FakeDiscovery({this.onStart});
+  final void Function(_FakeDiscovery self)? onStart;
   final _d = StreamController<List<DiscoveredDevice>>.broadcast();
   final _e = StreamController<String>.broadcast();
+  void emitDevices(List<DiscoveredDevice> list) => _d.add(list);
   @override
   Stream<List<DiscoveredDevice>> get devicesStream => _d.stream;
   @override
   Stream<String> get errorsStream => _e.stream;
   @override
-  Future<void> start() async {}
+  Future<void> start() async {
+    onStart?.call(this);
+  }
   @override
   Future<void> stop() async {}
   @override
@@ -355,6 +360,270 @@ void main() {
     expect(okNoHost, isFalse);
     expect(attemptedHosts, isNot(contains(RyvoConstants.defaultHostname)));
 
+    session.dispose();
+  });
+
+  test('NSD fallback resolves matching .local board IPv4 and ignores other boards', () async {
+    final targetBoardId = '7d210600000000000000000000000001';
+    final targetHost = 'ryvo-7d2106.local';
+    final pairKeyHex = _hexKey32();
+    final pairKey = RyvoPairingCrypto.fromHex(pairKeyHex)!;
+    final crypto = RyvoPairingCrypto(_FakeCrypto());
+    final attemptedHosts = <String>[];
+    final sid8 = Uint8List.fromList(List<int>.generate(8, (i) => i + 11));
+    final sidHex = RyvoPairingCrypto.toHex(sid8);
+    Uint8List? sKey;
+
+    final mockHttp = MockClient((req) async {
+      attemptedHosts.add(req.url.host);
+      if (req.url.host.endsWith('.local')) {
+        throw const SocketException('Failed host lookup');
+      }
+      if (req.url.host == '192.168.0.225' && req.url.path == '/ryvo/v1/auth/hello') {
+        final b = jsonDecode(req.body) as Map<String, dynamic>;
+        final cNonceHex = '${b['c_nonce']}';
+        final bNonce = Uint8List.fromList(List<int>.filled(16, 0x22));
+        final bNonceHex = RyvoPairingCrypto.toHex(bNonce);
+        sKey = await crypto.deriveSessionKey(
+          pairKey: pairKey,
+          cNonce: RyvoPairingCrypto.fromHex(cNonceHex)!,
+          bNonce: bNonce,
+          boardIdHex: targetBoardId,
+          sessionIdHex: sidHex,
+          keyId: 1,
+        );
+        final boardProof = await crypto.computeHmacHex(
+          sKey!,
+          'board|$sidHex|$cNonceHex|$bNonceHex',
+        );
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'ok': true,
+            'session_id': sidHex,
+            'b_nonce': bNonceHex,
+            'board_proof': boardProof,
+            'board_id': targetBoardId,
+            'hostname': targetHost,
+            'ap_ssid': 'ryvo-7d2106-setup',
+            'proto_ver': 1,
+            'min_app_ver': '1.1.0',
+            'friendly_name': 'Ryvo Room 1',
+            'fw_version': '1.1.0',
+            'expires_in_s': 600,
+          }),
+          200,
+        );
+      }
+      if (req.url.host == '192.168.0.225' && req.url.path == '/ryvo/v1/state') {
+        final seq = int.parse(req.headers['X-Ryvo-Seq']!);
+        final plain = jsonEncode(<String, dynamic>{
+          'ok': true,
+          'proto_ver': 1,
+          'min_app_ver': '1.1.0',
+          'hostname': targetHost,
+          'ap_ssid': 'ryvo-7d2106-setup',
+          'friendly_name': 'Ryvo Room 1',
+          'room_name': 'Ryvo Room 1',
+          'fw_ver': '1.1.0',
+          'relays': <bool>[false, false, false, false, false, false, false, false],
+          'wifi': <String, dynamic>{
+            'ip': '192.168.0.225',
+            'ssid': 'Hrik',
+            'mdns': targetHost,
+          },
+        });
+        final nonce = RyvoPairingCrypto.buildNonce(0x52, sid8, seq);
+        final aad = Uint8List.fromList(utf8.encode('R\n/ryvo/v1/state\n$sidHex\n$seq\n200'));
+        final ct = await crypto.backend.aesGcmEncrypt(
+          key: sKey!,
+          nonce: nonce,
+          aad: aad,
+          plaintext: Uint8List.fromList(utf8.encode(plain)),
+        );
+        return http.Response(jsonEncode(<String, dynamic>{'ct': base64Encode(ct)}), 200);
+      }
+      return http.Response('{"ok":false,"error":"not_found"}', 404);
+    });
+
+    final fakeDisc = _FakeDiscovery(
+      onStart: (self) {
+        Future<void>.delayed(const Duration(milliseconds: 20), () {
+          // Emit a different board first to verify strict hostname isolation.
+          self.emitDevices(<DiscoveredDevice>[
+            const DiscoveredDevice(
+              serviceName: 'ryvo-other9',
+              ip: '192.168.0.230',
+              httpPort: 80,
+              friendlyName: 'Other Room',
+              projectName: 'ryvo.room1',
+            ),
+            const DiscoveredDevice(
+              serviceName: 'ryvo-7d2106',
+              ip: '192.168.0.225',
+              httpPort: 80,
+              friendlyName: 'Ryvo Room 1',
+              projectName: 'ryvo.room1',
+            ),
+          ]);
+        });
+      },
+    );
+
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final prefs = await RyvoPrefs.load();
+    final secrets = _MemSecrets();
+    final session = RyvoSessionController(
+      prefs: prefs,
+      secrets: secrets,
+      api: RyvoApiClient(httpClient: MockClient((_) async => http.Response('{}', 500))),
+      discovery: fakeDisc,
+      pairedClient: RyvoPairedClient(crypto: crypto, httpClient: mockHttp),
+      discoveryResolveTimeout: const Duration(seconds: 2),
+    );
+
+    final ok = await session.activatePairedSession(
+      baseUrl: 'http://$targetHost',
+      boardId: targetBoardId,
+      keyId: 1,
+      pairKeyHex: pairKeyHex,
+      hostname: targetHost,
+      apSsid: 'ryvo-7d2106-setup',
+    );
+    expect(ok, isTrue);
+    expect(attemptedHosts, contains('192.168.0.225'));
+    expect(attemptedHosts, isNot(contains('192.168.0.230')));
+    expect(session.node?.baseUrl, 'http://192.168.0.225');
+    expect(session.pairHostname, targetHost);
+    expect(prefs.getDeviceUrl(), 'http://192.168.0.225');
+    expect(prefs.getPairHostname(), targetHost);
+
+    session.dispose();
+  });
+
+  test('LAN probe fallback skips routers and wrong boards, verifies matching board_id', () async {
+    final targetBoardId = '7d210600000000000000000000000002';
+    final otherBoardId = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    final targetHost = 'ryvo-7d2106.local';
+    final pairKeyHex = _hexKey32();
+    final pairKey = RyvoPairingCrypto.fromHex(pairKeyHex)!;
+    final crypto = RyvoPairingCrypto(_FakeCrypto());
+    final sid8 = Uint8List.fromList(List<int>.generate(8, (i) => i + 21));
+    final sidHex = RyvoPairingCrypto.toHex(sid8);
+    Uint8List? sKey;
+    final attempted = <String>[];
+
+    final mockHttp = MockClient((req) async {
+      attempted.add(req.url.host);
+      if (req.url.host.endsWith('.local')) {
+        throw const SocketException('Failed host lookup');
+      }
+      if (req.url.host == '192.168.0.1') {
+        return http.Response('<html>router admin</html>', 200);
+      }
+      if (req.url.host == '192.168.0.230' && req.url.path == '/ryvo/v1/auth/hello') {
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'ok': true,
+            'session_id': sidHex,
+            'b_nonce': RyvoPairingCrypto.toHex(Uint8List(16)),
+            'board_proof': RyvoPairingCrypto.toHex(Uint8List(32)),
+            'board_id': otherBoardId,
+            'hostname': 'ryvo-other.local',
+            'proto_ver': 1,
+            'min_app_ver': '1.1.0',
+          }),
+          200,
+        );
+      }
+      if (req.url.host == '192.168.0.225' && req.url.path == '/ryvo/v1/auth/hello') {
+        final b = jsonDecode(req.body) as Map<String, dynamic>;
+        final cNonceHex = '${b['c_nonce']}';
+        final bNonce = Uint8List.fromList(List<int>.filled(16, 0x44));
+        final bNonceHex = RyvoPairingCrypto.toHex(bNonce);
+        sKey = await crypto.deriveSessionKey(
+          pairKey: pairKey,
+          cNonce: RyvoPairingCrypto.fromHex(cNonceHex)!,
+          bNonce: bNonce,
+          boardIdHex: targetBoardId,
+          sessionIdHex: sidHex,
+          keyId: 1,
+        );
+        final boardProof = await crypto.computeHmacHex(
+          sKey!,
+          'board|$sidHex|$cNonceHex|$bNonceHex',
+        );
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'ok': true,
+            'session_id': sidHex,
+            'b_nonce': bNonceHex,
+            'board_proof': boardProof,
+            'board_id': targetBoardId,
+            'hostname': targetHost,
+            'ap_ssid': 'ryvo-7d2106-setup',
+            'proto_ver': 1,
+            'min_app_ver': '1.1.0',
+            'friendly_name': 'Ryvo Room 1',
+            'fw_version': '1.1.0',
+            'expires_in_s': 600,
+          }),
+          200,
+        );
+      }
+      if (req.url.host == '192.168.0.225' && req.url.path == '/ryvo/v1/state') {
+        final seq = int.parse(req.headers['X-Ryvo-Seq']!);
+        final plain = jsonEncode(<String, dynamic>{
+          'ok': true,
+          'proto_ver': 1,
+          'min_app_ver': '1.1.0',
+          'hostname': targetHost,
+          'ap_ssid': 'ryvo-7d2106-setup',
+          'friendly_name': 'Ryvo Room 1',
+          'room_name': 'Ryvo Room 1',
+          'fw_ver': '1.1.0',
+          'relays': <bool>[false, false, false, false, false, false, false, false],
+          'wifi': <String, dynamic>{'ip': '192.168.0.225', 'ssid': 'Hrik', 'mdns': targetHost},
+        });
+        final nonce = RyvoPairingCrypto.buildNonce(0x52, sid8, seq);
+        final aad = Uint8List.fromList(utf8.encode('R\n/ryvo/v1/state\n$sidHex\n$seq\n200'));
+        final ct = await crypto.backend.aesGcmEncrypt(
+          key: sKey!,
+          nonce: nonce,
+          aad: aad,
+          plaintext: Uint8List.fromList(utf8.encode(plain)),
+        );
+        return http.Response(jsonEncode(<String, dynamic>{'ct': base64Encode(ct)}), 200);
+      }
+      return http.Response('{"ok":false,"error":"not_found"}', 404);
+    });
+
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final prefs = await RyvoPrefs.load();
+    final session = RyvoSessionController(
+      prefs: prefs,
+      secrets: _MemSecrets(),
+      api: RyvoApiClient(httpClient: MockClient((_) async => http.Response('{}', 500))),
+      discovery: _FakeDiscovery(),
+      pairedClient: RyvoPairedClient(crypto: crypto, httpClient: mockHttp),
+      discoveryResolveTimeout: Duration.zero,
+      lanProbe: () async => const <String>[
+        'http://192.168.0.1',
+        'http://192.168.0.230',
+        'http://192.168.0.225',
+      ],
+    );
+
+    final ok = await session.activatePairedSession(
+      baseUrl: 'http://$targetHost',
+      boardId: targetBoardId,
+      keyId: 1,
+      pairKeyHex: pairKeyHex,
+      hostname: targetHost,
+    );
+    expect(ok, isTrue);
+    expect(attempted, containsAll(<String>['192.168.0.1', '192.168.0.230', '192.168.0.225']));
+    expect(session.node?.baseUrl, 'http://192.168.0.225');
+    expect(prefs.getDeviceUrl(), 'http://192.168.0.225');
     session.dispose();
   });
 

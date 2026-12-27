@@ -83,9 +83,17 @@ for (const token of [
   'RYVO_PROTO_VER',
   'RYVO_MIN_APP_VER',
   '/ryvo/v1/pair/wifi',
+  'start_server()',
+  'HTTPD_STACK_SIZE_BYTES = 16384u',
+  'httpd_start(&this->httpd_, &config)',
+  'httpd_resp_set_status',
+  'http_status_line',
 ]) {
   assert.ok(apiHdr.includes(token), `ryvo_pairing_api.h missing parity/hardening feature: ${token}`);
 }
+const pairingYaml = fs.readFileSync(path.join(root, 'firmware/modules/pairing.yaml'), 'utf8');
+assert.ok(pairingYaml.includes('ryvo_pairing_api::start_server()'),
+  'pairing.yaml must explicitly start WebServerBase HTTP server on port 80');
 assert.ok(!apiHdr.includes('ryvo_factory_led'), 'factory LED test must have zero HTTP/API surface');
 assert.ok(otaMetaHdr.includes('RYVO_META_MAGIC') && otaMetaHdr.includes('missing_ryvo_metadata'),
   'ryvo_ota_meta.h must enforce Ryvo metadata magic');
