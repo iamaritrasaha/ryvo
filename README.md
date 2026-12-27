@@ -98,6 +98,24 @@ Target board: **ESP32 DevKit WROOM-32, chip revision 3.0+** (`firmware/boards/es
 
 ## Quick Commands
 
+### One command for everything
+```powershell
+# Already-flashed board -> run RGB LED test, verify QR, generate & open A7 card:
+.\tools\ryvo_all.ps1 -Mode card -Port COM5
+
+# Same, when the 8-LED strip is not wired yet (marks card PENDING instead of PASSED):
+.\tools\ryvo_all.ps1 -Mode card -Port COM5 -PendingLed
+
+# Build firmware + signed OTA bundle + signed APK + signed AAB + run all tests:
+.\tools\ryvo_all.ps1 -Mode build
+
+# Full guarded erase, backup (if already set up), flash, verify, LED test & open card:
+.\tools\ryvo_all.ps1 -Mode provision -Port COM5
+
+# Everything end-to-end (build all artifacts + provision board + open card):
+.\tools\ryvo_all.ps1 -Mode all -Port COM5
+```
+
 ### Firmware validation & tests
 ```powershell
 node june/test_pairing_firmware.mjs
