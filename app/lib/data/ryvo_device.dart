@@ -72,16 +72,13 @@ class DiscoveredDevice {
   }
 }
 
-/// Maintains the merged view of `_esphomelib._tcp.` and `_http._tcp.` NSD events.
+/// Maintains discovered `_ryvo._tcp.` paired-only Ryvo boards.
 class DiscoveredDeviceRegistry {
   final Map<String, DiscoveredDevice> _devices = <String, DiscoveredDevice>{};
-  final Map<String, int> _httpPorts = <String, int>{};
   final Map<String, Set<String>> _activeTypes = <String, Set<String>>{};
 
   static String _canonicalType(String serviceType) {
     final lower = serviceType.trim().toLowerCase();
-    if (lower.contains('_http._tcp')) return '_http._tcp';
-    if (lower.contains('_esphomelib._tcp')) return '_esphomelib._tcp';
     if (lower.contains('_ryvo._tcp')) return '_ryvo._tcp';
     return lower;
   }
@@ -90,16 +87,20 @@ class DiscoveredDeviceRegistry {
     required String serviceName,
     required Map<String, String> txt,
   }) {
+    final proto = (txt['proto'] ?? '').toLowerCase();
+    if (proto.isNotEmpty && proto != 'ryvo-v1') return false;
     final project = (txt['project_name'] ?? '').toLowerCase();
     final friendly = (txt['friendly_name'] ?? '').toLowerCase();
     final name = serviceName.toLowerCase();
-    return project.startsWith('ryvo.') ||
+    return proto == 'ryvo-v1' ||
+        project.startsWith('ryvo.') ||
         project == 'ryvo' ||
         friendly.contains('ryvo') ||
         name.startsWith('ryvo');
   }
 
-  /// Processes a resolved NSD record. Returns true if the Ryvo list changed.
+  /// Processes a resolved NSD record. Only paired-capable `_ryvo._tcp.` boards
+  /// are accepted; non-paired ESPHome and generic HTTP services are ignored.
   bool upsert({
     required String serviceName,
     required String serviceType,
@@ -111,83 +112,46 @@ class DiscoveredDeviceRegistry {
     if (cleanName.isEmpty) return false;
     final key = cleanName.toLowerCase();
     final canon = _canonicalType(serviceType);
+    if (canon != '_ryvo._tcp') return false;
 
     final cleanIp = (ip ?? '').trim();
     if (cleanIp.isNotEmpty && !LocalHttpPolicy.isLocalHost(cleanIp)) {
       return false;
     }
+    if (!isRyvoService(serviceName: cleanName, txt: txt)) return false;
 
-    if (canon == '_http._tcp') {
-      final validPort = port > 0 && port <= 65535 ? port : 80;
-      _httpPorts[key] = validPort;
-      final existing = _devices[key];
-      if (existing != null) {
-        _activeTypes.putIfAbsent(key, () => <String>{}).add(canon);
-        _devices[key] = existing.copyWith(
-          httpPort: validPort,
-          ip: cleanIp.isNotEmpty ? cleanIp : existing.ip,
-        );
-        return true;
-      }
-      if (cleanName.toLowerCase().startsWith('ryvo')) {
-        _activeTypes.putIfAbsent(key, () => <String>{}).add(canon);
-        _devices[key] = DiscoveredDevice(
-          serviceName: cleanName,
-          ip: cleanIp,
-          httpPort: validPort,
-          friendlyName: _prettyName(cleanName),
-        );
-        return true;
-      }
-      return false;
-    }
-
-    if (canon == '_esphomelib._tcp' || canon == '_ryvo._tcp') {
-      if (!isRyvoService(serviceName: cleanName, txt: txt)) return false;
-      final existing = _devices[key];
-      final friendly = (txt['friendly_name'] ?? '').trim();
-      _activeTypes.putIfAbsent(key, () => <String>{}).add(canon);
-      _devices[key] = DiscoveredDevice(
-        serviceName: cleanName,
-        ip: cleanIp.isNotEmpty ? cleanIp : (existing?.ip ?? ''),
-        httpPort: _httpPorts[key] ?? existing?.httpPort ?? 80,
-        friendlyName: friendly.isNotEmpty
-            ? friendly
-            : (existing?.friendlyName ?? _prettyName(cleanName)),
-        projectName: (txt['project_name'] ?? existing?.projectName ?? '').trim(),
-        projectVersion:
-            (txt['project_version'] ?? existing?.projectVersion ?? '').trim(),
-        mac: (txt['mac'] ?? existing?.mac ?? '').trim(),
-        board: (txt['board'] ?? existing?.board ?? '').trim(),
-        hasEsphomeTxt: true,
-      );
-      return true;
-    }
-
-    return false;
+    final existing = _devices[key];
+    final validPort = port > 0 && port <= 65535
+        ? port
+        : (existing?.httpPort ?? 80);
+    final friendly = (txt['friendly_name'] ?? '').trim();
+    _activeTypes.putIfAbsent(key, () => <String>{}).add(canon);
+    _devices[key] = DiscoveredDevice(
+      serviceName: cleanName,
+      ip: cleanIp.isNotEmpty ? cleanIp : (existing?.ip ?? ''),
+      httpPort: validPort,
+      friendlyName: friendly.isNotEmpty
+          ? friendly
+          : (existing?.friendlyName ?? _prettyName(cleanName)),
+      projectName: (txt['project_name'] ?? existing?.projectName ?? '').trim(),
+      projectVersion:
+          (txt['project_version'] ?? existing?.projectVersion ?? '').trim(),
+      mac: (txt['mac'] ?? existing?.mac ?? '').trim(),
+      board: (txt['board'] ?? existing?.board ?? '').trim(),
+      hasEsphomeTxt: true,
+    );
+    return true;
   }
 
-  /// Removes a lost service instance. Keeps the device while another service
-  /// type remains active for the same key. Returns true if the visible list changed.
+  /// Removes a lost service instance. Returns true if the visible list changed.
   bool remove(String serviceName, String serviceType) {
     final key = serviceName.trim().toLowerCase();
     final canon = _canonicalType(serviceType);
-    if (canon == '_http._tcp') {
-      _httpPorts.remove(key);
-    }
+    if (canon != '_ryvo._tcp') return false;
     final types = _activeTypes[key];
     if (types != null) {
       types.remove(canon);
-      if (types.isNotEmpty) {
-        if (canon == '_http._tcp') {
-          final existing = _devices[key];
-          if (existing != null && existing.httpPort != 80) {
-            _devices[key] = existing.copyWith(httpPort: 80);
-            return true;
-          }
-        }
-        return false;
-      }
+      if (types.isNotEmpty) return false;
       _activeTypes.remove(key);
     }
     return _devices.remove(key) != null;
@@ -195,7 +159,6 @@ class DiscoveredDeviceRegistry {
 
   void clear() {
     _devices.clear();
-    _httpPorts.clear();
     _activeTypes.clear();
   }
 

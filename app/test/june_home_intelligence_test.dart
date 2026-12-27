@@ -261,7 +261,16 @@ _setupConnected({
     api: RyvoApiClient(httpClient: MockClient(board.handle)),
     discovery: _FakeDiscovery(),
   );
-  await session.boot();
+  if (authenticated) {
+    await session.attachMockHttpSessionForTest(
+      baseUrl: 'http://192.168.0.225',
+      username: 'ryvo',
+      password: 'board-secret-password',
+      deviceName: 'Ryvo Room 1',
+    );
+  } else {
+    await session.boot();
+  }
   final sse = _FakeSse();
   final room = RyvoRoomController(
     session: session,
@@ -688,7 +697,12 @@ void main() {
       ),
       discovery: _FakeDiscovery(),
     );
-    await netSession.boot();
+    await netSession.attachMockHttpSessionForTest(
+      baseUrl: 'http://192.168.0.225',
+      username: 'ryvo',
+      password: 'board-secret-password',
+      deviceName: 'Ryvo Room 1',
+    );
     final netRoom = RyvoRoomController(
       session: netSession,
       sse: _FakeSse(),
@@ -965,7 +979,12 @@ void main() {
       api: RyvoApiClient(httpClient: MockClient(board.handle)),
       discovery: _FakeDiscovery(),
     );
-    await session.boot();
+      await session.attachMockHttpSessionForTest(
+      baseUrl: 'http://192.168.0.225',
+      username: 'ryvo',
+      password: 'board-secret-password',
+      deviceName: 'Ryvo Room 1',
+    );
     final room = RyvoRoomController(
       session: session,
       sse: _FakeSse(),

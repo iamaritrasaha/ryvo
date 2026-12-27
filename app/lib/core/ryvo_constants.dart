@@ -79,9 +79,8 @@ abstract final class RyvoConstants {
     'Relay 8',
   ];
 
-  static const String localHttpRiskNote =
-      'Your password is encrypted in Android Keystore, but the ESP32 serves '
-      'plain HTTP on your LAN (not encrypted in transit). Only use Ryvo on a '
-      'trusted home Wi-Fi network. External services (Gemini, Open-Meteo, '
-      'GitHub) strictly require HTTPS.';
+  static const String pairedSecurityNote =
+      'Your phone pairs with P-256 ECDH and controls your Ryvo board over '
+      'AES-256-GCM encrypted local Wi-Fi. External services (Gemini, '
+      'Open-Meteo, GitHub) strictly require HTTPS.';
 }

@@ -90,7 +90,12 @@ Future<RyvoSessionController> _makeSession() async {
     ),
     discovery: _FakeDiscovery(),
   );
-  await s.boot();
+  await s.attachMockHttpSessionForTest(
+    baseUrl: 'http://192.168.0.225',
+    username: 'ryvo',
+    password: 'good-pass',
+    deviceName: 'Ryvo Room 1',
+  );
   return s;
 }
 

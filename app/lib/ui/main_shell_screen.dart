@@ -69,13 +69,9 @@ class _MainShellScreenState extends State<MainShellScreen>
     _sources = DataSourcesController(prefs: widget.controller.prefs);
     final sse = widget.sseFactory != null
         ? widget.sseFactory!()
-        : (_ownedSse =
-              (widget.controller.isPairedMode &&
-                  widget.controller.activePairedClient != null
-              ? PairedRyvoSseClient(
-                  pairedClient: widget.controller.activePairedClient!,
-                )
-              : HttpRyvoSseClient()));
+        : (_ownedSse = PairedRyvoSseClient(
+            pairedClient: widget.controller.activePairedClient!,
+          ));
     _room = RyvoRoomController(
       session: widget.controller,
       sse: sse,
@@ -367,12 +363,10 @@ class _MainShellScreenState extends State<MainShellScreen>
                         ),
                       ),
                     ],
-                    if (!ctrl.isPairedMode) ...<Widget>[
-                      const SizedBox(height: 12),
-                      const RyvoHttpRiskNotice(
-                        text: RyvoConstants.localHttpRiskNote,
-                      ),
-                    ],
+                    const SizedBox(height: 12),
+                    const RyvoHttpRiskNotice(
+                      text: RyvoConstants.pairedSecurityNote,
+                    ),
                     const SizedBox(height: 14),
                     Row(
                       children: <Widget>[

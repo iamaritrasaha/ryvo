@@ -356,7 +356,12 @@ void main() {
       ),
       discovery: _FakeDiscovery(),
     );
-    await session.boot();
+    await session.attachMockHttpSessionForTest(
+      baseUrl: 'http://192.168.0.225',
+      username: 'ryvo',
+      password: 'good-pass',
+      deviceName: 'Ryvo Room 1',
+    );
 
     final room = RyvoRoomController(session: session, sse: _FakeSse(), enableTimers: false);
     final june = JuneController(

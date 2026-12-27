@@ -2,10 +2,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:ryvo/core/local_http_policy.dart';
 import 'package:ryvo/core/ryvo_constants.dart';
 import 'package:ryvo/core/ryvo_theme.dart';
-import 'package:ryvo/data/ryvo_device.dart';
 import 'package:ryvo/june/june_identity_manager.dart';
 import 'package:ryvo/state/ryvo_session_controller.dart';
 import 'package:ryvo/ui/june_standalone_screen.dart';
@@ -22,7 +20,7 @@ enum _ArcState { split, up, down }
 ///  - Tap the **upper** half (Ryvo side) -> arc glides **up** into a compact
 ///    Ryvo cap, opening June full-stage below.
 ///  - Tap the **lower** half (June side) -> arc glides **down** into a compact
-///    June dock, opening Ryvo pairing & sign-in above.
+///    June dock, opening Ryvo pairing & reconnect above.
 ///  - Tap the collapsed cap, collapsed dock, arc handle, or Reset button ->
 ///    arc springs smoothly back to the balanced split welcome view.
 ///  - Drag vertically on the arc handle, cap, or dock to scrub and snap.
@@ -45,15 +43,8 @@ class SignInScreen extends StatefulWidget {
 
 class _SignInScreenState extends State<SignInScreen>
     with SingleTickerProviderStateMixin {
-  late final TextEditingController _urlCtrl;
-  late final TextEditingController _userCtrl;
-  late final TextEditingController _passCtrl;
   late final AnimationController _arcCtrl;
   late final ValueNotifier<double> _arcPos;
-
-  bool _obscurePassword = true;
-  bool _urlEditedByUser = false;
-  DiscoveredDevice? _selectedDevice;
 
   // Normalized arc progress in [0.0, 1.0]:
   //   0.0 = collapsed UP   (June open)
@@ -79,10 +70,6 @@ class _SignInScreenState extends State<SignInScreen>
   @override
   void initState() {
     super.initState();
-    _urlCtrl = TextEditingController(text: widget.controller.savedUrl);
-    _userCtrl = TextEditingController(text: widget.controller.savedUsername);
-    _passCtrl = TextEditingController();
-
     _lastAuthErrorSeen = widget.controller.authError;
     final startDown = widget.controller.authError != null;
     if (startDown) {
@@ -105,10 +92,6 @@ class _SignInScreenState extends State<SignInScreen>
     _arcCtrl.removeListener(_onArcTick);
     _arcCtrl.dispose();
     _arcPos.dispose();
-    _urlCtrl.dispose();
-    _userCtrl.dispose();
-    _passCtrl.clear();
-    _passCtrl.dispose();
     super.dispose();
   }
 
@@ -191,26 +174,41 @@ class _SignInScreenState extends State<SignInScreen>
     );
   }
 
-  Future<void> _submit() async {
-    FocusScope.of(context).unfocus();
-    final ok = await widget.controller.signIn(
-      baseUrl: _urlCtrl.text,
-      username: _userCtrl.text,
-      password: _passCtrl.text,
-      deviceName: _selectedDevice?.friendlyName,
-      mac: _selectedDevice?.mac,
+  Future<void> _confirmForgetBoard(BuildContext context) async {
+    final c = RyvoColors.of(context);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: c.plate,
+        title: Text(
+          'Forget paired board?',
+          style: TextStyle(color: c.ink, fontWeight: FontWeight.w700),
+        ),
+        content: Text(
+          'This removes this phone\'s saved pairing key from Ryvo. To pair '
+          'this board again later, hold BOOT for 10 seconds or generate a '
+          'one-time code from another paired phone.',
+          style: TextStyle(color: c.ink2, fontSize: 13.5, height: 1.4),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: Text('Cancel', style: TextStyle(color: c.ink2)),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            style: FilledButton.styleFrom(
+              backgroundColor: c.danger,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Forget board'),
+          ),
+        ],
+      ),
     );
-    if (ok && mounted) {
-      _passCtrl.clear();
+    if (ok == true && mounted) {
+      await widget.controller.signOut(forgetDevice: true);
     }
-  }
-
-  void _selectDevice(DiscoveredDevice device) {
-    setState(() {
-      _selectedDevice = device;
-      _urlEditedByUser = false;
-      _urlCtrl.text = device.baseUrl;
-    });
   }
 
   Widget _buildAuthErrorBanner(RyvoColors c, String text) {
@@ -1349,230 +1347,166 @@ class _SignInScreenState extends State<SignInScreen>
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
-                    Container(
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: c.tile,
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: c.line),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: <Widget>[
-                          Row(
-                            children: <Widget>[
-                              Expanded(
-                                child: Text(
-                                  'FOUND ON WI-FI',
-                                  style: RyvoTheme.monoBase.copyWith(
-                                    fontSize: 10.5,
-                                    fontWeight: FontWeight.w700,
-                                    letterSpacing: 0.8,
-                                    color: c.ink3,
+                    if (ctrl.hasStoredPairing) ...<Widget>[
+                      Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: c.plate,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: c.line),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: <Widget>[
+                            Row(
+                              children: <Widget>[
+                                Expanded(
+                                  child: Text(
+                                    'PAIRED BOARD',
+                                    style: RyvoTheme.monoBase.copyWith(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w700,
+                                      letterSpacing: 0.8,
+                                      color: c.ink3,
+                                    ),
                                   ),
                                 ),
-                              ),
-                              TextButton.icon(
-                                onPressed: ctrl.startDiscovery,
-                                style: TextButton.styleFrom(
-                                  visualDensity: VisualDensity.compact,
-                                  foregroundColor: c.accent,
+                                Container(
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 8,
-                                    vertical: 2,
+                                    vertical: 3,
                                   ),
-                                ),
-                                icon: Icon(
-                                  ctrl.scanning ? Icons.radar : Icons.refresh,
-                                  size: 14,
-                                ),
-                                label: Text(
-                                  ctrl.scanning ? 'Scanning…' : 'Scan',
-                                  style: RyvoTheme.monoBase.copyWith(
-                                    fontSize: 10.5,
-                                    fontWeight: FontWeight.w700,
+                                  decoration: BoxDecoration(
+                                    color: c.okSoft,
+                                    borderRadius: BorderRadius.circular(999),
                                   ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 6),
-                          if (ctrl.discovered.isEmpty)
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 11,
-                                vertical: 10,
-                              ),
-                              decoration: BoxDecoration(
-                                color: c.bg,
-                                borderRadius: BorderRadius.circular(10),
-                                border: Border.all(color: c.line),
-                              ),
-                              child: Text(
-                                ctrl.discoveryError ??
-                                    (ctrl.scanning
-                                        ? 'Looking for Ryvo boards on your Wi-Fi… You can also enter the address below.'
-                                        : 'No Ryvo boards found automatically. Enter the IP address below.'),
-                                style: TextStyle(fontSize: 12, color: c.ink3),
-                              ),
-                            )
-                          else
-                            ...ctrl.discovered.map((device) {
-                              final selected =
-                                  _selectedDevice?.serviceName ==
-                                      device.serviceName ||
-                                  _urlCtrl.text.trim() == device.baseUrl;
-                              return Padding(
-                                padding: const EdgeInsets.only(bottom: 7),
-                                child: InkWell(
-                                  borderRadius: BorderRadius.circular(10),
-                                  onTap: () => _selectDevice(device),
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 12,
-                                      vertical: 10,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: selected ? c.accentSoft : c.bg,
-                                      borderRadius: BorderRadius.circular(10),
-                                      border: Border.all(
-                                        color: selected ? c.accent : c.line,
-                                        width: selected ? 1.5 : 1,
-                                      ),
-                                    ),
-                                    child: Row(
-                                      children: <Widget>[
-                                        Expanded(
-                                          child: Column(
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.start,
-                                            children: <Widget>[
-                                              Text(
-                                                device.friendlyName,
-                                                style: TextStyle(
-                                                  fontSize: 13.5,
-                                                  fontWeight: FontWeight.w700,
-                                                  color: c.ink,
-                                                ),
-                                              ),
-                                              const SizedBox(height: 2),
-                                              Text(
-                                                device.subtitle,
-                                                style: RyvoTheme.monoBase
-                                                    .copyWith(
-                                                      fontSize: 11,
-                                                      color: c.ink2,
-                                                    ),
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                        if (selected)
-                                          Text(
-                                            'SELECTED',
-                                            style: RyvoTheme.monoBase.copyWith(
-                                              fontSize: 10,
-                                              fontWeight: FontWeight.w700,
-                                              color: c.accent,
-                                            ),
-                                          )
-                                        else
-                                          Container(
-                                            width: 30,
-                                            height: 30,
-                                            decoration: BoxDecoration(
-                                              color: c.accentSoft,
-                                              borderRadius:
-                                                  BorderRadius.circular(8),
-                                            ),
-                                            child: Icon(
-                                              Icons.arrow_forward_rounded,
-                                              size: 16,
-                                              color: c.accent,
-                                            ),
-                                          ),
-                                      ],
+                                  child: Text(
+                                    'AES-256-GCM',
+                                    style: RyvoTheme.monoBase.copyWith(
+                                      fontSize: 9.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: c.ok,
                                     ),
                                   ),
                                 ),
-                              );
-                            }),
-                          const SizedBox(height: 4),
-                          Text(
-                            'Manual IP (e.g. 192.168.0.225) or hotspot '
-                            '${RyvoConstants.fallbackApIp}.',
-                            style: TextStyle(fontSize: 11.5, color: c.ink3),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    if (ctrl.hasStoredPairing) ...<Widget>[
-                      SizedBox(
-                        height: 48,
-                        child: RyvoPressScale(
-                          child: FilledButton.icon(
-                            onPressed: ctrl.signingIn
-                                ? null
-                                : () {
-                                    final typed = _urlCtrl.text.trim();
-                                    final host =
-                                        Uri.tryParse(
-                                              typed.contains('://')
-                                                  ? typed
-                                                  : 'http://$typed',
-                                            )?.host
-                                            .toLowerCase() ??
-                                        '';
-                                    final isLocalIpv4 =
-                                        RegExp(
-                                          r'^\d{1,3}(\.\d{1,3}){3}$',
-                                        ).hasMatch(host) &&
-                                        LocalHttpPolicy.isLocalHost(host);
-                                    final pairHost =
-                                        ctrl.pairHostname?.toLowerCase() ?? '';
-                                    final matchesPairHost =
-                                        pairHost.isNotEmpty &&
-                                        (_selectedDevice?.localHostname
-                                                .toLowerCase() ==
-                                            pairHost ||
-                                            host == pairHost);
-                                    final override =
-                                        (typed.isNotEmpty &&
-                                            ((_urlEditedByUser &&
-                                                    isLocalIpv4) ||
-                                                matchesPairHost))
-                                        ? typed
-                                        : null;
-                                    ctrl.reconnectSavedPairing(
-                                      overrideBaseUrl: override,
-                                    );
-                                  },
-                            style: FilledButton.styleFrom(
-                              backgroundColor: c.ok,
-                              foregroundColor: Colors.white,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(14),
-                              ),
+                              ],
                             ),
-                            icon: const Icon(Icons.lock_rounded, size: 18),
-                            label: Text(
-                              ctrl.signingIn
-                                  ? 'Connecting…'
-                                  : 'Reconnect paired Ryvo',
-                              style: const TextStyle(
-                                fontSize: 14,
+                            const SizedBox(height: 8),
+                            Text(
+                              (ctrl.prefs.getDeviceName() ?? '').trim().isNotEmpty
+                                  ? ctrl.prefs.getDeviceName()!.trim()
+                                  : 'Ryvo Room Controller',
+                              style: TextStyle(
+                                fontSize: 16,
                                 fontWeight: FontWeight.w700,
+                                color: c.ink,
                               ),
                             ),
-                          ),
+                            const SizedBox(height: 3),
+                            Text(
+                              <String>[
+                                if (ctrl.pairHostname != null &&
+                                    ctrl.pairHostname!.isNotEmpty)
+                                  ctrl.pairHostname!,
+                                if (ctrl.pairKeyId != null)
+                                  'Slot ${ctrl.pairKeyId} of 4',
+                              ].join(' · '),
+                              style: RyvoTheme.monoBase.copyWith(
+                                fontSize: 11.5,
+                                color: c.ink2,
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            SizedBox(
+                              height: 48,
+                              child: RyvoPressScale(
+                                child: FilledButton.icon(
+                                  onPressed: ctrl.signingIn
+                                      ? null
+                                      : () => ctrl.reconnectSavedPairing(),
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: c.ok,
+                                    foregroundColor: Colors.white,
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(14),
+                                    ),
+                                  ),
+                                  icon: const Icon(
+                                    Icons.lock_rounded,
+                                    size: 18,
+                                  ),
+                                  label: Text(
+                                    ctrl.signingIn
+                                        ? 'Connecting…'
+                                        : 'Reconnect paired Ryvo',
+                                    style: const TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            if (ctrl.authError != null) ...<Widget>[
+                              const SizedBox(height: 10),
+                              _buildAuthErrorBanner(c, ctrl.authError!),
+                            ],
+                            const SizedBox(height: 6),
+                            Align(
+                              alignment: Alignment.center,
+                              child: TextButton(
+                                onPressed: ctrl.signingIn
+                                    ? null
+                                    : () => _confirmForgetBoard(context),
+                                style: TextButton.styleFrom(
+                                  foregroundColor: c.ink3,
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                                child: const Text(
+                                  'Forget this board',
+                                  style: TextStyle(fontSize: 12),
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                      if (ctrl.authError != null) ...<Widget>[
-                        const SizedBox(height: 8),
-                        _buildAuthErrorBanner(c, ctrl.authError!),
-                      ],
-                      const SizedBox(height: 10),
+                      const SizedBox(height: 12),
+                    ] else ...<Widget>[
+                      Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: c.tile,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: c.line),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              'PAIR YOUR RYVO BOARD',
+                              style: RyvoTheme.monoBase.copyWith(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: 0.8,
+                                color: c.ink3,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              'Scan the QR code printed on your board setup card '
+                              'to join its temporary hotspot, connect it to your '
+                              '2.4 GHz Wi-Fi, and pair this phone.',
+                              style: TextStyle(
+                                fontSize: 13,
+                                height: 1.45,
+                                color: c.ink2,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
                     ],
                     SizedBox(
                       height: 48,
@@ -1597,148 +1531,19 @@ class _SignInScreenState extends State<SignInScreen>
                         ),
                       ),
                     ),
-                    const SizedBox(height: 12),
-                    Container(
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: c.plate,
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: c.line),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: <Widget>[
-                          Row(
-                            children: <Widget>[
-                              Expanded(
-                                child: Text(
-                                  'MANUAL SIGN IN',
-                                  style: RyvoTheme.monoBase.copyWith(
-                                    fontSize: 10.5,
-                                    fontWeight: FontWeight.w700,
-                                    letterSpacing: 0.8,
-                                    color: c.ink2,
-                                  ),
-                                ),
-                              ),
-                              Text(
-                                'Legacy Basic Auth',
-                                style: TextStyle(fontSize: 11, color: c.ink3),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 10),
-                          const _FieldLabel('Device Address'),
-                          const SizedBox(height: 5),
-                          TextField(
-                            controller: _urlCtrl,
-                            keyboardType: TextInputType.url,
-                            autocorrect: false,
-                            enableSuggestions: false,
-                            textInputAction: TextInputAction.next,
-                            style: RyvoTheme.monoBase.copyWith(
-                              fontSize: 13,
-                              color: c.ink,
-                            ),
-                            decoration: const InputDecoration(
-                              hintText: 'http://ryvo-room1.local',
-                            ),
-                            onChanged: (_) {
-                              _urlEditedByUser = true;
-                              if (_selectedDevice != null) {
-                                setState(() => _selectedDevice = null);
-                              }
-                            },
-                          ),
-                          const SizedBox(height: 10),
-                          const _FieldLabel('Username'),
-                          const SizedBox(height: 5),
-                          TextField(
-                            controller: _userCtrl,
-                            autocorrect: false,
-                            enableSuggestions: false,
-                            textInputAction: TextInputAction.next,
-                            style: TextStyle(fontSize: 14, color: c.ink),
-                            decoration: const InputDecoration(hintText: 'ryvo'),
-                          ),
-                          const SizedBox(height: 10),
-                          const _FieldLabel('Password'),
-                          const SizedBox(height: 5),
-                          TextField(
-                            controller: _passCtrl,
-                            obscureText: _obscurePassword,
-                            autocorrect: false,
-                            enableSuggestions: false,
-                            textInputAction: TextInputAction.done,
-                            style: TextStyle(fontSize: 14, color: c.ink),
-                            onSubmitted: (_) => _submit(),
-                            decoration: InputDecoration(
-                              hintText: 'Ryvo web password',
-                              suffixIcon: TextButton(
-                                onPressed: () => setState(
-                                  () => _obscurePassword = !_obscurePassword,
-                                ),
-                                child: Text(
-                                  _obscurePassword ? 'SHOW' : 'HIDE',
-                                  style: RyvoTheme.monoBase.copyWith(
-                                    fontSize: 10.5,
-                                    fontWeight: FontWeight.w700,
-                                    color: c.ink3,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                          if (ctrl.authError != null &&
-                              !ctrl.hasStoredPairing) ...<Widget>[
-                            const SizedBox(height: 10),
-                            _buildAuthErrorBanner(c, ctrl.authError!),
-                          ],
-                          const SizedBox(height: 13),
-                          SizedBox(
-                            height: 44,
-                            child: RyvoPressScale(
-                              enabled: !ctrl.signingIn,
-                              child: FilledButton(
-                                onPressed: ctrl.signingIn ? null : _submit,
-                                style: FilledButton.styleFrom(
-                                  backgroundColor: c.ink,
-                                  foregroundColor: c.plate,
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(10),
-                                  ),
-                                ),
-                                child: ctrl.signingIn
-                                    ? SizedBox(
-                                        width: 18,
-                                        height: 18,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 2,
-                                          color: c.plate,
-                                        ),
-                                      )
-                                    : Text(
-                                        'SIGN IN & VERIFY',
-                                        style: RyvoTheme.monoBase.copyWith(
-                                          fontSize: 11.5,
-                                          fontWeight: FontWeight.w700,
-                                          letterSpacing: 0.9,
-                                        ),
-                                      ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 12),
+                    if (!ctrl.hasStoredPairing &&
+                        ctrl.authError != null) ...<Widget>[
+                      const SizedBox(height: 10),
+                      _buildAuthErrorBanner(c, ctrl.authError!),
+                    ],
+                    const SizedBox(height: 14),
                     const RyvoHttpRiskNotice(
-                      text: RyvoConstants.localHttpRiskNote,
+                      text: RyvoConstants.pairedSecurityNote,
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      'Legacy Basic Auth above is for private ryvo-room1-full builds. '
-                      'Paired-only boards use QR / pairing code with encrypted /ryvo/v1/.',
+                      'Ryvo connects strictly to paired boards over encrypted /ryvo/v1/. '
+                      'No password login, no cloud hub required.',
                       textAlign: TextAlign.center,
                       style: TextStyle(fontSize: 11.5, color: c.ink3),
                     ),
@@ -1942,26 +1747,6 @@ class _MiniKey extends StatelessWidget {
         color: fill,
         borderRadius: BorderRadius.circular(5),
         border: Border.all(color: border),
-      ),
-    );
-  }
-}
-
-class _FieldLabel extends StatelessWidget {
-  const _FieldLabel(this.text);
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = RyvoColors.of(context);
-    return Text(
-      text.toUpperCase(),
-      style: RyvoTheme.monoBase.copyWith(
-        fontSize: 10.5,
-        fontWeight: FontWeight.w700,
-        letterSpacing: 0.7,
-        color: c.ink2,
       ),
     );
   }

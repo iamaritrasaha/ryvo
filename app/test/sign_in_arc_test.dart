@@ -110,12 +110,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey<String>('arc-hit-upper')), findsOneWidget);
 
-    // Tap lower half -> arc collapses DOWN to open Ryvo connect screen.
+    // Tap lower half -> arc collapses DOWN to open Ryvo connect screen (paired-only).
     await tester.tap(find.byKey(const ValueKey<String>('arc-hit-lower')));
     await tester.pumpAndSettle();
     expect(find.text('Pull up ↑'), findsOneWidget);
     expect(find.text('Pair a Ryvo board'), findsOneWidget);
-    expect(find.text('SIGN IN & VERIFY'), findsOneWidget);
+    expect(find.text('SIGN IN & VERIFY'), findsNothing);
+    expect(find.text('MANUAL SIGN IN'), findsNothing);
+    expect(find.text('Legacy Basic Auth'), findsNothing);
 
     // Tap collapsed June dock -> returns to split.
     await tester.tap(find.byKey(const ValueKey<String>('arc-dock-june')));
@@ -170,20 +172,29 @@ void main() {
     ctrl.dispose();
   });
 
-  testWidgets('Failed saved login auto-opens Ryvo side with error banner', (tester) async {
+  testWidgets('Orphaned legacy password is purged on boot and paired UI stays clean', (tester) async {
     tester.view.physicalSize = const Size(412, 915);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
-    final ctrl = await makeCtrl(
-      prefsMap: const <String, Object>{
-        'ryvo_device_url': 'http://192.168.0.225',
-        'ryvo_web_username': 'ryvo',
-        'ryvo_device_name': 'Ryvo Room 1',
-      },
-      savedPassword: 'wrong',
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      'ryvo_device_url': 'http://192.168.0.225',
+      'ryvo_web_username': 'ryvo',
+      'ryvo_device_name': 'Ryvo Room 1',
+    });
+    final prefs = RyvoPrefs(await SharedPreferences.getInstance());
+    final secrets = _MemSecrets()..password = 'stale-legacy';
+    final ctrl = RyvoSessionController(
+      prefs: prefs,
+      secrets: secrets,
+      api: RyvoApiClient(
+        httpClient: MockClient((_) async => http.Response('Denied', 401)),
+      ),
+      discovery: _FakeDiscovery(),
     );
     await ctrl.boot();
+    expect(secrets.password, isNull);
+    expect(ctrl.isAuthenticated, isFalse);
 
     await tester.pumpWidget(
       MaterialApp(
@@ -192,12 +203,12 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey<String>('arc-hit-lower')));
+    await tester.pumpAndSettle();
 
-    expect(find.text('Pull up ↑'), findsOneWidget);
-    expect(
-      find.text('Login rejected. Check your Ryvo username and password.'),
-      findsOneWidget,
-    );
+    expect(find.text('Pair a Ryvo board'), findsOneWidget);
+    expect(find.text('SIGN IN & VERIFY'), findsNothing);
+    expect(find.text('MANUAL SIGN IN'), findsNothing);
     expect(tester.takeException(), isNull);
     ctrl.dispose();
   });

@@ -365,7 +365,12 @@ void main() {
       ),
       discovery: _FakeDiscovery(),
     );
-    await session.boot();
+    await session.attachMockHttpSessionForTest(
+      baseUrl: 'http://192.168.0.225',
+      username: 'ryvo',
+      password: 'pass',
+      deviceName: 'Ryvo Room 1',
+    );
 
     var statusMode = 'avail';
     var failRefresh = false;
@@ -525,9 +530,12 @@ void main() {
 
     final reconnectTop = tester.getTopLeft(find.text('Reconnect paired Ryvo')).dy;
     final errTop = tester.getTopLeft(find.text(ctrl.authError!)).dy;
-    final manualTop = tester.getTopLeft(find.text('MANUAL SIGN IN')).dy;
+    final pairBtnTop = tester.getTopLeft(find.text('Pair a Ryvo board')).dy;
     expect(errTop, greaterThan(reconnectTop));
-    expect(errTop, lessThan(manualTop));
+    expect(errTop, lessThan(pairBtnTop));
+    expect(find.text('MANUAL SIGN IN'), findsNothing);
+    expect(find.text('Legacy Basic Auth'), findsNothing);
+    expect(find.text('SIGN IN & VERIFY'), findsNothing);
     expect(find.text(ctrl.authError!), findsOneWidget);
     ctrl.dispose();
   });

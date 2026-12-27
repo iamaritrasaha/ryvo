@@ -114,7 +114,12 @@ Future<(RyvoSessionController, RyvoRoomController, _FakeSse)> _setup({
     api: RyvoApiClient(httpClient: MockClient(handler)),
     discovery: _NoopDiscovery(),
   );
-  await session.boot();
+  await session.attachMockHttpSessionForTest(
+    baseUrl: 'http://192.168.0.225',
+    username: 'ryvo',
+    password: 'good-pass',
+    deviceName: 'Ryvo Room 1',
+  );
   final sse = _FakeSse();
   final room = RyvoRoomController(
     session: session,

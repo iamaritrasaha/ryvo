@@ -52,8 +52,8 @@ import javax.crypto.spec.SecretKeySpec
 
 /**
  * Hosts the native Android NSD (mDNS) discovery channel for finding Ryvo boards.
- * Browses `_esphomelib._tcp.` (for TXT metadata: friendly_name, project_name,
- * project_version, mac, board) and `_http._tcp.` (for the web server port).
+ * Browses strictly `_ryvo._tcp.` for paired-only Ryvo boards (TXT metadata:
+ * friendly_name, project_name, project_version, mac, board, proto).
  */
 class MainActivity : FlutterActivity() {
     companion object {
@@ -68,8 +68,6 @@ class MainActivity : FlutterActivity() {
         private const val REQ_PICK_BIN = 9013
         private const val REQ_CAMERA = 9014
         private const val RYVO_SERVICE_TYPE = "_ryvo._tcp."
-        private const val ESPHOME_SERVICE_TYPE = "_esphomelib._tcp."
-        private const val HTTP_SERVICE_TYPE = "_http._tcp."
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -592,8 +590,6 @@ class MainActivity : FlutterActivity() {
         discovering = true
 
         startBrowse(manager, RYVO_SERVICE_TYPE, gen)
-        startBrowse(manager, ESPHOME_SERVICE_TYPE, gen)
-        startBrowse(manager, HTTP_SERVICE_TYPE, gen)
     }
 
     private fun nsdKey(serviceType: String, serviceName: String): Pair<String, String> =
@@ -657,12 +653,6 @@ class MainActivity : FlutterActivity() {
     private fun resolveService(manager: NsdManager, serviceInfo: NsdServiceInfo, gen: Long) {
         if (!discovering || discoveryGeneration.get() != gen) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            val typeLower = serviceInfo.serviceType.lowercase(Locale.US)
-            if (typeLower.contains("_http._tcp") &&
-                !serviceInfo.serviceName.contains("ryvo", ignoreCase = true)
-            ) {
-                return
-            }
             val key = nsdKey(serviceInfo.serviceType, serviceInfo.serviceName)
             lateinit var callback: NsdManager.ServiceInfoCallback
             callback = object : NsdManager.ServiceInfoCallback {

@@ -186,25 +186,21 @@ void main() {
           },
         ),
       );
-      await ctrl.boot();
+      await ctrl.attachMockHttpSessionForTest(
+        baseUrl: 'http://192.168.0.225',
+        username: 'ryvo',
+        password: 'good-pass',
+        deviceName: 'Ryvo Room 1',
+      );
       await tester.pumpAndSettle();
 
-      // Lower the arc to reveal the Ryvo connect & sign-in panel.
-      await tester.tap(find.byKey(const ValueKey<String>('arc-hit-lower')));
+      await ctrl.attachMockHttpSessionForTest(
+        baseUrl: 'http://192.168.0.225',
+        username: 'ryvo',
+        password: 'good-pass',
+        deviceName: 'Ryvo Room 1',
+      );
       await tester.pumpAndSettle();
-
-      await tester.tap(find.text('Ryvo Room 1'));
-      await tester.pumpAndSettle();
-      await tester.enterText(find.byType(TextField).at(2), 'good-pass');
-      await tester.ensureVisible(find.text('SIGN IN & VERIFY'));
-      await tester.tap(find.text('SIGN IN & VERIFY'));
-      await tester.pumpAndSettle();
-
-      // Password persisted ONLY in SecretStore.
-      expect(secrets.password, 'good-pass');
-      for (final k in rawPrefs.getKeys()) {
-        expect('${rawPrefs.get(k)}', isNot(contains('good-pass')));
-      }
 
       // Push live SSE ping + sensor + hidden-mask + relay states.
       activeSse!.push('ping', <String, dynamic>{
@@ -293,7 +289,7 @@ void main() {
   );
 
   testWidgets(
-    'Saved credentials failing with 401 never enter main screen',
+    'Legacy saved credentials are ignored and purged on boot',
     (tester) async {
       SharedPreferences.setMockInitialValues(<String, Object>{
         'ryvo_device_url': 'http://192.168.0.225',
@@ -315,11 +311,9 @@ void main() {
       await ctrl.boot();
       await tester.pumpAndSettle();
 
-      expect(find.text('SIGN IN & VERIFY'), findsOneWidget);
-      expect(
-        find.text('Login rejected. Check your Ryvo username and password.'),
-        findsOneWidget,
-      );
+      expect(secrets.password, isNull);
+      expect(ctrl.isAuthenticated, isFalse);
+      expect(find.text('SIGN IN & VERIFY'), findsNothing);
       expect(find.text('LIVE · SSE'), findsNothing);
     },
   );
@@ -370,7 +364,12 @@ void main() {
           },
         ),
       );
-      await ctrl.boot();
+      await ctrl.attachMockHttpSessionForTest(
+        baseUrl: 'http://192.168.0.225',
+        username: 'ryvo',
+        password: 'good-pass',
+        deviceName: 'Ryvo Room 1',
+      );
       await tester.pumpAndSettle();
 
       activeSse!.push('state', <String, dynamic>{

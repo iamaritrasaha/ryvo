@@ -239,7 +239,12 @@ void main() {
       ),
       discovery: _FakeDiscovery(),
     );
-    await session.boot();
+    await session.attachMockHttpSessionForTest(
+      baseUrl: 'http://192.168.0.225',
+      username: 'ryvo',
+      password: 'good-pass',
+      deviceName: 'Ryvo Room 1',
+    );
 
     var phase = 'idle';
     final wifiClient = RyvoWifiClient(
@@ -335,7 +340,12 @@ void main() {
       ),
       discovery: _FakeDiscovery(),
     );
-    await session.boot();
+    await session.attachMockHttpSessionForTest(
+      baseUrl: 'http://192.168.0.225',
+      username: 'ryvo',
+      password: 'good-pass',
+      deviceName: 'Ryvo Room 1',
+    );
 
     final room = RyvoRoomController(
       session: session,

@@ -1138,7 +1138,7 @@ class _RyvoSettingsSheetState extends State<RyvoSettingsSheet> {
             ),
             const SizedBox(height: 8),
           ] else ...<Widget>[
-            const RyvoHttpRiskNotice(text: RyvoConstants.localHttpRiskNote),
+            const RyvoHttpRiskNotice(text: RyvoConstants.pairedSecurityNote),
             const SizedBox(height: 10),
           ],
           Row(

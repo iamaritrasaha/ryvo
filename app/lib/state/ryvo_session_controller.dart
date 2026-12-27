@@ -156,12 +156,15 @@ class RyvoSessionController extends ChangeNotifier {
     _emit();
   }
 
-  /// Checks saved Keystore credentials on launch and verifies them against the board.
-  /// Prefers saved paired-mode credentials; falls back to legacy Basic Auth while
-  /// paired firmware rollout is being verified.
+  /// Checks saved Keystore pairing credentials on launch and verifies them
+  /// against the paired board. Legacy Basic Auth login has been removed; any
+  /// orphaned legacy web password entry in Keystore is purged safely.
   Future<void> boot() async {
     _booting = true;
     _emit();
+
+    await secrets.deletePassword();
+    if (_disposed) return;
 
     final savedBaseUrl = prefs.getDeviceUrl();
     if (prefs.getIsPairedMode()) {
@@ -210,44 +213,7 @@ class RyvoSessionController extends ChangeNotifier {
       }
     }
 
-    final savedUser = prefs.getUsername();
-    final savedPass = await secrets.readPassword();
-    if (_disposed) return;
-
-    if (savedBaseUrl != null &&
-        savedBaseUrl.isNotEmpty &&
-        savedUser != null &&
-        savedUser.isNotEmpty &&
-        savedPass != null &&
-        savedPass.isNotEmpty) {
-      try {
-        final info = await api.verifyLogin(
-          baseUrl: savedBaseUrl,
-          username: savedUser,
-          password: savedPass,
-          fallbackDeviceName: _savedDeviceName,
-          mac: prefs.getDeviceMac(),
-        );
-        if (_disposed) return;
-        _pairedMode = false;
-        _node = info;
-        _sessionPassword = savedPass;
-        _savedUrl = info.baseUrl;
-        _savedUsername = savedUser;
-        _savedDeviceName = info.deviceName;
-        _lastVerifiedAt = DateTime.now();
-        _authError = null;
-      } on RyvoApiException catch (e) {
-        if (_disposed) return;
-        _authError = e.message;
-        _node = null;
-        _sessionPassword = null;
-        await startDiscovery();
-      }
-    } else {
-      await startDiscovery();
-    }
-
+    await startDiscovery();
     _booting = false;
     _emit();
   }
@@ -757,18 +723,17 @@ class RyvoSessionController extends ChangeNotifier {
     _emit();
   }
 
-  Future<bool> signIn({
+  /// Test-only helper allowing legacy HTTP mock unit tests (June NLU, Relay LEDs,
+  /// timers, routines, settings) to attach an authenticated session without
+  /// keeping Basic Auth login or sign-in UI in the shipping app.
+  @visibleForTesting
+  Future<bool> attachMockHttpSessionForTest({
     required String baseUrl,
     required String username,
     required String password,
     String? deviceName,
     String? mac,
   }) async {
-    if (_signingIn || _disposed) return false;
-    _signingIn = true;
-    _authError = null;
-    _emit();
-
     try {
       final info = await api.verifyLogin(
         baseUrl: baseUrl,
@@ -777,128 +742,69 @@ class RyvoSessionController extends ChangeNotifier {
         fallbackDeviceName: deviceName ?? _savedDeviceName,
         mac: mac,
       );
-      if (_disposed) return false;
-
-      final cleanUser = username.trim();
-      await secrets.writePassword(password);
-      await secrets.deletePairKeyHex();
-      await prefs.clearPairingMeta();
-      await prefs.saveConnectionMeta(
-        baseUrl: info.baseUrl,
-        username: cleanUser,
-        deviceName: info.deviceName,
-        projectVersion: info.projectVersion,
-        mac: info.mac,
-      );
-      if (_disposed) return false;
-
+      _booting = false;
       _pairedMode = false;
-      _pairBoardId = null;
-      _pairKeyId = null;
-      _pairHostname = null;
-      _pairApSsid = null;
       _node = info;
       _sessionPassword = password;
       _savedUrl = info.baseUrl;
-      _savedUsername = cleanUser;
+      _savedUsername = username.trim();
       _savedDeviceName = info.deviceName;
       _lastVerifiedAt = DateTime.now();
       _authError = null;
-      await stopDiscovery();
+      _emit();
       return true;
     } on RyvoApiException catch (e) {
       _authError = e.message;
-      return false;
-    } finally {
-      _signingIn = false;
       _emit();
+      return false;
     }
   }
 
-  /// Re-verifies the active session against the board without faking success.
+  /// Re-verifies the active paired session against the board without faking success.
   Future<bool> reverifySession() async {
     if (_signingIn || _disposed) return false;
     final current = _node;
-    if (current == null) return false;
-    if (_pairedMode) {
-      final boardId = _pairBoardId;
-      final keyId = _pairKeyId;
-      _signingIn = true;
-      _authError = null;
-      _emit();
-      try {
-        final pairKeyHex = await secrets.readPairKeyHex();
-        if (_disposed || boardId == null || keyId == null || pairKeyHex == null) {
-          return false;
-        }
-        final conn = await _connectPairedWithFallback(
-          baseUrl: current.baseUrl,
-          boardId: boardId,
-          keyId: keyId,
-          pairKeyHex: pairKeyHex,
-          boardHostname: _pairHostname,
-          fallbackName: current.deviceName,
-          fallbackVersion: current.projectVersion,
-          mac: current.mac,
-          preserveNodeOnTransientError: true,
-        );
-        if (_disposed) return false;
-        if (conn.ok && _node != null) {
-          final info = _node!;
-          final savedHost = conn.hostname ?? _pairHostname;
-          final savedAp = conn.apSsid ?? _pairApSsid;
-          await prefs.savePairingMeta(
-            baseUrl: info.baseUrl,
-            deviceName: info.deviceName,
-            boardId: boardId,
-            keyId: keyId,
-            projectVersion: info.projectVersion,
-            mac: info.mac,
-            hostname: savedHost,
-            apSsid: savedAp,
-          );
-          _pairHostname = savedHost;
-          _pairApSsid = savedAp;
-        }
-        return conn.ok;
-      } finally {
-        _signingIn = false;
-        _emit();
-      }
-    }
-    final pass = _sessionPassword;
-    if (pass == null) return false;
+    if (current == null || !_pairedMode) return false;
+    final boardId = _pairBoardId;
+    final keyId = _pairKeyId;
     _signingIn = true;
     _authError = null;
     _emit();
-
     try {
-      final info = await api.verifyLogin(
+      final pairKeyHex = await secrets.readPairKeyHex();
+      if (_disposed || boardId == null || keyId == null || pairKeyHex == null) {
+        return false;
+      }
+      final conn = await _connectPairedWithFallback(
         baseUrl: current.baseUrl,
-        username: _savedUsername,
-        password: pass,
-        fallbackDeviceName: current.deviceName,
+        boardId: boardId,
+        keyId: keyId,
+        pairKeyHex: pairKeyHex,
+        boardHostname: _pairHostname,
+        fallbackName: current.deviceName,
+        fallbackVersion: current.projectVersion,
         mac: current.mac,
+        preserveNodeOnTransientError: true,
       );
       if (_disposed) return false;
-      _node = info;
-      _savedUrl = info.baseUrl;
-      _savedDeviceName = info.deviceName;
-      _lastVerifiedAt = DateTime.now();
-      await prefs.saveConnectionMeta(
-        baseUrl: info.baseUrl,
-        username: _savedUsername,
-        deviceName: info.deviceName,
-        projectVersion: info.projectVersion,
-        mac: info.mac,
-      );
-      return true;
-    } on RyvoApiException catch (e) {
-      _authError = e.message;
-      if (e.kind == RyvoAuthErrorKind.invalidCredentials) {
-        await signOut();
+      if (conn.ok && _node != null) {
+        final info = _node!;
+        final savedHost = conn.hostname ?? _pairHostname;
+        final savedAp = conn.apSsid ?? _pairApSsid;
+        await prefs.savePairingMeta(
+          baseUrl: info.baseUrl,
+          deviceName: info.deviceName,
+          boardId: boardId,
+          keyId: keyId,
+          projectVersion: info.projectVersion,
+          mac: info.mac,
+          hostname: savedHost,
+          apSsid: savedAp,
+        );
+        _pairHostname = savedHost;
+        _pairApSsid = savedAp;
       }
-      return false;
+      return conn.ok;
     } finally {
       _signingIn = false;
       _emit();
@@ -911,28 +817,19 @@ class RyvoSessionController extends ChangeNotifier {
     _lastVerifiedAt = null;
     _ownedPairedClient?.clearSession();
     _injectedPairedClient?.clearSession();
-    if (_pairedMode) {
-      if (forgetDevice) {
-        await secrets.deletePairKeyHex();
-        await prefs.clearPairingMeta();
-        await prefs.clearConnectionMeta();
-        _pairedMode = false;
-        _pairBoardId = null;
-        _pairKeyId = null;
-        _pairHostname = null;
-        _pairApSsid = null;
-        _savedUrl = 'http://${RyvoConstants.defaultHostname}';
-        _savedUsername = 'ryvo';
-        _savedDeviceName = null;
-      }
-    } else {
+    if (forgetDevice) {
+      await secrets.deletePairKeyHex();
       await secrets.deletePassword();
-      if (forgetDevice) {
-        await prefs.clearConnectionMeta();
-        _savedUrl = 'http://${RyvoConstants.defaultHostname}';
-        _savedUsername = 'ryvo';
-        _savedDeviceName = null;
-      }
+      await prefs.clearPairingMeta();
+      await prefs.clearConnectionMeta();
+      _pairedMode = false;
+      _pairBoardId = null;
+      _pairKeyId = null;
+      _pairHostname = null;
+      _pairApSsid = null;
+      _savedUrl = 'http://${RyvoConstants.defaultHostname}';
+      _savedUsername = 'ryvo';
+      _savedDeviceName = null;
     }
     _emit();
     if (!_disposed) {

@@ -803,7 +803,7 @@ void main() {
     expect(find.text('DISCONNECT'), findsOneWidget);
     expect(find.text('Forget paired board & phone key'), findsOneWidget);
     expect(find.text('USERNAME'), findsNothing);
-    expect(find.text(RyvoConstants.localHttpRiskNote), findsNothing);
+    expect(find.text(RyvoConstants.pairedSecurityNote), findsNothing);
 
     sources.dispose();
     rig.room.dispose();
