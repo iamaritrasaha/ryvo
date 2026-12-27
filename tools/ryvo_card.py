@@ -76,6 +76,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     p.add_argument("--pending-led", action="store_true", help="Emit a clearly marked PENDING card instead of PASSED (bench onboarding without LED strip)")
     args = p.parse_args(argv)
 
+    if args.skip_led_test and not args.pending_led:
+        p.error("--skip-led-test requires --pending-led (cannot emit a PASSED card without running the LED test)")
+
     out_dir = fp.ensure_outside_repo(pathlib.Path(args.out_dir), "--out-dir")
     backend = fp.EsptoolBackend(args.port)
     try:

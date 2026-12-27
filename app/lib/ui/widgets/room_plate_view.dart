@@ -181,7 +181,7 @@ class _RoomPlateViewState extends State<RoomPlateView> {
                           s.autoBusy
                               ? 'CONFIRMING…'
                               : (s.autoMode == null
-                                    ? '—'
+                                    ? '--'
                                     : (s.autoMode!
                                           ? 'ON · AUTO'
                                           : 'OFF · MANUAL')),
@@ -369,7 +369,7 @@ class _RoomPlateViewState extends State<RoomPlateView> {
                                   ? 'not connected'
                                   : (s.press != null
                                         ? '${s.press!.round()} hPa'
-                                        : '—'),
+                                        : '--'),
                               warn: s.bmeConnected == false,
                             ),
                           ),
@@ -379,7 +379,7 @@ class _RoomPlateViewState extends State<RoomPlateView> {
                               label: 'Wi-Fi Signal',
                               value: s.rssi != null
                                   ? '${s.rssi!.round()} dBm'
-                                  : '—',
+                                  : '--',
                             ),
                           ),
                         ],
@@ -394,7 +394,7 @@ class _RoomPlateViewState extends State<RoomPlateView> {
                                   ? 'connected'
                                   : (s.bmeConnected == false
                                         ? 'not connected'
-                                        : '—'),
+                                        : '--'),
                               warn: s.bmeConnected == false,
                             ),
                           ),
@@ -406,7 +406,7 @@ class _RoomPlateViewState extends State<RoomPlateView> {
                                   ? 'connected'
                                   : (s.mcpConnected == false
                                         ? 'not connected'
-                                        : '—'),
+                                        : '--'),
                               warn: s.mcpConnected == false,
                             ),
                           ),
@@ -420,7 +420,7 @@ class _RoomPlateViewState extends State<RoomPlateView> {
                               label: RyvoConstants.entityFanThreshold,
                               value: s.fanThresh != null
                                   ? '${s.fanThresh!.toStringAsFixed(1)} °C'
-                                  : '—',
+                                  : '--',
                               busy: s.fanThreshBusy,
                               onDelta: (d) => widget.controller.adjustNumber(
                                 entityName: RyvoConstants.entityFanThreshold,
@@ -436,7 +436,7 @@ class _RoomPlateViewState extends State<RoomPlateView> {
                               label: RyvoConstants.entityMotionTimeout,
                               value: s.motionTimeout != null
                                   ? '${s.motionTimeout!.round()} s'
-                                  : '—',
+                                  : '--',
                               busy: s.motionTimeoutBusy,
                               onDelta: (d) => widget.controller.adjustNumber(
                                 entityName: RyvoConstants.entityMotionTimeout,
@@ -765,7 +765,7 @@ class _RoomPlateViewState extends State<RoomPlateView> {
         if (tempMode != 'bme280') {
           final r = src.resolveReading('temperature', snap);
           tempVal = r.available
-              ? (r.value != null ? '${r.value!.toStringAsFixed(1)} °C' : '—')
+              ? (r.value != null ? '${r.value!.toStringAsFixed(1)} °C' : '--')
               : (r.reason == 'disabled' ? 'Off' : 'unavailable');
           tempSrc = r.available ? (r.source == 'bme280' ? 'BME280' : 'Weather') : 'Source';
           tempSub = RyvoSources.describeSource(r);
@@ -836,7 +836,7 @@ class _RoomPlateViewState extends State<RoomPlateView> {
                     source: 'GPIO27',
                     value: s.motion == true
                         ? 'Motion'
-                        : (s.motion == false ? 'Clear' : '—'),
+                        : (s.motion == false ? 'Clear' : '--'),
                     sub: s.motion == true
                         ? 'detected'
                         : (s.motion == false ? 'idle' : 'waiting…'),
@@ -851,7 +851,7 @@ class _RoomPlateViewState extends State<RoomPlateView> {
                     source: 'MQ-2',
                     value: s.mq2 != null
                         ? '${s.mq2!.toStringAsFixed(2)} V'
-                        : (s.gotAnyState ? 'not connected' : '—'),
+                        : (s.gotAnyState ? 'not connected' : '--'),
                     sub: 'Not a safety alarm',
                     missing: s.mq2 == null,
                     warnMissing: s.gotAnyState && s.mq2 == null,
@@ -893,13 +893,13 @@ class _RoomPlateViewState extends State<RoomPlateView> {
   static String _formatTemp(RoomState s) {
     if (s.bmeConnected == false) return 'not connected';
     if (s.temp != null) return '${s.temp!.toStringAsFixed(1)} °C';
-    return '—';
+    return '--';
   }
 
   static String _formatHum(RoomState s) {
     if (s.bmeConnected == false) return 'not connected';
     if (s.hum != null) return '${s.hum!.round()}%';
-    return '—';
+    return '--';
   }
 }
 
@@ -1021,7 +1021,7 @@ class _SwitchTileState extends State<_SwitchTile> {
     final on = widget.isOn == true;
     final stateLabel = widget.busy
         ? '…'
-        : (widget.isOn == null ? '—' : (on ? 'ON' : 'OFF'));
+        : (widget.isOn == null ? '--' : (on ? 'ON' : 'OFF'));
 
     final dur = RyvoMotion.of(context, RyvoMotion.standard);
     final content = AnimatedOpacity(

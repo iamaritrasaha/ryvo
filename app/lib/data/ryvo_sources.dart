@@ -501,7 +501,7 @@ abstract final class RyvoSources {
 
   static String formatValue(SourceReading? reading) {
     if (reading == null || !reading.available || reading.value == null) {
-      return '—';
+      return '--';
     }
     final def = paramByKey[reading.parameter];
     if (def == null) return '${reading.value}';

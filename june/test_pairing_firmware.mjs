@@ -137,5 +137,65 @@ assert.ok(!ledBindYaml.match(/GPIO\d+/), 'pairing_relay_leds.yaml must not inven
 // 5. Wi-Fi manager skips SETUP_HTML & HTTP routes when RYVO_PAIRED_ONLY is defined.
 assert.ok(wifiHdr.includes('#ifndef RYVO_PAIRED_ONLY'), 'ryvo_wifi_manager.h must gate HTTP/SETUP_HTML under RYVO_PAIRED_ONLY');
 assert.ok(wifiHdr.includes('clear_saved_wifi'), 'ryvo_wifi_manager.h must provide clear_saved_wifi for reset');
+assert.ok(wifiHdr.includes('if (!this->persist_verified_(cand_copy))'), 'ryvo_wifi_manager.h must handle persist_verified_ failure');
+assert.ok(wifiHdr.includes('begin_restore_("storage_error", now)'), 'ryvo_wifi_manager.h must restore on storage_error');
+assert.ok(wifiHdr.includes('this->prev_sta_ = esphome::wifi::WiFiAP{};'), 'clear_saved_wifi must clear prev_sta_');
+
+// 6. Audit hardening checks (deadlock, SSE nonce, redirects, DoS, sockets, validation, bounds).
+assert.ok(pairHdr.includes('next_sse_seq'), 'ryvo_pairing.h must track monotonic per-session SSE sequence');
+assert.ok(pairHdr.includes('alloc_sse_seq'), 'ryvo_pairing.h must allocate SSE sequence atomically from session');
+assert.ok(pairHdr.includes('bool verified{false}'), 'ryvo_pairing.h must track verified sessions');
+assert.ok(pairHdr.includes('MAX_UNVERIFIED_SESSIONS'), 'ryvo_pairing.h must cap unverified sessions against eviction DoS');
+assert.ok(pairHdr.includes('PhoneSlot backup = slot;'), 'revoke_phone must roll back slot if NVS save fails');
+const revokeBody = pairHdr.slice(pairHdr.indexOf('bool revoke_phone('), pairHdr.indexOf('bool pair_start('));
+assert.ok(revokeBody.indexOf('revoked_cb = this->revoked_cb_;') < revokeBody.indexOf('if (revoked_cb != nullptr)'),
+  'revoke_phone must invoke revoked_cb_ outside mu_ lock');
+assert.ok(pairHdr.includes('getsockname(fd'), 'is_softap_client must verify local socket IP matches WIFI_AP_DEF');
+assert.ok(pairHdr.includes('WIFI_AP_DEF'), 'is_softap_client must check WIFI_AP_DEF netif');
+assert.ok(pairHdr.includes('handshake_expires_ms_) < 0'), 'pair_start must reject fresh non-expired handshake');
+assert.ok(pairHdr.includes('if (cp == 0) return false;'), 'json_get_string must reject \\u0000');
+
+for (const token of [
+  'open_https_following_redirects_',
+  'resolve_redirect_url',
+  'HTTP_EVENT_ON_HEADER',
+  'disable_auto_redirect = true',
+  'MAX_SSE_CLIENTS = 3',
+  'config.max_open_sockets = 5',
+  'OTA_TASK_STACK_BYTES = 16384u',
+  'MAX_JSON_RECV_TIMEOUTS = 3',
+  'MAX_OTA_RECV_TIMEOUTS = 12',
+  'httpd_queue_work',
+  'httpd_sess_get_ctx',
+  'httpd_socket_send',
+  'cached_state_json_',
+  'pending_ota_ui_',
+  'pending_cmds_',
+  'BusyGuard',
+  'invalid_key_id',
+  'write_failed',
+  'invalid_switch_names',
+  'std::isfinite',
+  'UINT64_MAX - d',
+  '\"chipFamily\"',
+  'MAX_MANIFEST_BODY',
+  'val.size() > 255',
+  'has_control_chars(val)',
+]) {
+  assert.ok(apiHdr.includes(token), `ryvo_pairing_api.h missing audit fix: ${token}`);
+}
+assert.ok(!apiHdr.includes('Access-Control-Allow-Origin'), 'ryvo_pairing_api.h must not send wildcard CORS header');
+assert.ok(!apiHdr.includes('h_opt'), 'ryvo_pairing_api.h must remove unused OPTIONS handler');
+assert.ok(pubActive.includes('CONFIG_LWIP_MAX_SOCKETS: "16"'), 'ryvo-room1-public.yaml must raise CONFIG_LWIP_MAX_SOCKETS');
+assert.ok(ledBindYaml.includes('priority: -99'), 'pairing_relay_leds.yaml must bind LEDs before HTTP server starts at -100');
+assert.ok(factoryLedHdr.includes('out->size() < 8'), 'ryvo_factory_led_test.h must bounds-check strip size before indexing');
+
+const ryvoCardPy = fs.readFileSync(path.join(root, 'tools/ryvo_card.py'), 'utf8');
+const makeRelPy = fs.readFileSync(path.join(root, 'tools/make_release.py'), 'utf8');
+const factProvPy = fs.readFileSync(path.join(root, 'tools/factory_provision.py'), 'utf8');
+assert.ok(ryvoCardPy.includes('args.skip_led_test and not args.pending_led'), 'ryvo_card.py must guard --skip-led-test');
+assert.ok(makeRelPy.includes('MAX_OTA_APP_SIZE = 0x1C0000') && makeRelPy.includes('validate_artifact_metadata'),
+  'make_release.py must validate metadata and OTA size cap');
+assert.ok(factProvPy.includes('m_version != version'), 'factory_provision.py must cross-check RYMT vs esp_app_desc_t version');
 
 console.log('test_pairing_firmware: PASS');

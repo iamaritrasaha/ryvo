@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:ryvo/core/local_http_policy.dart';
 import 'package:ryvo/core/ryvo_constants.dart';
 import 'package:ryvo/core/ryvo_theme.dart';
 import 'package:ryvo/data/ryvo_device.dart';
@@ -51,6 +52,7 @@ class _SignInScreenState extends State<SignInScreen>
   late final ValueNotifier<double> _arcPos;
 
   bool _obscurePassword = true;
+  bool _urlEditedByUser = false;
   DiscoveredDevice? _selectedDevice;
 
   // Normalized arc progress in [0.0, 1.0]:
@@ -112,9 +114,11 @@ class _SignInScreenState extends State<SignInScreen>
 
   void _onControllerChanged() {
     final err = widget.controller.authError;
-    if (err != null && err != _lastAuthErrorSeen && _arcState != _ArcState.down) {
+    if (err != null && err != _lastAuthErrorSeen) {
       _lastAuthErrorSeen = err;
-      _animateTo(_ArcState.down);
+      if (_arcState != _ArcState.down) {
+        _animateTo(_ArcState.down);
+      }
     } else if (err == null) {
       _lastAuthErrorSeen = null;
     }
@@ -204,8 +208,28 @@ class _SignInScreenState extends State<SignInScreen>
   void _selectDevice(DiscoveredDevice device) {
     setState(() {
       _selectedDevice = device;
+      _urlEditedByUser = false;
       _urlCtrl.text = device.baseUrl;
     });
+  }
+
+  Widget _buildAuthErrorBanner(RyvoColors c, String text) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+      decoration: BoxDecoration(
+        color: c.dangerSoft,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: c.dangerLine),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(
+          fontSize: 12.5,
+          color: c.danger,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
   }
 
   void _openJune() {
@@ -661,7 +685,7 @@ class _SignInScreenState extends State<SignInScreen>
                       ),
                     ),
 
-                    // 7. Split tap zones — zero dead strip along the arc!
+                    // 7. Split tap zones: zero dead strip along the arc!
                     if (showSplit) ...<Widget>[
                       Positioned(
                         top: topPad + 66,
@@ -695,7 +719,7 @@ class _SignInScreenState extends State<SignInScreen>
                       ),
                     ],
 
-                    // 8. Split header bar (greeting + LOCAL + theme toggle) —
+                    // 8. Split header bar (greeting + LOCAL + theme toggle):
                     // placed ABOVE split tap zones so theme toggle is NEVER blocked!
                     if (showSplit)
                       Positioned(
@@ -1500,10 +1524,24 @@ class _SignInScreenState extends State<SignInScreen>
                                             )?.host
                                             .toLowerCase() ??
                                         '';
+                                    final isLocalIpv4 =
+                                        RegExp(
+                                          r'^\d{1,3}(\.\d{1,3}){3}$',
+                                        ).hasMatch(host) &&
+                                        LocalHttpPolicy.isLocalHost(host);
+                                    final pairHost =
+                                        ctrl.pairHostname?.toLowerCase() ?? '';
+                                    final matchesPairHost =
+                                        pairHost.isNotEmpty &&
+                                        (_selectedDevice?.localHostname
+                                                .toLowerCase() ==
+                                            pairHost ||
+                                            host == pairHost);
                                     final override =
                                         (typed.isNotEmpty &&
-                                            host.isNotEmpty &&
-                                            !host.endsWith('.local'))
+                                            ((_urlEditedByUser &&
+                                                    isLocalIpv4) ||
+                                                matchesPairHost))
                                         ? typed
                                         : null;
                                     ctrl.reconnectSavedPairing(
@@ -1530,6 +1568,10 @@ class _SignInScreenState extends State<SignInScreen>
                           ),
                         ),
                       ),
+                      if (ctrl.authError != null) ...<Widget>[
+                        const SizedBox(height: 8),
+                        _buildAuthErrorBanner(c, ctrl.authError!),
+                      ],
                       const SizedBox(height: 10),
                     ],
                     SizedBox(
@@ -1602,6 +1644,7 @@ class _SignInScreenState extends State<SignInScreen>
                               hintText: 'http://ryvo-room1.local',
                             ),
                             onChanged: (_) {
+                              _urlEditedByUser = true;
                               if (_selectedDevice != null) {
                                 setState(() => _selectedDevice = null);
                               }
@@ -1646,27 +1689,10 @@ class _SignInScreenState extends State<SignInScreen>
                               ),
                             ),
                           ),
-                          if (ctrl.authError != null) ...<Widget>[
+                          if (ctrl.authError != null &&
+                              !ctrl.hasStoredPairing) ...<Widget>[
                             const SizedBox(height: 10),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 11,
-                                vertical: 9,
-                              ),
-                              decoration: BoxDecoration(
-                                color: c.dangerSoft,
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(color: c.dangerLine),
-                              ),
-                              child: Text(
-                                ctrl.authError!,
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  color: c.danger,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
+                            _buildAuthErrorBanner(c, ctrl.authError!),
                           ],
                           const SizedBox(height: 13),
                           SizedBox(

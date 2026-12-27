@@ -82,7 +82,7 @@ class FactoryLedTester {
 
   static void paint_all_(esphome::light::LightState *strip, uint8_t r, uint8_t g, uint8_t b) {
     auto *out = static_cast<esphome::light::AddressableLight *>(strip->get_output());
-    if (out == nullptr) return;
+    if (out == nullptr || out->size() < 8) return;
     for (int i = 0; i < 8; i++) {
       (*out)[i] = esphome::Color(r, g, b, 0);
     }

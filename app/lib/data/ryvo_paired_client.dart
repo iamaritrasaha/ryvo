@@ -167,6 +167,23 @@ class RyvoPairedClient {
   int? _keyId;
   Uint8List? _pairKey;
   String? _expectedBoardId;
+  Future<void> _reqQueue = Future<void>.value();
+
+  /// Serializes session/seq/signature operations so `sess.seq` never arrives
+  /// out of order on the ESP32.
+  Future<T> runSerialized<T>(Future<T> Function() action) {
+    final prev = _reqQueue;
+    final done = Completer<void>();
+    _reqQueue = done.future;
+    return () async {
+      await prev;
+      try {
+        return await action();
+      } finally {
+        done.complete();
+      }
+    }();
+  }
 
   PairedBoardSession? get activeSession => _session;
   bool get hasCredentials => _baseUrl != null && _keyId != null && _pairKey != null;
@@ -220,8 +237,14 @@ class RyvoPairedClient {
       );
     }
 
-    final kp = await crypto.backend.generateEcdhP256();
-    final cNonce = RyvoPairingCrypto.randomBytes(16);
+    final EcdhKeyPair kp;
+    final Uint8List cNonce;
+    try {
+      kp = await crypto.backend.generateEcdhP256();
+      cNonce = RyvoPairingCrypto.randomBytes(16);
+    } catch (e) {
+      return (handshake: null, error: 'Pairing cryptography failed ($e).');
+    }
     final cNonceHex = RyvoPairingCrypto.toHex(cNonce);
 
     final startUri = origin.resolve('/ryvo/v1/pair/start');
@@ -314,23 +337,28 @@ class RyvoPairedClient {
       );
     }
 
-    final shared = await crypto.backend.ecdhShared(kp.privPkcs8, qBoard);
-    final keys = await crypto.derivePairingKeys(
-      ecdhShared: shared,
-      normalizedCode: cleanCode,
-      cNonce: cNonce,
-      bNonce: bNonce,
-      boardIdHex: boardId,
-      keyId: keyId,
-      qClient: kp.pubSec1,
-      qBoard: qBoard,
-    );
-
-    final expectBoardMac = await crypto.computeHmacHex(
-      keys.confirmKey,
-      'b|$pairIdHex|$keyId|$cNonceHex|$bNonceHex',
-    );
-    final expectBoardBytes = RyvoPairingCrypto.fromHex(expectBoardMac)!;
+    final ({Uint8List confirmKey, Uint8List pairKey}) keys;
+    final Uint8List expectBoardBytes;
+    try {
+      final shared = await crypto.backend.ecdhShared(kp.privPkcs8, qBoard);
+      keys = await crypto.derivePairingKeys(
+        ecdhShared: shared,
+        normalizedCode: cleanCode,
+        cNonce: cNonce,
+        bNonce: bNonce,
+        boardIdHex: boardId,
+        keyId: keyId,
+        qClient: kp.pubSec1,
+        qBoard: qBoard,
+      );
+      final expectBoardMac = await crypto.computeHmacHex(
+        keys.confirmKey,
+        'b|$pairIdHex|$keyId|$cNonceHex|$bNonceHex',
+      );
+      expectBoardBytes = RyvoPairingCrypto.fromHex(expectBoardMac)!;
+    } catch (e) {
+      return (handshake: null, error: 'Pairing cryptography failed ($e).');
+    }
     if (!RyvoPairingCrypto.ctEqual(boardConfirm, expectBoardBytes)) {
       return (
         handshake: null,
@@ -710,110 +738,142 @@ class RyvoPairedClient {
     String filePath, {
     void Function(int sent, int total)? onProgress,
     bool retried = false,
-  }) async {
-    final sess = await ensureSession();
+  }) => runSerialized(() async {
     final file = File(filePath);
     final size = await file.length();
     final shaBytes = await crypto.backend.sha256File(filePath);
     final shaHex = RyvoPairingCrypto.toHex(shaBytes);
-    final seq = ++sess.seq;
     const path = '/ryvo/v1/update';
-    final sigHex = await crypto.computeHmacHex(
-      sess.sKey,
-      'U\n$path\n${sess.sidHex}\n$seq\n$shaHex\n$size',
-    );
 
-    final uri = Uri.parse(_baseUrl!).resolve(path);
-    LocalHttpPolicy.validateDeviceUri(uri);
-    final req = http.StreamedRequest('POST', uri)
-      ..followRedirects = false
-      ..contentLength = size;
-    req.headers['Content-Type'] = 'application/octet-stream';
-    req.headers['X-Ryvo-Session'] = sess.sidHex;
-    req.headers['X-Ryvo-Seq'] = '$seq';
-    req.headers['X-Ryvo-Body-Sha256'] = shaHex;
-    req.headers['X-Ryvo-Body-Size'] = '$size';
-    req.headers['X-Ryvo-Sig'] = sigHex;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final sess = await ensureSession();
+      final seq = ++sess.seq;
+      final sigHex = await crypto.computeHmacHex(
+        sess.sKey,
+        'U\n$path\n${sess.sidHex}\n$seq\n$shaHex\n$size',
+      );
 
-    unawaited(() async {
-      var sent = 0;
-      try {
-        await for (final chunk in file.openRead()) {
-          req.sink.add(chunk);
-          sent += chunk.length;
-          onProgress?.call(sent, size);
+      final uri = Uri.parse(_baseUrl!).resolve(path);
+      LocalHttpPolicy.validateDeviceUri(uri);
+      final req = http.StreamedRequest('POST', uri)
+        ..followRedirects = false
+        ..contentLength = size;
+      req.headers['Content-Type'] = 'application/octet-stream';
+      req.headers['X-Ryvo-Session'] = sess.sidHex;
+      req.headers['X-Ryvo-Seq'] = '$seq';
+      req.headers['X-Ryvo-Body-Sha256'] = shaHex;
+      req.headers['X-Ryvo-Body-Size'] = '$size';
+      req.headers['X-Ryvo-Sig'] = sigHex;
+
+      unawaited(() async {
+        var sent = 0;
+        try {
+          await for (final chunk in file.openRead()) {
+            req.sink.add(chunk);
+            sent += chunk.length;
+            onProgress?.call(sent, size);
+          }
+        } catch (_) {
+          // Stream closed or read failed; surface via response/timeout.
+        } finally {
+          try {
+            await req.sink.close();
+          } catch (_) {}
         }
-      } finally {
-        await req.sink.close();
-      }
-    }());
+      }());
 
-    final streamed = await _client.send(req).timeout(const Duration(seconds: 90));
-    final body = await streamed.stream.bytesToString().timeout(const Duration(seconds: 20));
-    if (streamed.statusCode == 401 && !retried) {
-      await ensureSession(forceNew: true);
-      return uploadFirmwareBin(filePath, onProgress: onProgress, retried: true);
+      final streamed = await _client
+          .send(req)
+          .timeout(const Duration(seconds: 90));
+      final body = await streamed.stream
+          .bytesToString()
+          .timeout(const Duration(seconds: 20));
+      if (streamed.statusCode == 401 && !retried && attempt == 0) {
+        if (identical(_session, sess)) {
+          await ensureSession(forceNew: true);
+        }
+        continue;
+      }
+      return _decodeEncryptedResp(sess, path, seq, streamed.statusCode, body);
     }
-    return _decodeEncryptedResp(sess, path, seq, streamed.statusCode, body);
-  }
+    throw const PairedApiException('Session rejected by board.', statusCode: 401);
+  });
 
   Future<Map<String, dynamic>> _authGetJson(
     String path, {
     bool retried = false,
-  }) async {
-    final sess = await ensureSession();
-    final seq = ++sess.seq;
-    final sig = await crypto.computeHmacHex(
-      sess.sKey,
-      'GET\n$path\n${sess.sidHex}\n$seq',
-    );
-    final uri = Uri.parse(_baseUrl!).resolve(path);
-    LocalHttpPolicy.validateDeviceUri(uri);
-    final req = http.Request('GET', uri)
-      ..followRedirects = false
-      ..headers['X-Ryvo-Session'] = sess.sidHex
-      ..headers['X-Ryvo-Seq'] = '$seq'
-      ..headers['X-Ryvo-Sig'] = sig;
-    final streamed = await _client.send(req).timeout(RyvoConstants.commandTimeout);
-    final body = await streamed.stream.bytesToString().timeout(RyvoConstants.commandTimeout);
-    if (streamed.statusCode == 401 && !retried) {
-      await ensureSession(forceNew: true);
-      return _authGetJson(path, retried: true);
+  }) => runSerialized(() async {
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final sess = await ensureSession();
+      final seq = ++sess.seq;
+      final sig = await crypto.computeHmacHex(
+        sess.sKey,
+        'GET\n$path\n${sess.sidHex}\n$seq',
+      );
+      final uri = Uri.parse(_baseUrl!).resolve(path);
+      LocalHttpPolicy.validateDeviceUri(uri);
+      final req = http.Request('GET', uri)
+        ..followRedirects = false
+        ..headers['X-Ryvo-Session'] = sess.sidHex
+        ..headers['X-Ryvo-Seq'] = '$seq'
+        ..headers['X-Ryvo-Sig'] = sig;
+      final streamed = await _client
+          .send(req)
+          .timeout(RyvoConstants.commandTimeout);
+      final body = await streamed.stream
+          .bytesToString()
+          .timeout(RyvoConstants.commandTimeout);
+      if (streamed.statusCode == 401 && !retried && attempt == 0) {
+        if (identical(_session, sess)) {
+          await ensureSession(forceNew: true);
+        }
+        continue;
+      }
+      return _decodeEncryptedResp(sess, path, seq, streamed.statusCode, body);
     }
-    return _decodeEncryptedResp(sess, path, seq, streamed.statusCode, body);
-  }
+    throw const PairedApiException('Session rejected by board.', statusCode: 401);
+  });
 
   Future<Map<String, dynamic>> _authPostJson(
     String path,
     Map<String, dynamic> payload, {
     bool retried = false,
-  }) async {
-    final sess = await ensureSession();
-    final seq = ++sess.seq;
-    final ct = await crypto.encryptPostCt(
-      sKey: sess.sKey,
-      sid8: sess.sid8,
-      sidHex: sess.sidHex,
-      path: path,
-      seq: seq,
-      plainJson: jsonEncode(payload),
-    );
-    final uri = Uri.parse(_baseUrl!).resolve(path);
-    LocalHttpPolicy.validateDeviceUri(uri);
-    final req = http.Request('POST', uri)
-      ..followRedirects = false
-      ..headers['Content-Type'] = 'application/json'
-      ..headers['X-Ryvo-Session'] = sess.sidHex
-      ..headers['X-Ryvo-Seq'] = '$seq'
-      ..body = jsonEncode(<String, dynamic>{'ct': ct});
-    final streamed = await _client.send(req).timeout(RyvoConstants.commandTimeout);
-    final body = await streamed.stream.bytesToString().timeout(RyvoConstants.commandTimeout);
-    if (streamed.statusCode == 401 && !retried) {
-      await ensureSession(forceNew: true);
-      return _authPostJson(path, payload, retried: true);
+  }) => runSerialized(() async {
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final sess = await ensureSession();
+      final seq = ++sess.seq;
+      final ct = await crypto.encryptPostCt(
+        sKey: sess.sKey,
+        sid8: sess.sid8,
+        sidHex: sess.sidHex,
+        path: path,
+        seq: seq,
+        plainJson: jsonEncode(payload),
+      );
+      final uri = Uri.parse(_baseUrl!).resolve(path);
+      LocalHttpPolicy.validateDeviceUri(uri);
+      final req = http.Request('POST', uri)
+        ..followRedirects = false
+        ..headers['Content-Type'] = 'application/json'
+        ..headers['X-Ryvo-Session'] = sess.sidHex
+        ..headers['X-Ryvo-Seq'] = '$seq'
+        ..body = jsonEncode(<String, dynamic>{'ct': ct});
+      final streamed = await _client
+          .send(req)
+          .timeout(RyvoConstants.commandTimeout);
+      final body = await streamed.stream
+          .bytesToString()
+          .timeout(RyvoConstants.commandTimeout);
+      if (streamed.statusCode == 401 && !retried && attempt == 0) {
+        if (identical(_session, sess)) {
+          await ensureSession(forceNew: true);
+        }
+        continue;
+      }
+      return _decodeEncryptedResp(sess, path, seq, streamed.statusCode, body);
     }
-    return _decodeEncryptedResp(sess, path, seq, streamed.statusCode, body);
-  }
+    throw const PairedApiException('Session rejected by board.', statusCode: 401);
+  });
 
   Future<Map<String, dynamic>> _decodeEncryptedResp(
     PairedBoardSession sess,
@@ -1014,9 +1074,54 @@ class PairedRyvoSseClient implements RyvoEventStream {
     _currentClient?.close();
     final gen = ++_generation;
 
-    PairedBoardSession sess;
+    final didForceNew = _retriedAuth;
+    PairedBoardSession? sess;
+    http.Client? client;
+    http.StreamedResponse? res;
     try {
-      sess = await pairedClient.ensureSession(forceNew: _retriedAuth);
+      final openResult = await pairedClient.runSerialized<
+        ({PairedBoardSession? sess, http.Client? client, http.StreamedResponse? res})
+      >(() async {
+        if (gen != _generation || !_active || _disposed) {
+          return (sess: null, client: null, res: null);
+        }
+        final s = await pairedClient.ensureSession(forceNew: didForceNew);
+        if (didForceNew) _retriedAuth = false;
+        if (gen != _generation || !_active || _disposed) {
+          return (sess: null, client: null, res: null);
+        }
+        const path = '/ryvo/v1/events';
+        final seq = ++s.seq;
+        final sig = await pairedClient.pairingCrypto.computeHmacHex(
+          s.sKey,
+          'GET\n$path\n${s.sidHex}\n$seq',
+        );
+        final uri = Uri.parse(baseUrl).resolve(path);
+        LocalHttpPolicy.validateDeviceUri(uri);
+        if (gen != _generation || !_active || _disposed) {
+          return (sess: null, client: null, res: null);
+        }
+        final c = _clientFactory();
+        _currentClient = c;
+        try {
+          final req = http.Request('GET', uri)
+            ..followRedirects = false
+            ..headers['Accept'] = 'text/event-stream'
+            ..headers['Cache-Control'] = 'no-cache'
+            ..headers['X-Ryvo-Session'] = s.sidHex
+            ..headers['X-Ryvo-Seq'] = '$seq'
+            ..headers['X-Ryvo-Sig'] = sig;
+          final r = await c.send(req).timeout(const Duration(seconds: 8));
+          return (sess: s, client: c, res: r);
+        } catch (_) {
+          if (identical(_currentClient, c)) _currentClient = null;
+          c.close();
+          rethrow;
+        }
+      });
+      sess = openResult.sess;
+      client = openResult.client;
+      res = openResult.res;
     } on PairedApiException catch (e) {
       if (gen != _generation || !_active || _disposed) return;
       if (e.statusCode == 401) {
@@ -1031,47 +1136,23 @@ class PairedRyvoSseClient implements RyvoEventStream {
       _scheduleReconnect(gen);
       return;
     }
-    if (gen != _generation || !_active || _disposed) return;
 
-    const path = '/ryvo/v1/events';
-    final seq = ++sess.seq;
-    final String sig;
-    final Uri uri;
-    try {
-      sig = await pairedClient.pairingCrypto.computeHmacHex(
-        sess.sKey,
-        'GET\n$path\n${sess.sidHex}\n$seq',
-      );
-      uri = Uri.parse(baseUrl).resolve(path);
-      LocalHttpPolicy.validateDeviceUri(uri);
-    } catch (_) {
-      _scheduleReconnect(gen);
+    if (sess == null || client == null || res == null) {
+      client?.close();
       return;
     }
-    if (gen != _generation || !_active || _disposed) return;
-
-    final client = _clientFactory();
-    _currentClient = client;
+    if (gen != _generation || !_active || _disposed) {
+      if (identical(_currentClient, client)) _currentClient = null;
+      client.close();
+      return;
+    }
 
     try {
-      final req = http.Request('GET', uri)
-        ..followRedirects = false
-        ..headers['Accept'] = 'text/event-stream'
-        ..headers['Cache-Control'] = 'no-cache'
-        ..headers['X-Ryvo-Session'] = sess.sidHex
-        ..headers['X-Ryvo-Seq'] = '$seq'
-        ..headers['X-Ryvo-Sig'] = sig;
-      final res = await client
-          .send(req)
-          .timeout(const Duration(seconds: 8));
-      if (gen != _generation || !_active || _disposed) {
-        client.close();
-        return;
-      }
       if (res.statusCode == 401) {
-        client.close();
-        if (!_retriedAuth) {
+        if (!didForceNew && !_retriedAuth) {
           _retriedAuth = true;
+          if (identical(_currentClient, client)) _currentClient = null;
+          client.close();
           unawaited(_openStream());
           return;
         }
@@ -1080,7 +1161,6 @@ class PairedRyvoSseClient implements RyvoEventStream {
         return;
       }
       if (res.statusCode < 200 || res.statusCode >= 300) {
-        client.close();
         _scheduleReconnect(gen);
         return;
       }

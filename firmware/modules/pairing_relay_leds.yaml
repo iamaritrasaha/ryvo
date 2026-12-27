@@ -11,7 +11,7 @@ esphome:
   includes:
     - ../modules/ryvo_factory_led_test.h
   on_boot:
-    - priority: -101
+    - priority: -99
       then:
         - lambda: |-
             ryvo_pairing_api::RelayLedBindings lb{};

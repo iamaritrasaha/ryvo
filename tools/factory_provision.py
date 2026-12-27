@@ -140,15 +140,19 @@ def parse_app_desc(app_bin_path: pathlib.Path) -> Dict[str, str]:
     magic, _sec, _res = struct.unpack_from("<III", head, 32)
     if magic != ESP_APP_DESC_MAGIC:
         raise ProvisionError("App image missing esp_app_desc_t magic (0xABCD5432)")
+    version = head[32 + 16 : 32 + 48].split(b"\x00", 1)[0].decode("utf-8", errors="replace").strip()
+    project = head[32 + 48 : 32 + 80].split(b"\x00", 1)[0].decode("utf-8", errors="replace").strip()
     if len(head) >= RYVO_META_OFFSET + 72:
         m_magic, m_ver, _m_proto = struct.unpack_from("<IHH", head, RYVO_META_OFFSET)
         if m_magic == RYVO_META_MAGIC and m_ver == RYVO_META_VER:
             m_proj = head[RYVO_META_OFFSET + 8 : RYVO_META_OFFSET + 40].split(b"\x00", 1)[0].decode("utf-8", errors="replace").strip()
             m_version = head[RYVO_META_OFFSET + 40 : RYVO_META_OFFSET + 72].split(b"\x00", 1)[0].decode("utf-8", errors="replace").strip()
             if m_proj and m_version:
+                if m_version != version:
+                    raise ProvisionError(
+                        f"RYMT project_version '{m_version}' does not match esp_app_desc_t version '{version}'"
+                    )
                 return {"project_name": m_proj, "version": m_version}
-    version = head[32 + 16 : 32 + 48].split(b"\x00", 1)[0].decode("utf-8", errors="replace").strip()
-    project = head[32 + 48 : 32 + 80].split(b"\x00", 1)[0].decode("utf-8", errors="replace").strip()
     if not version or not project:
         raise ProvisionError("App image descriptor missing project_name or version")
     return {"project_name": project, "version": version}

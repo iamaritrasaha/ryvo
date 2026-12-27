@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:ryvo/core/ryvo_constants.dart';
 import 'package:ryvo/core/ryvo_theme.dart';
@@ -49,11 +51,15 @@ class MainShellScreen extends StatefulWidget {
 class _MainShellScreenState extends State<MainShellScreen>
     with WidgetsBindingObserver {
   late final RyvoRoomController _room;
+  RyvoEventStream? _ownedSse;
   late final DataSourcesController _sources;
   late final JuneController _june;
   late final RyvoOtaController _ota;
   int _tabIndex = 0;
   bool _editing = false;
+  bool _disposed = false;
+  Completer<void>? _resumeWaitCompleter;
+  VoidCallback? _resumeWaitListener;
   List<String> _draftNames = List<String>.of(RyvoConstants.defaultSwitchNames);
 
   @override
@@ -61,16 +67,18 @@ class _MainShellScreenState extends State<MainShellScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _sources = DataSourcesController(prefs: widget.controller.prefs);
+    final sse = widget.sseFactory != null
+        ? widget.sseFactory!()
+        : (_ownedSse =
+              (widget.controller.isPairedMode &&
+                  widget.controller.activePairedClient != null
+              ? PairedRyvoSseClient(
+                  pairedClient: widget.controller.activePairedClient!,
+                )
+              : HttpRyvoSseClient()));
     _room = RyvoRoomController(
       session: widget.controller,
-      sse: widget.sseFactory != null
-          ? widget.sseFactory!()
-          : (widget.controller.isPairedMode &&
-                    widget.controller.activePairedClient != null
-                ? PairedRyvoSseClient(
-                    pairedClient: widget.controller.activePairedClient!,
-                  )
-                : HttpRyvoSseClient()),
+      sse: sse,
       enableTimers: widget.enableRoomTimers,
     );
     _june = JuneController(
@@ -108,12 +116,47 @@ class _MainShellScreenState extends State<MainShellScreen>
     if (widget.controller.isPairedMode &&
         widget.controller.prefs.isOnboardingNamingPending()) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _openResumeNaming();
+        if (mounted && !_disposed) {
+          unawaited(_autoOpenResumeNamingWhenReady());
+        }
       });
     }
   }
 
   bool _resumeOpened = false;
+
+  Future<void> _autoOpenResumeNamingWhenReady() async {
+    if (!_room.state.gotAnyState && !_disposed) {
+      final completer = Completer<void>();
+      void listener() {
+        if (_room.state.gotAnyState && !completer.isCompleted) {
+          completer.complete();
+        }
+      }
+
+      _resumeWaitCompleter = completer;
+      _resumeWaitListener = listener;
+      _room.addListener(listener);
+      try {
+        await completer.future.timeout(
+          const Duration(seconds: 3),
+          onTimeout: () {},
+        );
+      } finally {
+        if (!_disposed && _resumeWaitListener == listener) {
+          _room.removeListener(listener);
+        }
+        if (_resumeWaitListener == listener) _resumeWaitListener = null;
+        if (_resumeWaitCompleter == completer) _resumeWaitCompleter = null;
+      }
+    }
+    if (mounted &&
+        !_disposed &&
+        widget.controller.isPairedMode &&
+        widget.controller.prefs.isOnboardingNamingPending()) {
+      _openResumeNaming();
+    }
+  }
 
   void _openResumeNaming() {
     if (_resumeOpened || !mounted) return;
@@ -155,11 +198,23 @@ class _MainShellScreenState extends State<MainShellScreen>
 
   @override
   void dispose() {
+    _disposed = true;
     WidgetsBinding.instance.removeObserver(this);
+    final waitListener = _resumeWaitListener;
+    if (waitListener != null) {
+      _room.removeListener(waitListener);
+      _resumeWaitListener = null;
+    }
+    final waitCompleter = _resumeWaitCompleter;
+    if (waitCompleter != null && !waitCompleter.isCompleted) {
+      waitCompleter.complete();
+    }
+    _resumeWaitCompleter = null;
     _ota.dispose();
     _june.dispose();
     _sources.dispose();
     _room.dispose();
+    _ownedSse?.dispose();
     super.dispose();
   }
 

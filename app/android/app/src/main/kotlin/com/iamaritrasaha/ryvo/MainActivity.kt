@@ -39,8 +39,11 @@ import java.security.spec.X509EncodedKeySpec
 import java.util.ArrayDeque
 import java.util.Base64
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Cipher
 import javax.crypto.KeyAgreement
 import javax.crypto.Mac
@@ -81,13 +84,21 @@ class MainActivity : FlutterActivity() {
     private var pendingSttResult: MethodChannel.Result? = null
     private var pendingFileResult: MethodChannel.Result? = null
     private var pendingCameraResult: MethodChannel.Result? = null
-    private var softApCallback: ConnectivityManager.NetworkCallback? = null
-    private var softApTimeoutRunnable: Runnable? = null
+    private class SoftApRequest(
+        val callback: ConnectivityManager.NetworkCallback,
+        val replyOnce: (Map<String, Any>) -> Unit,
+        val answered: AtomicBoolean,
+        @Volatile var timeoutRunnable: Runnable? = null,
+    )
+
+    @Volatile
+    private var activeSoftApRequest: SoftApRequest? = null
 
     @Volatile
     private var discovering = false
+    private val discoveryGeneration = AtomicLong(0L)
     private val discoveryListeners = CopyOnWriteArrayList<NsdManager.DiscoveryListener>()
-    private val activeCallbacks = CopyOnWriteArrayList<NsdManager.ServiceInfoCallback>()
+    private val activeCallbacks = ConcurrentHashMap<Pair<String, String>, NsdManager.ServiceInfoCallback>()
 
     // Serialized resolve queue for Android < 14 (API < 34) where concurrent resolveService fails.
     private val resolveQueue = ArrayDeque<NsdServiceInfo>()
@@ -515,13 +526,18 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                     // Copy into app cache so Dart reads from disk (avoids 1 MB Binder cap).
+                    val input = contentResolver.openInputStream(uri)
+                    if (input == null) {
+                        mainHandler.post { cb.success(null) }
+                        return@execute
+                    }
                     val dst = File(cacheDir, "ryvo_ota_upload.bin")
                     var copied = 0L
-                    contentResolver.openInputStream(uri)?.use { input ->
+                    input.use { stream ->
                         FileOutputStream(dst).use { output ->
                             val buf = ByteArray(16 * 1024)
                             while (true) {
-                                val n = input.read(buf)
+                                val n = stream.read(buf)
                                 if (n <= 0) break
                                 output.write(buf, 0, n)
                                 copied += n
@@ -572,25 +588,41 @@ class MainActivity : FlutterActivity() {
         }
 
         acquireMulticastLock()
+        val gen = discoveryGeneration.incrementAndGet()
         discovering = true
 
-        startBrowse(manager, RYVO_SERVICE_TYPE)
-        startBrowse(manager, ESPHOME_SERVICE_TYPE)
-        startBrowse(manager, HTTP_SERVICE_TYPE)
+        startBrowse(manager, RYVO_SERVICE_TYPE, gen)
+        startBrowse(manager, ESPHOME_SERVICE_TYPE, gen)
+        startBrowse(manager, HTTP_SERVICE_TYPE, gen)
     }
 
-    private fun startBrowse(manager: NsdManager, serviceType: String) {
-        val listener = object : NsdManager.DiscoveryListener {
+    private fun nsdKey(serviceType: String, serviceName: String): Pair<String, String> =
+        serviceType.trim().trimEnd('.').lowercase(Locale.US) to
+            serviceName.trim().lowercase(Locale.US)
+
+    private fun startBrowse(manager: NsdManager, serviceType: String, gen: Long) {
+        lateinit var listener: NsdManager.DiscoveryListener
+        listener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(regType: String) {}
 
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-                if (!discovering) return
-                resolveService(manager, serviceInfo)
+                if (!discovering || discoveryGeneration.get() != gen) return
+                resolveService(manager, serviceInfo, gen)
             }
 
             override fun onServiceLost(serviceInfo: NsdServiceInfo) {
-                if (!discovering) return
+                if (!discovering || discoveryGeneration.get() != gen) return
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    val key = nsdKey(serviceInfo.serviceType, serviceInfo.serviceName)
+                    val removed = activeCallbacks.remove(key)
+                    if (removed != null) {
+                        try {
+                            manager.unregisterServiceInfoCallback(removed)
+                        } catch (_: Exception) {}
+                    }
+                }
                 mainHandler.post {
+                    if (!discovering || discoveryGeneration.get() != gen) return@post
                     discoveryChannel?.invokeMethod(
                         "onServiceLost",
                         mapOf(
@@ -604,7 +636,10 @@ class MainActivity : FlutterActivity() {
             override fun onDiscoveryStopped(serviceType: String) {}
 
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-                emitError("Discovery failed ($serviceType, error $errorCode).")
+                discoveryListeners.remove(listener)
+                if (discoveryGeneration.get() == gen) {
+                    emitError("Discovery failed ($serviceType, error $errorCode).")
+                }
             }
 
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
@@ -614,23 +649,37 @@ class MainActivity : FlutterActivity() {
         try {
             manager.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener)
         } catch (e: Exception) {
+            discoveryListeners.remove(listener)
             emitError("Could not start discovery for $serviceType: ${e.message ?: "unknown error"}")
         }
     }
 
-    private fun resolveService(manager: NsdManager, serviceInfo: NsdServiceInfo) {
+    private fun resolveService(manager: NsdManager, serviceInfo: NsdServiceInfo, gen: Long) {
+        if (!discovering || discoveryGeneration.get() != gen) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            val callback = object : NsdManager.ServiceInfoCallback {
-                override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {}
+            val typeLower = serviceInfo.serviceType.lowercase(Locale.US)
+            if (typeLower.contains("_http._tcp") &&
+                !serviceInfo.serviceName.contains("ryvo", ignoreCase = true)
+            ) {
+                return
+            }
+            val key = nsdKey(serviceInfo.serviceType, serviceInfo.serviceName)
+            lateinit var callback: NsdManager.ServiceInfoCallback
+            callback = object : NsdManager.ServiceInfoCallback {
+                override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
+                    activeCallbacks.remove(key, callback)
+                }
 
                 override fun onServiceUpdated(updated: NsdServiceInfo) {
-                    if (!discovering) return
-                    emitResolved(updated)
+                    if (!discovering || discoveryGeneration.get() != gen) return
+                    emitResolved(updated, gen)
                 }
 
                 override fun onServiceLost() {
-                    if (!discovering) return
+                    activeCallbacks.remove(key, callback)
+                    if (!discovering || discoveryGeneration.get() != gen) return
                     mainHandler.post {
+                        if (!discovering || discoveryGeneration.get() != gen) return@post
                         discoveryChannel?.invokeMethod(
                             "onServiceLost",
                             mapOf(
@@ -641,25 +690,27 @@ class MainActivity : FlutterActivity() {
                     }
                 }
 
-                override fun onServiceInfoCallbackUnregistered() {}
+                override fun onServiceInfoCallbackUnregistered() {
+                    activeCallbacks.remove(key, callback)
+                }
             }
-            activeCallbacks.add(callback)
+            if (activeCallbacks.putIfAbsent(key, callback) != null) return
             try {
                 manager.registerServiceInfoCallback(serviceInfo, resolveExecutor, callback)
             } catch (_: Exception) {
-                // Ignore transient registration errors for vanishing services.
+                activeCallbacks.remove(key, callback)
             }
         } else {
             synchronized(resolveQueue) {
                 resolveQueue.addLast(serviceInfo)
-                drainLegacyResolveQueue(manager)
+                drainLegacyResolveQueue(manager, gen)
             }
         }
     }
 
     @Suppress("DEPRECATION")
-    private fun drainLegacyResolveQueue(manager: NsdManager) {
-        if (resolvingLegacy || !discovering) return
+    private fun drainLegacyResolveQueue(manager: NsdManager, gen: Long) {
+        if (resolvingLegacy || !discovering || discoveryGeneration.get() != gen) return
         val next = resolveQueue.pollFirst() ?: return
         resolvingLegacy = true
         try {
@@ -667,25 +718,27 @@ class MainActivity : FlutterActivity() {
                 override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
                     synchronized(resolveQueue) {
                         resolvingLegacy = false
-                        drainLegacyResolveQueue(manager)
+                        drainLegacyResolveQueue(manager, gen)
                     }
                 }
 
                 override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
-                    if (discovering) emitResolved(serviceInfo)
+                    if (discovering && discoveryGeneration.get() == gen) emitResolved(serviceInfo, gen)
                     synchronized(resolveQueue) {
                         resolvingLegacy = false
-                        drainLegacyResolveQueue(manager)
+                        drainLegacyResolveQueue(manager, gen)
                     }
                 }
             })
         } catch (_: Exception) {
-            resolvingLegacy = false
-            drainLegacyResolveQueue(manager)
+            synchronized(resolveQueue) {
+                resolvingLegacy = false
+                drainLegacyResolveQueue(manager, gen)
+            }
         }
     }
 
-    private fun emitResolved(info: NsdServiceInfo) {
+    private fun emitResolved(info: NsdServiceInfo, gen: Long) {
         val ipv4: String? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             info.hostAddresses
                 .firstOrNull { it is Inet4Address && !it.isLoopbackAddress }
@@ -712,28 +765,35 @@ class MainActivity : FlutterActivity() {
         )
 
         mainHandler.post {
+            if (!discovering || discoveryGeneration.get() != gen) return@post
             discoveryChannel?.invokeMethod("onServiceFound", payload)
         }
     }
 
     private fun stopDiscovery() {
+        discoveryGeneration.incrementAndGet()
         discovering = false
         val manager = nsdManager
         if (manager != null) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                activeCallbacks.forEach { cb ->
+                val callbacks = activeCallbacks.values.toList()
+                activeCallbacks.clear()
+                callbacks.forEach { cb ->
                     try {
                         manager.unregisterServiceInfoCallback(cb)
                     } catch (_: Exception) {}
                 }
+            } else {
+                activeCallbacks.clear()
             }
-            activeCallbacks.clear()
 
             discoveryListeners.forEach { listener ->
                 try {
                     manager.stopServiceDiscovery(listener)
                 } catch (_: Exception) {}
             }
+        } else {
+            activeCallbacks.clear()
         }
         discoveryListeners.clear()
         synchronized(resolveQueue) {
@@ -804,25 +864,28 @@ class MainActivity : FlutterActivity() {
             .setNetworkSpecifier(specBuilder.build())
             .build()
 
-        var answered = false
+        val answered = AtomicBoolean(false)
+        lateinit var softApReq: SoftApRequest
         val replyOnce: (Map<String, Any>) -> Unit = { payload ->
-            mainHandler.post {
-                if (!answered) {
-                    answered = true
-                    softApTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
-                    softApTimeoutRunnable = null
-                    result.success(payload)
+            if (answered.compareAndSet(false, true)) {
+                softApReq.timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+                softApReq.timeoutRunnable = null
+                mainHandler.post {
+                    try {
+                        result.success(payload)
+                    } catch (_: Exception) {}
                 }
             }
         }
 
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
+                if (activeSoftApRequest !== softApReq) return
                 try {
                     cm.bindProcessToNetwork(network)
                     replyOnce(mapOf("ok" to true))
                 } catch (e: Exception) {
-                    disconnectSoftAp()
+                    clearSoftApRequest(softApReq)
                     replyOnce(
                         mapOf(
                             "ok" to false,
@@ -834,7 +897,8 @@ class MainActivity : FlutterActivity() {
             }
 
             override fun onUnavailable() {
-                disconnectSoftAp()
+                if (activeSoftApRequest !== softApReq) return
+                clearSoftApRequest(softApReq)
                 replyOnce(
                     mapOf(
                         "ok" to false,
@@ -845,16 +909,18 @@ class MainActivity : FlutterActivity() {
             }
 
             override fun onLost(network: Network) {
+                if (activeSoftApRequest !== softApReq) return
                 try {
                     cm.bindProcessToNetwork(null)
                 } catch (_: Exception) {}
             }
         }
 
-        softApCallback = cb
+        softApReq = SoftApRequest(callback = cb, replyOnce = replyOnce, answered = answered)
+        activeSoftApRequest = softApReq
         val timeout = Runnable {
-            if (!answered) {
-                disconnectSoftAp()
+            if (activeSoftApRequest === softApReq && !answered.get()) {
+                clearSoftApRequest(softApReq)
                 replyOnce(
                     mapOf(
                         "ok" to false,
@@ -864,12 +930,12 @@ class MainActivity : FlutterActivity() {
                 )
             }
         }
-        softApTimeoutRunnable = timeout
+        softApReq.timeoutRunnable = timeout
         mainHandler.postDelayed(timeout, 20000L)
         try {
             cm.requestNetwork(req, cb)
         } catch (e: Exception) {
-            disconnectSoftAp()
+            clearSoftApRequest(softApReq)
             replyOnce(
                 mapOf(
                     "ok" to false,
@@ -880,19 +946,38 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun disconnectSoftAp() {
-        softApTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
-        softApTimeoutRunnable = null
+    private fun clearSoftApRequest(target: SoftApRequest) {
+        if (activeSoftApRequest !== target) return
+        activeSoftApRequest = null
+        target.timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        target.timeoutRunnable = null
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         try {
             cm?.bindProcessToNetwork(null)
         } catch (_: Exception) {}
-        val cb = softApCallback
-        softApCallback = null
-        if (cb != null) {
-            try {
-                cm?.unregisterNetworkCallback(cb)
-            } catch (_: Exception) {}
+        try {
+            cm?.unregisterNetworkCallback(target.callback)
+        } catch (_: Exception) {}
+    }
+
+    private fun disconnectSoftAp() {
+        val current = activeSoftApRequest
+        if (current != null) {
+            clearSoftApRequest(current)
+            if (!current.answered.get()) {
+                current.replyOnce(
+                    mapOf(
+                        "ok" to false,
+                        "reason" to "cancelled",
+                        "message" to "Hotspot join was cancelled.",
+                    )
+                )
+            }
+            return
         }
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        try {
+            cm?.bindProcessToNetwork(null)
+        } catch (_: Exception) {}
     }
 }

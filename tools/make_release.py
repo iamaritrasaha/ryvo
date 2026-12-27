@@ -35,12 +35,62 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 
 # Secure Boot signing scheme -> espsecure --version (V1 is ECDSA-only).
 SCHEME_VERSION = {"rsa3072": 2, "ecdsa256": 2, "ecdsa_v1": 1}
 SEMVER_RE = re.compile(r"^\d{1,6}\.\d{1,6}\.\d{1,6}$")
+MAX_OTA_APP_SIZE = 0x1C0000
+ESP_APP_DESC_MAGIC = 0xABCD5432
+RYVO_META_OFFSET = 288
+RYVO_META_MAGIC = 0x52594D54
+RYVO_META_VER = 1
+
+
+def validate_artifact_metadata(artifact, expected_project, expected_version):
+    """Verify OTA partition size cap and embedded RYMT/esp_app_desc_t metadata when magic matches."""
+    size = os.path.getsize(artifact)
+    if size > MAX_OTA_APP_SIZE:
+        raise SystemExit(
+            f"artifact too large: {size} bytes exceeds OTA slot cap {MAX_OTA_APP_SIZE} bytes"
+        )
+    with open(artifact, "rb") as f:
+        head = f.read(RYVO_META_OFFSET + 72)
+    if len(head) < 32 + 256 or head[0] != 0xE9:
+        return
+    (app_magic,) = struct.unpack_from("<I", head, 32)
+    if app_magic != ESP_APP_DESC_MAGIC:
+        return
+    app_ver = head[32 + 16 : 32 + 48].split(b"\x00", 1)[0].decode("utf-8", errors="replace").strip()
+    app_proj = head[32 + 48 : 32 + 80].split(b"\x00", 1)[0].decode("utf-8", errors="replace").strip()
+    if len(head) >= RYVO_META_OFFSET + 72:
+        m_magic, m_ver, _m_proto = struct.unpack_from("<IHH", head, RYVO_META_OFFSET)
+        if m_magic == RYVO_META_MAGIC and m_ver == RYVO_META_VER:
+            m_proj = head[RYVO_META_OFFSET + 8 : RYVO_META_OFFSET + 40].split(b"\x00", 1)[0].decode("utf-8", errors="replace").strip()
+            m_ver_str = head[RYVO_META_OFFSET + 40 : RYVO_META_OFFSET + 72].split(b"\x00", 1)[0].decode("utf-8", errors="replace").strip()
+            if m_proj != expected_project:
+                raise SystemExit(
+                    f"artifact RYMT project_name '{m_proj}' does not match --project-name '{expected_project}'"
+                )
+            if m_ver_str != expected_version:
+                raise SystemExit(
+                    f"artifact RYMT version '{m_ver_str}' does not match --version '{expected_version}'"
+                )
+            if m_ver_str != app_ver:
+                raise SystemExit(
+                    f"artifact RYMT version '{m_ver_str}' does not match esp_app_desc_t version '{app_ver}'"
+                )
+            return
+    if app_proj != expected_project:
+        raise SystemExit(
+            f"artifact esp_app_desc_t project_name '{app_proj}' does not match --project-name '{expected_project}'"
+        )
+    if app_ver != expected_version:
+        raise SystemExit(
+            f"artifact esp_app_desc_t version '{app_ver}' does not match --version '{expected_version}'"
+        )
 
 
 def digest_of(path, algo):
@@ -100,7 +150,7 @@ def verify_signature(artifact, pub_or_key, scheme):
 def check_no_secrets(artifact, secrets_yaml):
     """Fail if any non-trivial scalar value from secrets_yaml appears in artifact.
 
-    Never prints any secret value — only reports the offending key name.
+    Never prints any secret value; only reports the offending key name.
     """
     with open(artifact, "rb") as f:
         blob = f.read()
@@ -156,6 +206,7 @@ def main():
     artifact = os.path.abspath(args.artifact)
     if not os.path.isfile(artifact):
         raise SystemExit(f"artifact not found: {artifact}")
+    validate_artifact_metadata(artifact, args.project_name, args.version)
     if args.check_no_secrets_from:
         check_no_secrets(artifact, os.path.abspath(args.check_no_secrets_from))
 
@@ -211,6 +262,10 @@ def main():
         f.write("\n")
 
     size = os.path.getsize(dest)
+    if size > MAX_OTA_APP_SIZE:
+        raise SystemExit(
+            f"final artifact too large: {size} bytes exceeds OTA slot cap {MAX_OTA_APP_SIZE} bytes"
+        )
     print(f"release folder: {out_dir}")
     print(f"artifact: {os.path.basename(dest)} ({size} bytes, md5 {md5_hex}, sha256 {sha256_hex})")
     print(f"manifest: {manifest_path}")

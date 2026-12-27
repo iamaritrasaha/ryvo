@@ -104,10 +104,14 @@ class _PairWizardScreenState extends State<PairWizardScreen>
   bool _obscureWifi = true;
   bool _qrLoaded = false;
   bool _softApHeld = false;
+  bool _softApPending = false;
+  int _softApGen = 0;
   bool _joiningHotspot = false;
   bool _scanningWifi = false;
+  int _wifiScanGen = 0;
   bool _savingNames = false;
   ActivePairingHandshake? _activeHs;
+  String _activeHsLabel = '';
   List<WifiNetworkEntry> _scannedNetworks = const <WifiNetworkEntry>[];
   String? _wifiScanNote;
 
@@ -155,21 +159,27 @@ class _PairWizardScreenState extends State<PairWizardScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.detached && _softApHeld) {
+    if (state == AppLifecycleState.detached &&
+        (_softApHeld || _softApPending)) {
       unawaited(_releaseSoftAp());
     }
   }
 
   Future<void> _releaseSoftAp() async {
-    if (!_softApHeld) return;
+    _softApGen++;
+    final shouldDisconnect = _softApHeld || _softApPending;
     _softApHeld = false;
-    await _softAp.disconnect();
+    _softApPending = false;
+    if (shouldDisconnect) {
+      await _softAp.disconnect();
+    }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    if (_softApHeld) {
+    _wifiScanGen++;
+    if (_softApHeld || _softApPending) {
       unawaited(_releaseSoftAp());
     }
     _wifiPassCtrl.clear();
@@ -207,14 +217,19 @@ class _PairWizardScreenState extends State<PairWizardScreen>
           _error = null;
         });
       case _PairStep.hotspot:
+        _wifiScanGen++;
         unawaited(_releaseSoftAp());
         setState(() {
+          _joiningHotspot = false;
           _activeHs = null;
+          _activeHsLabel = '';
           _step = _qrLoaded ? _PairStep.scanQr : _PairStep.typeCode;
           _error = null;
         });
       case _PairStep.wifi:
+        _wifiScanGen++;
         setState(() {
+          _scanningWifi = false;
           _step = _apSsid.isNotEmpty
               ? _PairStep.hotspot
               : (_qrLoaded ? _PairStep.scanQr : _PairStep.typeCode);
@@ -232,9 +247,11 @@ class _PairWizardScreenState extends State<PairWizardScreen>
       case _PairStep.nameRoom:
         Navigator.of(context).pop(false);
       case _PairStep.error:
+        _wifiScanGen++;
         unawaited(_releaseSoftAp());
         setState(() {
           _activeHs = null;
+          _activeHsLabel = '';
           _step = _mode == 'ap' && _apSsid.isNotEmpty
               ? _PairStep.hotspot
               : _PairStep.namePhone;
@@ -247,6 +264,7 @@ class _PairWizardScreenState extends State<PairWizardScreen>
   }
 
   void _switchToSecondPhone() {
+    _wifiScanGen++;
     unawaited(_releaseSoftAp());
     setState(() {
       _movingForward = true;
@@ -256,6 +274,9 @@ class _PairWizardScreenState extends State<PairWizardScreen>
       _apSsid = '';
       _apPassword = '';
       _activeHs = null;
+      _activeHsLabel = '';
+      _joiningHotspot = false;
+      _scanningWifi = false;
       _qrLoaded = false;
       _advancedOpen = false;
       _hostCtrl.text = '';
@@ -304,6 +325,8 @@ class _PairWizardScreenState extends State<PairWizardScreen>
 
   Future<void> _autoJoinHotspot() async {
     if (_joiningHotspot || _apSsid.isEmpty) return;
+    final gen = ++_softApGen;
+    _softApPending = true;
     setState(() {
       _joiningHotspot = true;
       _error = null;
@@ -312,7 +335,16 @@ class _PairWizardScreenState extends State<PairWizardScreen>
       ssid: _apSsid,
       password: _apPassword,
     );
-    if (!mounted) return;
+    if (!mounted || gen != _softApGen) {
+      if (res.ok) {
+        unawaited(_softAp.disconnect());
+      }
+      if (gen == _softApGen) {
+        _softApPending = false;
+      }
+      return;
+    }
+    _softApPending = false;
     if (res.ok) {
       _softApHeld = true;
       setState(() {
@@ -323,6 +355,7 @@ class _PairWizardScreenState extends State<PairWizardScreen>
       unawaited(_scan24GhzWifi());
     } else {
       await _releaseSoftAp();
+      if (!mounted) return;
       setState(() {
         _joiningHotspot = false;
         _error = res.message.isNotEmpty
@@ -333,7 +366,8 @@ class _PairWizardScreenState extends State<PairWizardScreen>
   }
 
   Future<void> _scan24GhzWifi() async {
-    if (_scanningWifi || _mode != 'ap') return;
+    if (_scanningWifi || _mode != 'ap' || _step != _PairStep.wifi) return;
+    final gen = ++_wifiScanGen;
     setState(() {
       _scanningWifi = true;
       _wifiScanNote = 'Scanning 2.4 GHz networks from board…';
@@ -341,56 +375,76 @@ class _PairWizardScreenState extends State<PairWizardScreen>
     try {
       var hs = _activeHs;
       if (hs == null) {
+        final phoneLabel = _labelCtrl.text.trim().isEmpty
+            ? 'My Phone'
+            : _labelCtrl.text.trim();
         final started = await _client.pairStartSession(
           baseUrl: _hostCtrl.text.trim(),
           mode: 'ap',
           code: _codeCtrl.text.trim(),
-          phoneLabel: _labelCtrl.text.trim().isEmpty
-              ? 'My Phone'
-              : _labelCtrl.text.trim(),
+          phoneLabel: phoneLabel,
           expectedBoardId: _boardId.isNotEmpty ? _boardId : null,
         );
-        if (started.handshake == null) {
-          if (mounted) {
-            setState(() {
-              _scanningWifi = false;
-              _wifiScanNote =
-                  'Enter your 2.4 GHz Wi-Fi name manually (${started.error ?? 'board unreachable'}).';
-            });
+        if (!mounted || gen != _wifiScanGen || _step != _PairStep.wifi) {
+          if (mounted && gen == _wifiScanGen) {
+            setState(() => _scanningWifi = false);
           }
+          return;
+        }
+        if (started.handshake == null) {
+          setState(() {
+            _scanningWifi = false;
+            _wifiScanNote =
+                'Enter your 2.4 GHz Wi-Fi name manually (${started.error ?? 'board unreachable'}).';
+          });
           return;
         }
         hs = started.handshake!;
         _activeHs = hs;
+        _activeHsLabel = phoneLabel;
         if (hs.hostname.isNotEmpty) _boardHostname = hs.hostname;
         if (hs.apSsid.isNotEmpty) _apSsid = hs.apSsid;
       }
       await _client.sendPairWifiOp(hs, 'scan');
       for (var i = 0; i < 10 && mounted; i++) {
+        if (gen != _wifiScanGen || _step != _PairStep.wifi) {
+          if (gen == _wifiScanGen) setState(() => _scanningWifi = false);
+          return;
+        }
         await Future<void>.delayed(const Duration(milliseconds: 600));
-        final data = await _client.sendPairWifiOp(hs, 'results');
-        final parsed = WifiScanResult.fromJson(data);
-        if (parsed != null && !parsed.scanning) {
-          if (mounted) {
-            setState(() {
-              _scannedNetworks = parsed.networks;
-              _scanningWifi = false;
-              _wifiScanNote = parsed.networks.isEmpty
-                  ? 'No visible 2.4 GHz networks found. Enter SSID manually.'
-                  : 'Tap your 2.4 GHz network below.';
-            });
+        if (!mounted || gen != _wifiScanGen || _step != _PairStep.wifi) {
+          if (mounted && gen == _wifiScanGen) {
+            setState(() => _scanningWifi = false);
           }
           return;
         }
+        final data = await _client.sendPairWifiOp(hs, 'results');
+        if (!mounted || gen != _wifiScanGen || _step != _PairStep.wifi) {
+          if (mounted && gen == _wifiScanGen) {
+            setState(() => _scanningWifi = false);
+          }
+          return;
+        }
+        final parsed = WifiScanResult.fromJson(data);
+        if (parsed != null && !parsed.scanning) {
+          setState(() {
+            _scannedNetworks = parsed.networks;
+            _scanningWifi = false;
+            _wifiScanNote = parsed.networks.isEmpty
+                ? 'No visible 2.4 GHz networks found. Enter SSID manually.'
+                : 'Tap your 2.4 GHz network below.';
+          });
+          return;
+        }
       }
-      if (mounted) {
+      if (mounted && gen == _wifiScanGen) {
         setState(() {
           _scanningWifi = false;
           _wifiScanNote = 'Scan timed out. Enter your 2.4 GHz Wi-Fi name manually.';
         });
       }
     } catch (_) {
-      if (mounted) {
+      if (mounted && gen == _wifiScanGen) {
         setState(() {
           _scanningWifi = false;
           _wifiScanNote =
@@ -409,6 +463,13 @@ class _PairWizardScreenState extends State<PairWizardScreen>
       );
       return;
     }
+    if (_mode == 'lan' && _hostCtrl.text.trim().isEmpty) {
+      setState(() {
+        _advancedOpen = true;
+        _error = 'Enter the board address (.local or LAN IP).';
+      });
+      return;
+    }
     setState(() {
       _movingForward = true;
       _codeCtrl.text = PairingQrPayload.formatCodeGrouped(norm);
@@ -424,11 +485,36 @@ class _PairWizardScreenState extends State<PairWizardScreen>
       setState(() => _error = 'Enter your home Wi-Fi network name.');
       return;
     }
+    _wifiScanGen++;
     setState(() {
+      _scanningWifi = false;
       _movingForward = true;
       _error = null;
       _step = _PairStep.namePhone;
     });
+  }
+
+  void _retryPairing() {
+    if (_mode == 'ap') {
+      _wifiScanGen++;
+      setState(() {
+        _activeHs = null;
+        _activeHsLabel = '';
+        _error = null;
+        if (_apSsid.isNotEmpty) {
+          _movingForward = false;
+          _step = _PairStep.hotspot;
+        } else {
+          _movingForward = false;
+          _step = _PairStep.wifi;
+        }
+      });
+      if (_apSsid.isNotEmpty) {
+        unawaited(_autoJoinHotspot());
+      }
+      return;
+    }
+    unawaited(_startPairing());
   }
 
   Future<void> _startPairing() async {
@@ -458,9 +544,16 @@ class _PairWizardScreenState extends State<PairWizardScreen>
 
     PairingHandshakeResult res;
     try {
+      final phoneLabel = _labelCtrl.text.trim().isEmpty
+          ? 'My Phone'
+          : _labelCtrl.text.trim();
       final prevHs = _activeHs;
+      final prevHsLabel = _activeHsLabel;
       _activeHs = null;
-      if (prevHs != null && _mode == 'ap') {
+      _activeHsLabel = '';
+      final reusePrevHs =
+          prevHs != null && _mode == 'ap' && prevHsLabel == phoneLabel;
+      if (reusePrevHs) {
         res = await _client.pairFinishSession(
           prevHs,
           wifiSsid: _wifiSsidCtrl.text.trim(),
@@ -474,9 +567,7 @@ class _PairWizardScreenState extends State<PairWizardScreen>
             baseUrl: _hostCtrl.text.trim(),
             mode: _mode,
             code: _codeCtrl.text.trim(),
-            phoneLabel: _labelCtrl.text.trim().isEmpty
-                ? 'My Phone'
-                : _labelCtrl.text.trim(),
+            phoneLabel: phoneLabel,
             expectedBoardId: _boardId.isNotEmpty ? _boardId : null,
             wifiSsid: _wifiSsidCtrl.text.trim(),
             wifiPassword: _wifiPassCtrl.text,
@@ -488,9 +579,7 @@ class _PairWizardScreenState extends State<PairWizardScreen>
           baseUrl: _hostCtrl.text.trim(),
           mode: _mode,
           code: _codeCtrl.text.trim(),
-          phoneLabel: _labelCtrl.text.trim().isEmpty
-              ? 'My Phone'
-              : _labelCtrl.text.trim(),
+          phoneLabel: phoneLabel,
           expectedBoardId: _boardId.isNotEmpty ? _boardId : null,
           wifiSsid: _mode == 'ap' ? _wifiSsidCtrl.text.trim() : null,
           wifiPassword: _mode == 'ap' ? _wifiPassCtrl.text : null,
@@ -501,7 +590,7 @@ class _PairWizardScreenState extends State<PairWizardScreen>
       res = PairingHandshakeResult(
         ok: false,
         error:
-            'Could not finish pairing ($e). Stay connected to the board hotspot and tap Retry pairing.',
+            'Could not finish pairing ($e). Tap Retry pairing to reconnect and try again.',
       );
     } finally {
       // Release SoftAP immediately after pairing finishes or fails so Android
@@ -1227,9 +1316,11 @@ class _PairWizardScreenState extends State<PairWizardScreen>
             border: Border.all(color: c.accent),
           ),
           child: Text(
-            _apPassword.isNotEmpty
-                ? 'QR loaded. Join hotspot "$_apSsid" before finishing setup.'
-                : 'QR loaded. Make sure your phone is on "$_apSsid" before continuing.',
+            _softApHeld && _apSsid.isNotEmpty
+                ? 'Connected to "$_apSsid". Choose your home 2.4 GHz Wi-Fi below.'
+                : (_apPassword.isNotEmpty
+                      ? 'QR loaded. Join hotspot "$_apSsid" before finishing setup.'
+                      : 'QR loaded. Make sure your phone is on "$_apSsid" before continuing.'),
             style: TextStyle(fontSize: 12.5, height: 1.4, color: c.ink),
           ),
         ),
@@ -1601,12 +1692,14 @@ class _PairWizardScreenState extends State<PairWizardScreen>
             const SizedBox(height: 10),
             Text(
               _mode == 'ap'
-                  ? 'Your board has not been changed. If Wi-Fi failed earlier, rejoin "$_apSsid" before retrying.'
+                  ? (_apSsid.isNotEmpty
+                        ? 'Your board has not been changed. Tap Retry pairing to reconnect to "$_apSsid" and try again.'
+                        : 'Your board has not been changed. Make sure your phone is connected to the board setup hotspot before retrying.')
                   : 'Check that the pairing window on your first phone is still open before retrying.',
               style: TextStyle(fontSize: 12.5, height: 1.45, color: c.ink3),
             ),
             const SizedBox(height: 14),
-            _PrimaryButton(label: 'Retry pairing', onPressed: _startPairing),
+            _PrimaryButton(label: 'Retry pairing', onPressed: _retryPairing),
             const SizedBox(height: 9),
             Row(
               children: <Widget>[

@@ -42,18 +42,18 @@
 
 ## What is Ryvo?
 
-Ryvo is a local-first ESP32 room controller built with **ESPHome 2026.6.5** (ESP-IDF 5.5.4) and a native **Flutter Android app** (`app/`, package `com.iamaritrasaha.ryvo`, version `1.1.0+12`).
+Ryvo is a local-first ESP32 room controller built with **ESPHome 2026.6.5** (ESP-IDF 5.5.4) and a native **Flutter Android app** (`app/`, package `com.iamaritrasaha.ryvo`, version `1.1.0+16`).
 
-In the paired-only product build (`firmware/nodes/ryvo-room1-public.yaml`), each board ships with a unique per-board ID, setup code, hotspot name (`ryvo-<id6>-setup`), and hostname (`ryvo-<id6>.local`). The Android app and firmware communicate exclusively over mutually authenticated, AES-256-GCM encrypted `/ryvo/v1/*` endpoints.
+In the paired-only product build (`firmware/nodes/ryvo-room1-public.yaml`), each board ships with a unique per-board ID, setup code, hotspot name (`ryvo-<id6>-setup`), and hostname (`ryvo-<id6>.local`). The Android app and firmware communicate exclusively over mutually authenticated, AES-256-GCM encrypted `/ryvo/v1/*` endpoints served by a dedicated ESP-IDF HTTP server (`16 KB` task stack, `CONFIG_LWIP_MAX_SOCKETS=16`).
 
-> **Release status:** Signed firmware `v1.1.0` is published at [GitHub Releases](https://github.com/iamaritrasaha/ryvo/releases/tag/v1.1.0) (`manifest.json` + `ryvo-room1.ota.bin`). Signed Android APK and AAB artifacts (`1.1.0+12`) are built locally with the golden-yellow launcher icon; the Play Store listing kit is ready in [store/LISTING.md](store/LISTING.md). Legacy Basic Auth firmware remains in Git while end-to-end phone onboarding checks finish.
+> **Release status:** End-to-end Wi-Fi QR pairing and encrypted LAN reconnect are proven on real hardware (`ESP32-D0WD-V3` rev `3.1`, board `ryvo-7d2106`). Signed firmware `v1.1.0` (`16 KB` `httpd` stack, exact HTTP status codes) is live at [GitHub Releases](https://github.com/iamaritrasaha/ryvo/releases/tag/v1.1.0). The latest post-audit firmware and Android app (`1.1.0+16`) are built, signed, and verified locally; the Play Store listing kit is ready in [store/LISTING.md](store/LISTING.md). Legacy Basic Auth firmware remains in Git until Stage 7/8 finishes.
 
 ## Features
 
 ### Wi-Fi QR onboarding (no Bluetooth, no PC)
 - Open Ryvo, tap **Add device**, and scan the printed A7 setup card (manual typed code and hotspot fallbacks included).
-- Joins the board's unique 2.4 GHz hotspot (`ryvo-<id6>-setup`), scans 2.4 GHz networks over an encrypted handshake, pairs with P-256 ECDH, finds `ryvo-<id6>.local`, and lets you name your room and switches.
-- Resumable if interrupted after pairing, and reconnects your phone to home Wi-Fi if setup is cancelled or closed.
+- Joins the board's unique 2.4 GHz hotspot (`ryvo-<id6>-setup`), scans 2.4 GHz networks over an encrypted handshake, pairs with P-256 ECDH, finds `ryvo-<id6>.local` (with strict `_ryvo._tcp` NSD and RFC1918 `/24` port-80 probe fallbacks, cryptographically verified by `board_id` and `board_proof`), and lets you name your room and switches.
+- Resumable if interrupted after pairing, cancels pending hotspot joins safely on Back or close, retries by rejoining the setup hotspot automatically, and reconnects your phone to home Wi-Fi when setup finishes or cancels.
 - Hold the onboard **BOOT** button (`GPIO0`) for **10 seconds** to wipe pairings and Wi-Fi while keeping the printed card's code, hotspot password, and room/LED settings intact.
 
 ### Room Plate, Relay LEDs & automation
@@ -70,10 +70,10 @@ In the paired-only product build (`firmware/nodes/ryvo-room1-public.yaml`), each
 - Supports local memory (refuses passwords/keys/OTPs), native Android TTS/STT, and optional Gemini chat/TTS using your own API key stored in Android Keystore.
 
 ### Security & signed OTA updates
-- **Paired encryption:** P-256 ECDH pairing, HKDF-SHA256 session keys, AES-256-GCM body encryption, and strictly increasing per-session replay counters on `/ryvo/v1/*` (web control page, Basic Auth, native API, and native OTA are disabled in `ryvo-room1-public.yaml`).
-- **Signed firmware (ESP32 rev 3.0+):** RSA-3072 signature verification on update, embedded `RYMT` metadata (`project_name` + `version`) at offset `288`, strict semver anti-downgrade (anti-rollback eFuses stay off), and automatic bootloader rollback on failed boot (`boot_is_good_after: 1min`).
-- **One-tap app updates:** Checks `https://github.com/iamaritrasaha/ryvo/releases/latest/download/manifest.json` over verified HTTPS, displays release notes, shows progress, and confirms the new version after reboot.
-- **Factory provisioning tool:** [tools/factory_provision.py](tools/factory_provision.py) defaults to dry run, refuses chip revisions below `3.0`, signs and verifies before flashing, protects already-set-up boards with verified full-flash backups and double confirmation, runs the unclaimed USB-serial RGB LED test (`RYVO_FACTORY_LED_TEST <id6>`, zero HTTP surface, never switches relays), verifies the rendered A7 card PNG pixels with [tools/qr_verify.py](tools/qr_verify.py), and parses the decoded QR with the app's own `PairingQrPayload.tryParse`.
+- **Paired encryption & reliability:** P-256 ECDH pairing, HKDF-SHA256 session keys, AES-256-GCM body encryption, monotonic per-session SSE nonces, serialized client request sequencing, strictly increasing replay counters, and a deadlock-free main-loop command/state pipeline on `/ryvo/v1/*` (web control page, Basic Auth, native API, and native OTA are disabled in `ryvo-room1-public.yaml`).
+- **Signed firmware (ESP32 rev 3.0+):** RSA-3072 signature verification on update, embedded `RYMT` metadata (`project_name` + `version`) at offset `288`, strict semver anti-downgrade (anti-rollback eFuses stay off), strict `chipFamily: "ESP32"` manifest parsing, HTTPS-only 302 redirect handling for GitHub Releases, partition-bounded OTA uploads, and automatic bootloader rollback on failed boot (`boot_is_good_after: 1min`).
+- **One-tap app updates:** Checks `https://github.com/iamaritrasaha/ryvo/releases/latest/download/manifest.json` over verified HTTPS (following HTTPS-only redirects), displays release notes, shows progress, guards against concurrent upload/download races, and confirms the new version after reboot.
+- **Factory provisioning tool:** [tools/factory_provision.py](tools/factory_provision.py) defaults to dry run, refuses chip revisions below `3.0`, signs and verifies before flashing, protects already-set-up boards with verified full-flash backups and double confirmation, runs the unclaimed USB-serial RGB LED test (`RYVO_FACTORY_LED_TEST <id6>`, zero HTTP surface, never switches relays), prevents `--skip-led-test` from emitting a green `PASSED` card without `--pending-led`, verifies the rendered A7 card PNG pixels with [tools/qr_verify.py](tools/qr_verify.py), and parses the decoded QR with the app's own `PairingQrPayload.tryParse`.
 
 ## Hardware & wiring (Room 1)
 
@@ -159,10 +159,10 @@ Release signing credentials live outside the repository (`RYVO_KEY_PROPERTIES` e
 ```text
 ryvo/
 ├── .github/workflows/release.yml   # Manual draft/test signed release workflow (until Stage 7 finishes)
-├── app/                            # Flutter Android app (com.iamaritrasaha.ryvo, v1.1.0+12)
+├── app/                            # Flutter Android app (com.iamaritrasaha.ryvo, v1.1.0+16)
 │   ├── android/                    # Manifest, SoftAP/crypto/NSD/TTS/STT/SAF, yellow launcher icons
 │   ├── lib/                        # core, data, june, state, ui (QR wizard, Room Plate, Settings, OTA)
-│   ├── test/                       # 149 unit and widget tests
+│   ├── test/                       # 159 unit and widget tests
 │   └── tool/                       # Dart QR encoder helper & PairingQrPayload verifier test
 ├── docs/                           # Architecture, Room 1 wiring SVGs, API and OTA design notes
 ├── firmware/

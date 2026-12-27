@@ -15,7 +15,7 @@ class WifiSignalQuality {
   final int bars;
 
   static WifiSignalQuality fromRssi(int? rssi) {
-    if (rssi == null || rssi <= -127) return const WifiSignalQuality('—', 0);
+    if (rssi == null || rssi <= -127) return const WifiSignalQuality('--', 0);
     if (rssi >= -55) return const WifiSignalQuality('Strong', 4);
     if (rssi >= -67) return const WifiSignalQuality('Good', 3);
     if (rssi >= -78) return const WifiSignalQuality('Fair', 2);

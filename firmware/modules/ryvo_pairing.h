@@ -17,8 +17,8 @@
 //     counter (in RAM -> zero NVS wear, reboot invalidates all sessions).
 //   - Traffic: AES-256-GCM authenticated encryption bound to method, path,
 //     session_id, direction ('C'/'R'/'E'), and seq.
-//   - Reset: hold onboard BOOT button (GPIO0) for 10 s for full factory
-//     reset (wipes pairing + Wi-Fi, rotates setup_code & SoftAP password).
+//   - Reset: hold onboard BOOT button (GPIO0) for 10 s to reset pairing
+//     & Wi-Fi (keeps board_id, setup_code & SoftAP password so card stays valid).
 // =====================================================================
 
 #if defined(USE_ESP32) && defined(RYVO_PAIRED_ONLY)
@@ -63,6 +63,7 @@ static constexpr uint32_t PR_HASH = 0x52595052u;     // "RYPR"
 static constexpr uint16_t REC_VER = 1;
 static constexpr size_t MAX_PHONE_SLOTS = 4;
 static constexpr size_t MAX_SESSIONS = 6;
+static constexpr size_t MAX_UNVERIFIED_SESSIONS = 2;
 static constexpr uint32_t SESSION_TTL_MS = 15u * 60u * 1000u;
 static constexpr uint32_t PAIR_WINDOW_MS = 120u * 1000u;
 static constexpr uint32_t PAIR_HANDSHAKE_TTL_MS = 90u * 1000u;
@@ -318,7 +319,16 @@ inline bool json_get_string(const std::string &json, const char *key, std::strin
         case 'u': {
           if (i + 4 > json.size()) return false;
           unsigned int cp = 0;
-          if (sscanf(json.c_str() + i, "%4x", &cp) != 1) return false;
+          for (int d = 0; d < 4; d++) {
+            const char hc = json[i + d];
+            unsigned int nib = 0;
+            if (hc >= '0' && hc <= '9') nib = static_cast<unsigned int>(hc - '0');
+            else if (hc >= 'a' && hc <= 'f') nib = static_cast<unsigned int>(hc - 'a' + 10);
+            else if (hc >= 'A' && hc <= 'F') nib = static_cast<unsigned int>(hc - 'A' + 10);
+            else return false;
+            cp = (cp << 4) | nib;
+          }
+          if (cp == 0) return false;
           i += 4;
           if (cp < 0x80) {
             out.push_back(static_cast<char>(cp));
@@ -721,16 +731,10 @@ class PairingManager {
     return this->active_phone_count_locked_();
   }
 
-  static bool is_softap_client(httpd_req_t *req) {
-    if (req == nullptr) return false;
-    const int fd = httpd_req_to_sockfd(req);
-    if (fd < 0) return false;
-    struct sockaddr_storage addr{};
-    socklen_t len = sizeof(addr);
-    if (getpeername(fd, reinterpret_cast<struct sockaddr *>(&addr), &len) != 0) return false;
-    uint32_t ip_be = 0;
+  static bool extract_ipv4_be_(const struct sockaddr_storage &addr, uint32_t &ip_be) {
     if (addr.ss_family == AF_INET) {
       ip_be = reinterpret_cast<const struct sockaddr_in *>(&addr)->sin_addr.s_addr;
+      return true;
 #if defined(LWIP_IPV6) && LWIP_IPV6
     } else if (addr.ss_family == AF_INET6) {
       const auto *bytes = reinterpret_cast<const struct sockaddr_in6 *>(&addr)->sin6_addr.s6_addr;
@@ -739,12 +743,38 @@ class PairingManager {
                              bytes[8] == 0 && bytes[9] == 0 && bytes[10] == 0xFF && bytes[11] == 0xFF;
       if (!v4_mapped) return false;
       memcpy(&ip_be, bytes + 12, 4);
+      return true;
 #endif
-    } else {
-      return false;
     }
+    return false;
+  }
+
+  static bool is_softap_client(httpd_req_t *req) {
+    if (req == nullptr) return false;
+    const int fd = httpd_req_to_sockfd(req);
+    if (fd < 0) return false;
+    struct sockaddr_storage addr{};
+    socklen_t len = sizeof(addr);
+    if (getpeername(fd, reinterpret_cast<struct sockaddr *>(&addr), &len) != 0) return false;
+    uint32_t ip_be = 0;
+    if (!extract_ipv4_be_(addr, ip_be)) return false;
     const uint8_t *oct = reinterpret_cast<const uint8_t *>(&ip_be);
-    return oct[0] == 192 && oct[1] == 168 && oct[2] == 4;
+    if (!(oct[0] == 192 && oct[1] == 168 && oct[2] == 4)) return false;
+
+    struct sockaddr_storage local{};
+    socklen_t local_len = sizeof(local);
+    if (getsockname(fd, reinterpret_cast<struct sockaddr *>(&local), &local_len) != 0) return false;
+    uint32_t local_ip_be = 0;
+    if (!extract_ipv4_be_(local, local_ip_be)) return false;
+    esp_netif_t *ap_netif = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+    if (ap_netif != nullptr) {
+      esp_netif_ip_info_t ip_info{};
+      if (esp_netif_get_ip_info(ap_netif, &ip_info) != ESP_OK || ip_info.ip.addr == 0) {
+        return false;
+      }
+      if (local_ip_be != ip_info.ip.addr) return false;
+    }
+    return true;
   }
 
   // Open a one-time 120 s LAN pairing window for a second phone.
@@ -786,31 +816,39 @@ class PairingManager {
   }
 
   bool revoke_phone(uint8_t key_id, uint8_t caller_key_id, std::string &err_out) {
-    std::lock_guard<std::mutex> lock(this->mu_);
-    if (key_id < 1 || key_id > MAX_PHONE_SLOTS) {
-      err_out = "invalid_key_id";
-      return false;
-    }
-    auto &slot = this->phones_.slots[key_id - 1];
-    if (!slot.active) {
-      err_out = "not_found";
-      return false;
-    }
-    if (this->active_phone_count_locked_() <= 1 && key_id == caller_key_id) {
-      err_out = "last_phone";
-      return false;
-    }
-    wipe(&slot, sizeof(slot));
-    if (!this->save_phones_locked_()) {
-      err_out = "storage_error";
-      return false;
-    }
-    for (auto &sess : this->sessions_) {
-      if (sess.used && sess.key_id == key_id) {
-        wipe(&sess, sizeof(sess));
+    void (*revoked_cb)(uint8_t) = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(this->mu_);
+      if (key_id < 1 || key_id > MAX_PHONE_SLOTS) {
+        err_out = "invalid_key_id";
+        return false;
       }
+      auto &slot = this->phones_.slots[key_id - 1];
+      if (!slot.active) {
+        err_out = "not_found";
+        return false;
+      }
+      if (this->active_phone_count_locked_() <= 1 && key_id == caller_key_id) {
+        err_out = "last_phone";
+        return false;
+      }
+      PhoneSlot backup = slot;
+      wipe(&slot, sizeof(slot));
+      if (!this->save_phones_locked_()) {
+        slot = backup;
+        wipe(&backup, sizeof(backup));
+        err_out = "storage_error";
+        return false;
+      }
+      wipe(&backup, sizeof(backup));
+      for (auto &sess : this->sessions_) {
+        if (sess.used && sess.key_id == key_id) {
+          wipe(&sess, sizeof(sess));
+        }
+      }
+      revoked_cb = this->revoked_cb_;
     }
-    if (this->revoked_cb_ != nullptr) this->revoked_cb_(key_id);
+    if (revoked_cb != nullptr) revoked_cb(key_id);
     ESP_LOGI(TAG, "Revoked paired phone slot %u", static_cast<unsigned>(key_id));
     return true;
   }
@@ -869,7 +907,8 @@ class PairingManager {
       return false;
     }
 
-    if (this->has_handshake_ && this->handshake_waiting_wifi_) {
+    if (this->has_handshake_ &&
+        (this->handshake_waiting_wifi_ || static_cast<int32_t>(now - this->handshake_expires_ms_) < 0)) {
       http_code = 409;
       resp_json = "{\"ok\":false,\"error\":\"busy\"}";
       wipe(active_code.data(), active_code.size());
@@ -1186,19 +1225,41 @@ class PairingManager {
       return false;
     }
 
-    // Reuse oldest/expired slot if table is full.
-    size_t idx = 0;
-    uint32_t oldest_touch = UINT32_MAX;
+    // Cap unverified sessions so unauthenticated auth/hello floods never evict verified sessions.
+    int free_idx = -1;
+    size_t unverified_count = 0;
+    int oldest_unver_idx = -1;
+    uint32_t oldest_unver_touch = 0;
     for (size_t i = 0; i < MAX_SESSIONS; i++) {
-      if (!this->sessions_[i].used ||
-          static_cast<int32_t>(now - this->sessions_[i].expires_ms) >= 0) {
-        idx = i;
-        break;
+      auto &cand = this->sessions_[i];
+      if (!cand.used) {
+        if (free_idx < 0) free_idx = static_cast<int>(i);
+        continue;
       }
-      if (this->sessions_[i].last_touch_ms < oldest_touch) {
-        oldest_touch = this->sessions_[i].last_touch_ms;
-        idx = i;
+      if (static_cast<int32_t>(now - cand.expires_ms) >= 0) {
+        wipe(&cand, sizeof(cand));
+        if (free_idx < 0) free_idx = static_cast<int>(i);
+        continue;
       }
+      if (!cand.verified) {
+        unverified_count++;
+        if (oldest_unver_idx < 0 || static_cast<int32_t>(cand.last_touch_ms - oldest_unver_touch) < 0) {
+          oldest_unver_touch = cand.last_touch_ms;
+          oldest_unver_idx = static_cast<int>(i);
+        }
+      }
+    }
+    int idx = -1;
+    if (unverified_count >= MAX_UNVERIFIED_SESSIONS && oldest_unver_idx >= 0) {
+      idx = oldest_unver_idx;
+    } else if (free_idx >= 0) {
+      idx = free_idx;
+    } else if (oldest_unver_idx >= 0) {
+      idx = oldest_unver_idx;
+    } else {
+      http_code = 503;
+      resp_json = "{\"ok\":false,\"error\":\"sessions_full\"}";
+      return false;
     }
 
     uint8_t sid8[8]{};
@@ -1282,6 +1343,7 @@ class PairingManager {
     if (!ct_equal(sig, expect, 32)) return false;
 
     s->last_seq = seq;
+    s->verified = true;
     s->last_touch_ms = now;
     snap_out.valid = true;
     snap_out.key_id = s->key_id;
@@ -1310,6 +1372,7 @@ class PairingManager {
     if (!aead_decrypt(s->s_key, nonce, aad, ct.data(), ct.size(), pt)) return false;
 
     s->last_seq = seq;
+    s->verified = true;
     s->last_touch_ms = now;
     pt_out.assign(reinterpret_cast<const char *>(pt.data()), pt.size());
     if (!pt.empty()) wipe(pt.data(), pt.size());
@@ -1325,6 +1388,15 @@ class PairingManager {
     std::lock_guard<std::mutex> lock(this->mu_);
     Session *s = this->find_session_locked_(sid8, now);
     return s != nullptr && s->key_id == key_id;
+  }
+
+  bool alloc_sse_seq(const uint8_t sid8[8], uint8_t key_id, uint64_t &seq_out) {
+    const uint32_t now = esphome::millis();
+    std::lock_guard<std::mutex> lock(this->mu_);
+    Session *s = this->find_session_locked_(sid8, now);
+    if (s == nullptr || s->key_id != key_id || s->next_sse_seq == UINT64_MAX) return false;
+    seq_out = ++s->next_sse_seq;
+    return true;
   }
 
   static bool encrypt_response(const SessionSnapshot &snap, const std::string &path, uint64_t seq, int status_code,
@@ -1377,10 +1449,12 @@ class PairingManager {
 
   struct Session {
     bool used{false};
+    bool verified{false};
     uint8_t key_id{0};
     uint8_t sid8[8]{};
     uint8_t s_key[32]{};
     uint64_t last_seq{0};
+    uint64_t next_sse_seq{0};
     uint32_t last_touch_ms{0};
     uint32_t expires_ms{0};
   };

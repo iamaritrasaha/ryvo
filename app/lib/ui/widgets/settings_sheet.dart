@@ -836,13 +836,13 @@ class _RyvoSettingsSheetState extends State<RyvoSettingsSheet> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           if (st != null) ...<Widget>[
-            _MiniInfo('Network', st.ssid.isNotEmpty ? st.ssid : '—'),
-            _MiniInfo('IP', st.ip.isNotEmpty ? st.ip : '—', mono: true),
+            _MiniInfo('Network', st.ssid.isNotEmpty ? st.ssid : '--'),
+            _MiniInfo('IP', st.ip.isNotEmpty ? st.ip : '--', mono: true),
             _MiniInfo(
               'Signal',
               st.rssi != null
                   ? '${st.rssi} dBm (${WifiSignalQuality.fromRssi(st.rssi).label})'
-                  : '—',
+                  : '--',
               mono: true,
             ),
             _MiniInfo('Saved cred', st.credSource, mono: true),

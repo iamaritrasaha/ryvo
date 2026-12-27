@@ -94,6 +94,7 @@ class RyvoRoomController extends ChangeNotifier {
   int _confirmPollEpoch = 0;
   final List<_StateWaiter> _waiters = <_StateWaiter>[];
   Future<void> _timerQueue = Future<void>.value();
+  Future<void> _relayLedQueue = Future<void>.value();
 
   RoomState get state => _state;
   String? get errorMessage => _errorMessage;
@@ -145,6 +146,19 @@ class RyvoRoomController extends ChangeNotifier {
   Future<ActionResult> _runTimerOp(Future<ActionResult> Function() op) {
     final completer = Completer<ActionResult>();
     _timerQueue = _timerQueue.then((_) async {
+      try {
+        completer.complete(await op());
+      } catch (e) {
+        completer.complete(ActionResult(ok: false, message: '$e'));
+      }
+    });
+    return completer.future;
+  }
+
+  /// Serializes Relay LED writes so rapid taps never overwrite each other.
+  Future<ActionResult> _runRelayLedOp(Future<ActionResult> Function() op) {
+    final completer = Completer<ActionResult>();
+    _relayLedQueue = _relayLedQueue.then((_) async {
       try {
         completer.complete(await op());
       } catch (e) {
@@ -770,7 +784,7 @@ class RyvoRoomController extends ChangeNotifier {
           predicate: (s) {
             final rs = s.routineStatus;
             final routinesStopped =
-                rs == null || (!rs.isRunning && rs.queuedCount == 0);
+                rs != null && !rs.isRunning && rs.queuedCount == 0;
             final allOff = s.relays.every((r) => r == false);
             return routinesStopped && allOff;
           },
@@ -778,7 +792,7 @@ class RyvoRoomController extends ChangeNotifier {
         if (!confirmed) {
           final rs = _state.routineStatus;
           final routinesStopped =
-              rs == null || (!rs.isRunning && rs.queuedCount == 0);
+              rs != null && !rs.isRunning && rs.queuedCount == 0;
           final failed = <String>[
             for (var i = 0; i < RyvoConstants.switchCount; i++)
               if (_state.relays[i] != false) _state.names[i],
@@ -1498,59 +1512,60 @@ class RyvoRoomController extends ChangeNotifier {
   ///
   /// No optimistic flip: displayed state changes only when the board's
   /// readback confirms it (controller safety rule 4).
-  Future<ActionResult> setRelayLedSync({required bool on}) async {
-    if (!_hasTransport) {
-      return const ActionResult(ok: false, message: 'Not connected to Ryvo.');
-    }
-    final alreadyMatches = _state.relayLed?.sync == on;
-    try {
-      if (_usePaired) {
-        await _pairedSendCmd(
-          'set_relay_led_sync',
-          <String, dynamic>{'state': on},
-        );
-      } else {
-        await session.api.postSwitchAction(
-          baseUrl: _baseUrl!,
-          username: _username,
-          password: _password!,
-          entityName: RyvoConstants.entityRelayLedSync,
-          action: on ? 'turn_on' : 'turn_off',
-        );
-      }
-      final confirmed = await _confirmEntity(
-        domain: 'switch',
-        entityName: RyvoConstants.entityRelayLedSync,
-        predicate: (s) => s.relayLed?.sync == on,
-        requireFresh: alreadyMatches,
-      );
-      if (!confirmed) {
-        final msg =
-            'Board did not confirm Relay LED Sync ${on ? 'ON' : 'OFF'}.';
-        _setError(msg);
-        return ActionResult(ok: false, message: msg);
-      }
-      clearError();
-      _setNotice('Confirmed Relay LED Sync ${on ? 'ON' : 'OFF'}');
-      return const ActionResult(ok: true);
-    } on RyvoApiException catch (e) {
-      if (e.kind == RyvoAuthErrorKind.invalidCredentials) {
-        _handleUnauthorized();
-      }
-      final msg = 'Could not update Relay LED Sync: ${e.message}';
-      _setError(msg);
-      return ActionResult(ok: false, message: msg);
-    }
-  }
+  Future<ActionResult> setRelayLedSync({required bool on}) =>
+      _runRelayLedOp(() async {
+        if (!_hasTransport) {
+          return const ActionResult(ok: false, message: 'Not connected to Ryvo.');
+        }
+        final alreadyMatches = _state.relayLed?.sync == on;
+        try {
+          if (_usePaired) {
+            await _pairedSendCmd(
+              'set_relay_led_sync',
+              <String, dynamic>{'state': on},
+            );
+          } else {
+            await session.api.postSwitchAction(
+              baseUrl: _baseUrl!,
+              username: _username,
+              password: _password!,
+              entityName: RyvoConstants.entityRelayLedSync,
+              action: on ? 'turn_on' : 'turn_off',
+            );
+          }
+          final confirmed = await _confirmEntity(
+            domain: 'switch',
+            entityName: RyvoConstants.entityRelayLedSync,
+            predicate: (s) => s.relayLed?.sync == on,
+            requireFresh: alreadyMatches,
+          );
+          if (!confirmed) {
+            final msg =
+                'Board did not confirm Relay LED Sync ${on ? 'ON' : 'OFF'}.';
+            _setError(msg);
+            return ActionResult(ok: false, message: msg);
+          }
+          clearError();
+          _setNotice('Confirmed Relay LED Sync ${on ? 'ON' : 'OFF'}');
+          return const ActionResult(ok: true);
+        } on RyvoApiException catch (e) {
+          if (e.kind == RyvoAuthErrorKind.invalidCredentials) {
+            _handleUnauthorized();
+          }
+          final msg = 'Could not update Relay LED Sync: ${e.message}';
+          _setError(msg);
+          return ActionResult(ok: false, message: msg);
+        }
+      });
 
   /// Sets global LED brightness in percent (0-100).
-  Future<ActionResult> setRelayLedBrightness(int value) async {
-    return _setRelayLedNumber(
+  Future<ActionResult> setRelayLedBrightness(int value) => _runRelayLedOp(
+    () => _setRelayLedNumber(
       entityName: RyvoConstants.entityRelayLedBrightness,
       value: value.clamp(0, RyvoConstants.relayLedBrightnessMax),
       stateOf: (led) => led?.brightness,
-    );
-  }
+    ),
+  );
 
   /// Enables or disables one relay's LED mapping (bit in the map mask).
   ///
@@ -1560,7 +1575,7 @@ class RyvoRoomController extends ChangeNotifier {
   Future<ActionResult> setRelayLedEnabled(
     int channel, {
     required bool enabled,
-  }) async {
+  }) => _runRelayLedOp(() async {
     if (channel < 0 || channel >= RyvoConstants.switchCount) {
       return const ActionResult(ok: false, message: 'Invalid LED channel.');
     }
@@ -1604,24 +1619,28 @@ class RyvoRoomController extends ChangeNotifier {
     final next = enabled
         ? (mask | (1 << channel)) & 0xFF
         : (mask & ~(1 << channel)) & 0xFF;
-    return setRelayLedMap(next);
-  }
+    return _setRelayLedNumber(
+      entityName: RyvoConstants.entityRelayLedMap,
+      value: next.clamp(0, 255),
+      stateOf: (led) => led?.mapMask,
+    );
+  });
 
   /// Writes the whole per-LED mapping mask (bit N = LED N+1 enabled).
-  Future<ActionResult> setRelayLedMap(int mask) {
-    return _setRelayLedNumber(
+  Future<ActionResult> setRelayLedMap(int mask) => _runRelayLedOp(
+    () => _setRelayLedNumber(
       entityName: RyvoConstants.entityRelayLedMap,
       value: mask.clamp(0, 255),
       stateOf: (led) => led?.mapMask,
-    );
-  }
+    ),
+  );
 
   /// Sets one LED's ON or OFF colour, packed 0x00RRGGBB.
   Future<ActionResult> setRelayLedColor(
     int channel, {
     required bool on,
     required int rgb,
-  }) async {
+  }) => _runRelayLedOp(() async {
     if (channel < 0 || channel >= RyvoConstants.switchCount) {
       return const ActionResult(ok: false, message: 'Invalid LED channel.');
     }
@@ -1630,7 +1649,7 @@ class RyvoRoomController extends ChangeNotifier {
       value: rgb.clamp(0, RyvoConstants.relayLedColorMax),
       stateOf: (led) => on ? led?.onColors[channel] : led?.offColors[channel],
     );
-  }
+  });
 
   /// Shared write path: authenticated POST, board-confirmed readback,
   /// honest failure reporting. No optimistic state mutation.
@@ -1801,6 +1820,7 @@ class RyvoRoomController extends ChangeNotifier {
         _setError(msg);
         return const ActionResult(ok: false, message: msg);
       }
+      await session.updateDeviceName(clean);
       clearError();
       _setNotice('Saved room name "$clean"');
       return const ActionResult(ok: true);
@@ -1960,7 +1980,7 @@ class RyvoRoomController extends ChangeNotifier {
 
   /// Waits for SSE `state` OR follow-up `GET` readback to match `predicate`.
   ///
-  /// When [requireFresh] is true, never short-circuits on cached state —
+  /// When [requireFresh] is true, never short-circuits on cached state:
   /// always performs a fresh `GET` readback (while still accepting a live
   /// SSE state event that arrives during the wait).
   Future<bool> _confirmEntity({
@@ -1980,7 +2000,7 @@ class RyvoRoomController extends ChangeNotifier {
       while (!waiter.completer.isCompleted &&
           !_disposed &&
           DateTime.now().isBefore(deadline) &&
-          myEpoch <= _confirmPollEpoch) {
+          myEpoch == _confirmPollEpoch) {
         if (!first || !requireFresh) {
           await Future<void>.delayed(const Duration(milliseconds: 220));
         }

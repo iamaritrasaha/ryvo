@@ -376,7 +376,7 @@ typedef UploadInvoker = Future<OtaUploadResult> Function({
   required void Function(int sent, int total) onProgress,
 });
 
-/// State machine mirroring `55_update_ui.js` — never claims `Updated` before
+/// State machine mirroring `55_update_ui.js`: never claims `Updated` before
 /// reconnecting and confirming `current_version` from `/update/Firmware%20Update?detail=all`.
 class RyvoOtaController extends ChangeNotifier {
   RyvoOtaController({
@@ -423,9 +423,9 @@ class RyvoOtaController extends ChangeNotifier {
   String _headline = 'Check for updates';
   String _description = 'Checks automatically when connected, or tap below.';
   String _leftLabel = 'Installed';
-  String _leftValue = '—';
+  String _leftValue = '--';
   String _rightLabel = 'Latest';
-  String _rightValue = '—';
+  String _rightValue = '--';
   String _errRaw = '';
   String _errHint = '';
   double? _barPct;
@@ -613,7 +613,9 @@ class RyvoOtaController extends ChangeNotifier {
         _renderStatus(info, aux.statusText);
       }
     } catch (_) {
-      _renderStatus(const OtaStatusInfo(state: RyvoOtaMeta.stateUnknown), '');
+      if (_phase != OtaPhase.available && _phase != OtaPhase.failed) {
+        _renderStatus(const OtaStatusInfo(state: RyvoOtaMeta.stateUnknown), '');
+      }
     }
   }
 
@@ -636,9 +638,9 @@ class RyvoOtaController extends ChangeNotifier {
             ? '${info.title.isNotEmpty ? '${info.title} · ' : ''}Version ${info.latestVersion} is ready to install.'
             : 'A newer firmware version is ready to install.';
         _leftLabel = 'Installed';
-        _leftValue = info.currentVersion.isNotEmpty ? info.currentVersion : '—';
+        _leftValue = info.currentVersion.isNotEmpty ? info.currentVersion : '--';
         _rightLabel = 'Available';
-        _rightValue = info.latestVersion.isNotEmpty ? info.latestVersion : '—';
+        _rightValue = info.latestVersion.isNotEmpty ? info.latestVersion : '--';
         if (devErr != null) {
           _errRaw = 'Last reported status: ${devErr.raw}';
           _errHint = devErr.hint;
@@ -650,7 +652,7 @@ class RyvoOtaController extends ChangeNotifier {
         _description =
             'Ryvo is running the latest version from the last check.';
         _leftLabel = 'Installed';
-        _leftValue = info.currentVersion.isNotEmpty ? info.currentVersion : '—';
+        _leftValue = info.currentVersion.isNotEmpty ? info.currentVersion : '--';
         _rightLabel = 'Latest';
         _rightValue = info.latestVersion.isNotEmpty
             ? info.latestVersion
@@ -661,9 +663,9 @@ class RyvoOtaController extends ChangeNotifier {
         _headline = 'Update in progress';
         _description = 'Ryvo reported that an update is currently installing.';
         _leftLabel = 'Installed';
-        _leftValue = info.currentVersion.isNotEmpty ? info.currentVersion : '—';
+        _leftValue = info.currentVersion.isNotEmpty ? info.currentVersion : '--';
         _rightLabel = 'Target';
-        _rightValue = info.latestVersion.isNotEmpty ? info.latestVersion : '—';
+        _rightValue = info.latestVersion.isNotEmpty ? info.latestVersion : '--';
         _showBar = true;
         _barIndeterminate = true;
         _barPct = null;
@@ -674,12 +676,11 @@ class RyvoOtaController extends ChangeNotifier {
         _phase = OtaPhase.idle;
         _badge = 'Not checked';
         _headline = 'Check for updates';
-        _description =
-            'Manual check only. Ryvo never checks in the background.';
+        _description = 'Checks automatically when connected, or tap below.';
         _leftLabel = 'Installed';
-        _leftValue = info.currentVersion.isNotEmpty ? info.currentVersion : '—';
+        _leftValue = info.currentVersion.isNotEmpty ? info.currentVersion : '--';
         _rightLabel = 'Latest';
-        _rightValue = info.latestVersion.isNotEmpty ? info.latestVersion : '—';
+        _rightValue = info.latestVersion.isNotEmpty ? info.latestVersion : '--';
         if (devErr != null) {
           _errRaw = 'Last reported status: ${devErr.raw}';
           _errHint = devErr.hint;
@@ -777,184 +778,184 @@ class RyvoOtaController extends ChangeNotifier {
       return;
     }
     _busy = true;
-    _showConfirm = false;
-    _confirmedVer = '';
-    _phase = OtaPhase.installing;
-    final preUptime = uptimeGetter?.call();
-
-    _badge = 'Installing';
-    _headline = 'Installing update';
-    _description = 'Keep Ryvo powered while the firmware downloads.';
-    _leftLabel = 'Installed';
-    _leftValue = prevVer.isNotEmpty ? prevVer : '—';
-    _rightLabel = 'Target';
-    _rightValue = targetVer.isNotEmpty ? targetVer : '—';
-    _errRaw = '';
-    _errHint = '';
-    _showBar = true;
-    _barIndeterminate = true;
-    _barPct = 0;
-    _barLabel = 'Starting download…';
-    _barTone = '';
-    _steps = _otaSteps('active', 'Starting…', 'pending', 'Waiting', 'pending', 'Waiting');
-    _emit();
-
-    var preStatusText = '';
-    double? prePct;
     try {
-      final pre = await _fetchAux();
-      preStatusText = pre.statusText;
-      prePct = pre.progressPct;
-    } catch (_) {}
+      _showConfirm = false;
+      _confirmedVer = '';
+      _phase = OtaPhase.installing;
+      final preUptime = uptimeGetter?.call();
 
-    try {
-      await _triggerInstall();
-    } catch (e) {
-      _busy = false;
-      _fail(
-        title: 'Could not start update',
-        desc: 'The install request did not succeed.',
-        raw: '$e',
-        barPct: 0,
-        barLabel: 'Install request failed',
-        steps: _otaSteps('fail', 'Request failed', 'pending', 'Not started', 'pending', 'Not reached'),
-        canRetryOta: true,
-      );
-      return;
-    }
+      _badge = 'Installing';
+      _headline = 'Installing update';
+      _description = 'Keep Ryvo powered while the firmware downloads.';
+      _leftLabel = 'Installed';
+      _leftValue = prevVer.isNotEmpty ? prevVer : '--';
+      _rightLabel = 'Target';
+      _rightValue = targetVer.isNotEmpty ? targetVer : '--';
+      _errRaw = '';
+      _errHint = '';
+      _showBar = true;
+      _barIndeterminate = true;
+      _barPct = 0;
+      _barLabel = 'Starting download…';
+      _barTone = '';
+      _steps = _otaSteps('active', 'Starting…', 'pending', 'Waiting', 'pending', 'Waiting');
+      _emit();
 
-    var sawActivity = false;
-    double? lastPct;
-    var quiet = 0;
-    var restarting = false;
-    var sawDisconnect = false;
-    var deviceText = '';
-
-    for (var i = 0; i < maxInstallPolls && !_disposed; i++) {
-      await Future<void>.delayed(installPollInterval);
-      if (_disposed) return;
+      var preStatusText = '';
+      double? prePct;
       try {
-        final aux = await _fetchAux();
-        final isStalePreErr =
-            !sawActivity &&
-            preStatusText.isNotEmpty &&
-            aux.statusText == preStatusText &&
-            RyvoOtaMeta.parseDeviceError(aux.statusText) != null;
-        final isStalePrePct =
-            isStalePreErr && aux.progressPct != null && aux.progressPct == prePct;
-        final hasPct = aux.progressPct != null && !isStalePrePct;
-        final errInfo = !isStalePreErr
-            ? RyvoOtaMeta.parseDeviceError(aux.statusText)
-            : null;
-        if (errInfo != null) {
-          _busy = false;
-          _fail(
-            title: 'Update failed',
-            desc: 'Ryvo reported an error while installing the update.',
-            raw: 'Device reported: ${errInfo.raw}',
-            hint: errInfo.hint,
-            barPct: lastPct ?? 0,
-            barLabel: errInfo.raw,
-            steps: _otaSteps('fail', errInfo.raw, 'pending', 'Not started', 'pending', 'Not reached'),
-            canRetryOta: true,
-          );
-          return;
-        }
-        if (aux.statusText == 'Installing - restarting') {
-          restarting = true;
-          deviceText = aux.statusText;
-          break;
-        }
-        if (aux.statusText == 'Downloading' || hasPct) {
-          quiet = 0;
-          sawActivity = true;
-          if (hasPct) lastPct = aux.progressPct;
-          _barIndeterminate = !hasPct;
-          _barPct = hasPct ? aux.progressPct : null;
-          _barLabel = aux.statusText.isNotEmpty
-              ? aux.statusText
-              : 'Downloading ${hasPct ? '${aux.progressPct!.round()}%' : '…'}';
-          _steps = _otaSteps(
-            'active',
-            hasPct ? '${aux.progressPct!.round()}%' : 'Downloading…',
-            'pending',
-            'Waiting',
-            'pending',
-            'Waiting',
-          );
-          _emit();
-          continue;
-        }
+        final pre = await _fetchAux();
+        preStatusText = pre.statusText;
+        prePct = pre.progressPct;
+      } catch (_) {}
 
-        final st = await _fetchStatus();
-        if (targetVer.isNotEmpty &&
-            st.currentVersion == targetVer &&
-            targetVer != prevVer) {
-          _info = st;
-          _busy = false;
-          _succeed(mode: 'ota', newVer: st.currentVersion, prevVer: prevVer);
-          return;
-        }
-        if (st.state == RyvoOtaMeta.stateInstalling) {
-          quiet = 0;
-          sawActivity = true;
-          _emit();
-          continue;
-        }
-        if (!sawActivity && i >= 14) {
-          _busy = false;
-          _fail(
-            title: 'Update did not start',
-            desc: 'Ryvo did not enter the installing state after the install request.',
-            raw: 'Reported state: ${st.state}',
-            hint: 'Check for updates again and retry.',
-            canRetryOta: true,
-          );
-          return;
-        }
-        quiet++;
-        if (sawActivity && quiet > 5) {
-          restarting = true;
-          break;
-        }
-      } catch (_) {
-        quiet++;
-        if (sawActivity && quiet >= 2) {
-          restarting = true;
-          sawDisconnect = true;
-          break;
-        }
-        if (!sawActivity && i >= 14) {
-          restarting = true;
-          sawDisconnect = true;
-          break;
+      try {
+        await _triggerInstall();
+      } catch (e) {
+        _busy = false;
+        _fail(
+          title: 'Could not start update',
+          desc: 'The install request did not succeed.',
+          raw: '$e',
+          barPct: 0,
+          barLabel: 'Install request failed',
+          steps: _otaSteps('fail', 'Request failed', 'pending', 'Not started', 'pending', 'Not reached'),
+        );
+        return;
+      }
+
+      var sawActivity = false;
+      double? lastPct;
+      var quiet = 0;
+      var restarting = false;
+      var sawDisconnect = false;
+      var deviceText = '';
+
+      for (var i = 0; i < maxInstallPolls && !_disposed; i++) {
+        await Future<void>.delayed(installPollInterval);
+        if (_disposed) return;
+        try {
+          final aux = await _fetchAux();
+          final isStalePreErr =
+              !sawActivity &&
+              preStatusText.isNotEmpty &&
+              aux.statusText == preStatusText &&
+              RyvoOtaMeta.parseDeviceError(aux.statusText) != null;
+          final isStalePrePct =
+              isStalePreErr && aux.progressPct != null && aux.progressPct == prePct;
+          final hasPct = aux.progressPct != null && !isStalePrePct;
+          final errInfo = !isStalePreErr
+              ? RyvoOtaMeta.parseDeviceError(aux.statusText)
+              : null;
+          if (errInfo != null) {
+            _busy = false;
+            _fail(
+              title: 'Update failed',
+              desc: 'Ryvo reported an error while installing the update.',
+              raw: 'Device reported: ${errInfo.raw}',
+              hint: errInfo.hint,
+              barPct: lastPct ?? 0,
+              barLabel: errInfo.raw,
+              steps: _otaSteps('fail', errInfo.raw, 'pending', 'Not started', 'pending', 'Not reached'),
+            );
+            return;
+          }
+          if (aux.statusText == 'Installing - restarting') {
+            restarting = true;
+            deviceText = aux.statusText;
+            break;
+          }
+          if (aux.statusText == 'Downloading' || hasPct) {
+            quiet = 0;
+            sawActivity = true;
+            if (hasPct) lastPct = aux.progressPct;
+            _barIndeterminate = !hasPct;
+            _barPct = hasPct ? aux.progressPct : null;
+            _barLabel = aux.statusText.isNotEmpty
+                ? aux.statusText
+                : 'Downloading ${hasPct ? '${aux.progressPct!.round()}%' : '…'}';
+            _steps = _otaSteps(
+              'active',
+              hasPct ? '${aux.progressPct!.round()}%' : 'Downloading…',
+              'pending',
+              'Waiting',
+              'pending',
+              'Waiting',
+            );
+            _emit();
+            continue;
+          }
+
+          final st = await _fetchStatus();
+          if (targetVer.isNotEmpty &&
+              st.currentVersion == targetVer &&
+              targetVer != prevVer) {
+            _info = st;
+            _busy = false;
+            _succeed(mode: 'ota', newVer: st.currentVersion, prevVer: prevVer);
+            return;
+          }
+          if (st.state == RyvoOtaMeta.stateInstalling) {
+            quiet = 0;
+            sawActivity = true;
+            _emit();
+            continue;
+          }
+          if (!sawActivity && i >= 14) {
+            _busy = false;
+            _fail(
+              title: 'Update did not start',
+              desc: 'Ryvo did not enter the installing state after the install request.',
+              raw: 'Reported state: ${st.state}',
+              hint: 'Check for updates again and retry.',
+            );
+            return;
+          }
+          quiet++;
+          if (sawActivity && quiet > 5) {
+            restarting = true;
+            break;
+          }
+        } catch (_) {
+          quiet++;
+          if (sawActivity && quiet >= 2) {
+            restarting = true;
+            sawDisconnect = true;
+            break;
+          }
+          if (!sawActivity && i >= 14) {
+            restarting = true;
+            sawDisconnect = true;
+            break;
+          }
         }
       }
-    }
 
-    if (restarting) {
-      await _waitForReconnectAndConfirm(
-        mode: 'ota',
-        targetVer: targetVer,
-        prevVer: prevVer,
-        preUptime: preUptime,
-        preStatusText: preStatusText,
-        sawDisconnect: sawDisconnect,
-        deviceText: deviceText,
-      );
-    } else if (!_disposed) {
-      _fail(
-        badge: 'Timed out',
-        title: 'Update timed out',
-        desc: 'Stopped waiting for progress updates.',
-        raw: 'Install monitor timed out',
-        barPct: lastPct ?? 0,
-        barLabel: 'Timed out',
-        steps: _otaSteps('fail', 'Timed out', 'pending', 'Unknown', 'pending', 'Unknown'),
-      );
+      if (restarting) {
+        await _waitForReconnectAndConfirm(
+          mode: 'ota',
+          targetVer: targetVer,
+          prevVer: prevVer,
+          preUptime: preUptime,
+          preStatusText: preStatusText,
+          sawDisconnect: sawDisconnect,
+          deviceText: deviceText,
+        );
+      } else if (!_disposed) {
+        _fail(
+          badge: 'Timed out',
+          title: 'Update timed out',
+          desc: 'Stopped waiting for progress updates.',
+          raw: 'Install monitor timed out',
+          barPct: lastPct ?? 0,
+          barLabel: 'Timed out',
+          steps: _otaSteps('fail', 'Timed out', 'pending', 'Unknown', 'pending', 'Unknown'),
+        );
+      }
+    } finally {
+      _busy = false;
+      _emit();
     }
-    _busy = false;
-    _emit();
   }
 
   Future<void> pickBinFile() async {
@@ -983,7 +984,7 @@ class RyvoOtaController extends ChangeNotifier {
     _headline = 'Uploading firmware';
     _description = 'Sending ${file.name} over local Wi-Fi.';
     _leftLabel = 'Installed';
-    _leftValue = prevVer.isNotEmpty ? prevVer : '—';
+    _leftValue = prevVer.isNotEmpty ? prevVer : '--';
     _rightLabel = 'Target';
     _rightValue = 'From file';
     _errRaw = '';
@@ -1166,21 +1167,22 @@ class RyvoOtaController extends ChangeNotifier {
       final uptimeReset = preUptime != null && curUp != null && curUp < preUptime;
 
       if (mode == 'ota' && !disconnected && !uptimeReset) {
-        final aux = await _fetchAux();
-        final errInfo = RyvoOtaMeta.parseDeviceError(aux.statusText);
-        if (errInfo != null && aux.statusText != preStatusText) {
-          _fail(
-            title: 'Update failed',
-            desc: 'Ryvo stopped the update and stayed on the current version.',
-            raw: 'Device reported: ${errInfo.raw}',
-            hint: errInfo.hint,
-            barPct: 0,
-            barLabel: errInfo.raw,
-            steps: _otaSteps('fail', errInfo.raw, 'pending', 'Not started', 'pending', 'Not reached'),
-            canRetryOta: true,
-          );
-          return;
-        }
+        try {
+          final aux = await _fetchAux();
+          final errInfo = RyvoOtaMeta.parseDeviceError(aux.statusText);
+          if (errInfo != null && aux.statusText != preStatusText) {
+            _fail(
+              title: 'Update failed',
+              desc: 'Ryvo stopped the update and stayed on the current version.',
+              raw: 'Device reported: ${errInfo.raw}',
+              hint: errInfo.hint,
+              barPct: 0,
+              barLabel: errInfo.raw,
+              steps: _otaSteps('fail', errInfo.raw, 'pending', 'Not started', 'pending', 'Not reached'),
+            );
+            return;
+          }
+        } catch (_) {}
       }
 
       if (mode == 'ota' &&
@@ -1223,7 +1225,6 @@ class RyvoOtaController extends ChangeNotifier {
               barPct: 100,
               barLabel: 'Version mismatch',
               steps: _otaSteps('done', '100%', 'done', 'Reconnected', 'fail', reportedVer.isNotEmpty ? reportedVer : 'Mismatch'),
-              canRetryOta: true,
             );
           }
           return;
@@ -1298,7 +1299,7 @@ class RyvoOtaController extends ChangeNotifier {
         ? 'Ryvo restarted and still reports ${ver.isNotEmpty ? ver : 'the same version'}. Manual uploads do not carry a target version, so confirm your build manually.'
         : 'Ryvo restarted and reports ${ver.isNotEmpty ? ver : 'an unknown version'}. The previous version was unknown, so a change could not be confirmed.';
     _leftLabel = 'Installed';
-    _leftValue = ver.isNotEmpty ? ver : '—';
+    _leftValue = ver.isNotEmpty ? ver : '--';
     _rightLabel = hasPrev ? 'Previous' : 'Target';
     _rightValue = hasPrev ? prevVer : 'Unknown';
     _errRaw = 'Reported version after reconnect: ${ver.isNotEmpty ? ver : 'unknown'}';
@@ -1330,7 +1331,6 @@ class RyvoOtaController extends ChangeNotifier {
     double? barPct,
     String barLabel = 'Stopped',
     List<OtaStepItem>? steps,
-    bool canRetryOta = false,
   }) {
     _phase = OtaPhase.failed;
     _badge = badge;
@@ -1349,9 +1349,6 @@ class RyvoOtaController extends ChangeNotifier {
     } else {
       _showBar = false;
       _steps = const <OtaStepItem>[];
-    }
-    if (!canRetryOta) {
-      // Keep _info only if retrying OTA makes sense.
     }
     _emit();
   }

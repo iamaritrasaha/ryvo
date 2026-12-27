@@ -414,6 +414,7 @@ class Manager {
     esp_wifi_disconnect();
     std::lock_guard<std::mutex> lock(this->mu_);
     wipe_bytes(&this->candidate_, sizeof(this->candidate_));
+    this->prev_sta_ = esphome::wifi::WiFiAP{};
     this->has_saved_ = false;
     this->saved_ssid_.clear();
     this->target_ssid_.clear();
@@ -1296,8 +1297,12 @@ class Manager {
         const char *cur_ssid = wifi->wifi_ssid_to(cur_buf);
         const std::string ip = first_ipv4_string();
         if (strcmp(cur_ssid, cand_copy.ssid) == 0 && !ip.empty()) {
+          if (!this->persist_verified_(cand_copy)) {
+            wipe_bytes(&cand_copy, sizeof(cand_copy));
+            this->begin_restore_("storage_error", now);
+            return;
+          }
           this->watching_target_.store(false);
-          this->persist_verified_(cand_copy);
           wipe_bytes(&cand_copy, sizeof(cand_copy));
           ESP_LOGI(TAG, "Verified Wi-Fi connection to '%s' (%s); credentials persisted", cur_ssid, ip.c_str());
           std::lock_guard<std::mutex> lock(this->mu_);

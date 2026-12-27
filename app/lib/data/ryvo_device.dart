@@ -76,6 +76,15 @@ class DiscoveredDevice {
 class DiscoveredDeviceRegistry {
   final Map<String, DiscoveredDevice> _devices = <String, DiscoveredDevice>{};
   final Map<String, int> _httpPorts = <String, int>{};
+  final Map<String, Set<String>> _activeTypes = <String, Set<String>>{};
+
+  static String _canonicalType(String serviceType) {
+    final lower = serviceType.trim().toLowerCase();
+    if (lower.contains('_http._tcp')) return '_http._tcp';
+    if (lower.contains('_esphomelib._tcp')) return '_esphomelib._tcp';
+    if (lower.contains('_ryvo._tcp')) return '_ryvo._tcp';
+    return lower;
+  }
 
   static bool isRyvoService({
     required String serviceName,
@@ -101,18 +110,19 @@ class DiscoveredDeviceRegistry {
     final cleanName = serviceName.trim();
     if (cleanName.isEmpty) return false;
     final key = cleanName.toLowerCase();
-    final typeLower = serviceType.toLowerCase();
+    final canon = _canonicalType(serviceType);
 
     final cleanIp = (ip ?? '').trim();
     if (cleanIp.isNotEmpty && !LocalHttpPolicy.isLocalHost(cleanIp)) {
       return false;
     }
 
-    if (typeLower.contains('_http._tcp')) {
+    if (canon == '_http._tcp') {
       final validPort = port > 0 && port <= 65535 ? port : 80;
       _httpPorts[key] = validPort;
       final existing = _devices[key];
       if (existing != null) {
+        _activeTypes.putIfAbsent(key, () => <String>{}).add(canon);
         _devices[key] = existing.copyWith(
           httpPort: validPort,
           ip: cleanIp.isNotEmpty ? cleanIp : existing.ip,
@@ -120,6 +130,7 @@ class DiscoveredDeviceRegistry {
         return true;
       }
       if (cleanName.toLowerCase().startsWith('ryvo')) {
+        _activeTypes.putIfAbsent(key, () => <String>{}).add(canon);
         _devices[key] = DiscoveredDevice(
           serviceName: cleanName,
           ip: cleanIp,
@@ -131,11 +142,11 @@ class DiscoveredDeviceRegistry {
       return false;
     }
 
-    if (typeLower.contains('_esphomelib._tcp') ||
-        typeLower.contains('_ryvo._tcp')) {
+    if (canon == '_esphomelib._tcp' || canon == '_ryvo._tcp') {
       if (!isRyvoService(serviceName: cleanName, txt: txt)) return false;
       final existing = _devices[key];
       final friendly = (txt['friendly_name'] ?? '').trim();
+      _activeTypes.putIfAbsent(key, () => <String>{}).add(canon);
       _devices[key] = DiscoveredDevice(
         serviceName: cleanName,
         ip: cleanIp.isNotEmpty ? cleanIp : (existing?.ip ?? ''),
@@ -156,11 +167,28 @@ class DiscoveredDeviceRegistry {
     return false;
   }
 
-  /// Removes a lost service instance. Returns true if the visible list changed.
+  /// Removes a lost service instance. Keeps the device while another service
+  /// type remains active for the same key. Returns true if the visible list changed.
   bool remove(String serviceName, String serviceType) {
     final key = serviceName.trim().toLowerCase();
-    if (serviceType.toLowerCase().contains('_http._tcp')) {
+    final canon = _canonicalType(serviceType);
+    if (canon == '_http._tcp') {
       _httpPorts.remove(key);
+    }
+    final types = _activeTypes[key];
+    if (types != null) {
+      types.remove(canon);
+      if (types.isNotEmpty) {
+        if (canon == '_http._tcp') {
+          final existing = _devices[key];
+          if (existing != null && existing.httpPort != 80) {
+            _devices[key] = existing.copyWith(httpPort: 80);
+            return true;
+          }
+        }
+        return false;
+      }
+      _activeTypes.remove(key);
     }
     return _devices.remove(key) != null;
   }
@@ -168,6 +196,7 @@ class DiscoveredDeviceRegistry {
   void clear() {
     _devices.clear();
     _httpPorts.clear();
+    _activeTypes.clear();
   }
 
   List<DiscoveredDevice> get devices {

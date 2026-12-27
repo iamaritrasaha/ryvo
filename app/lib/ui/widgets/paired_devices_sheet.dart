@@ -126,7 +126,15 @@ class _PairedDevicesSheetState extends State<PairedDevicesSheet> {
 
   Future<void> _openWindow() async {
     setState(() => _error = null);
-    final res = await widget.client.openSecondPhoneWindow();
+    final OpenLanWindowResult res;
+    try {
+      res = await widget.client.openSecondPhoneWindow();
+    } catch (e) {
+      if (mounted) {
+        setState(() => _error = 'Could not open pairing window: $e');
+      }
+      return;
+    }
     if (!mounted) return;
     if (!res.ok) {
       setState(() => _error = res.error ?? 'Could not open pairing window.');
