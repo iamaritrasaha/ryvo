@@ -1,74 +1,135 @@
-# Release builder: on a pushed v* tag, compile the Room 1 node, sign the
-# OTA artifact with the RYVO_SIGNING_KEY secret, and publish both the
-# artifact and manifest.json as GitHub release assets. Boards then see
-# the release through Settings -> Firmware -> Check for updates.
+# Pre-Stage-7 test/draft firmware builder (MANUAL ONLY).
 #
-# NOT YET TESTED IN CI: this workflow runs only after (1) the repo has
-# the RYVO_SIGNING_KEY secret set (the private key PEM, single line or
-# escaped), and (2) this branch reaches main. Until then, build locally:
-#   esphome compile firmware/nodes/ryvo-room1-full.yaml
-#   .venv/Scripts/python.exe tools/make_release.py --artifact ... --key ...
-#   gh release create vX.Y.Z dist/X.Y.Z/*
+# Safety rule until Stage 7 hardware validation passes:
+# - Triggered strictly by `workflow_dispatch` (NO automatic tag/push trigger).
+# - Produces a workflow test artifact and, only if explicitly requested, a
+#   DRAFT prerelease (never `releases/latest`), so customer boards can NEVER
+#   see or download a test build.
+# - Requires the RYVO_SIGNING_KEY repository secret; fails loudly if missing
+#   (never silently produces an unsigned build).
+# - Compiles the secrets-free paired node (`ryvo-room1-public.yaml`), verifies
+#   the RSA-3072 signature against `firmware/keys/ryvo-release-pub.pem`, and
+#   always removes the temporary signing key file.
 #
-# NOTE: the manifest URL baked into the node points at
-# .../releases/latest/download/manifest.json, which works only for
-# PUBLIC repositories (private release assets need auth the board does
-# not have). Room 1's fallback is the manual upload path.
+# Re-enabling automatic `push: tags: ["v*"]` publishing happens ONLY after
+# Stage 7 bench validation (erased board + good/tampered/broken OTA) passes.
 
-name: Build release
+name: Build signed firmware (manual draft/test)
 
 on:
-  push:
-    tags:
-      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Strict semver version to embed (e.g. 1.1.1)"
+        required: true
+        type: string
+      summary:
+        description: "Release notes / test summary"
+        required: false
+        default: "Pre-release signed test build"
+        type: string
+      create_draft_release:
+        description: "Create a DRAFT prerelease (never latest; never visible to boards)"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
 
 jobs:
-  build:
+  build-signed-test:
     runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ inputs.version }}
+      SUMMARY: ${{ inputs.summary }}
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
-      - name: Install ESPHome
+      - name: Validate version input
+        run: |
+          python -c "import os, re, sys; v = os.environ['VERSION']; sys.exit(0 if re.match(r'^\d{1,6}\.\d{1,6}\.\d{1,6}$', v) else 'Invalid semver: ' + v)"
+
+      - name: Verify signing secret is configured
+        env:
+          RYVO_SIGNING_KEY: ${{ secrets.RYVO_SIGNING_KEY }}
+        run: |
+          if [ -z "${RYVO_SIGNING_KEY}" ]; then
+            echo "ERROR: RYVO_SIGNING_KEY secret is missing. Refusing to build unsigned firmware."
+            exit 1
+          fi
+
+      - name: Run firmware contract tests
+        run: |
+          node june/test_pairing_firmware.mjs
+          node june/test_firmware_config.mjs
+          node june/test_entity_contract.mjs
+
+      - name: Install ESPHome and release test dependencies
         run: pip install esphome==2026.6.5
 
-      - name: Compile Room 1
-        run: esphome compile firmware/nodes/ryvo-room1-full.yaml
+      - name: Run release tool unit tests
+        run: python tools/test_make_release.py
 
-      - name: Write signing key
-        if: ${{ secrets.RYVO_SIGNING_KEY != '' }}
+      - name: Compile paired-only sell firmware (zero secrets.yaml)
         run: |
-          import os
-          key = os.environ["RYVO_SIGNING_KEY"].replace("\\n", "\n")
-          with open("release-key.pem", "w") as f:
-              f.write(key)
+          test ! -f firmware/nodes/secrets.yaml
+          esphome -s ryvo_project_version "${VERSION}" compile firmware/nodes/ryvo-room1-public.yaml
+
+      - name: Write temporary signing key
         env:
           RYVO_SIGNING_KEY: ${{ secrets.RYVO_SIGNING_KEY }}
         shell: python {0}
-
-      - name: Build release folder
         run: |
-          KEY_ARG=""
-          if [ -f release-key.pem ]; then KEY_ARG="--key release-key.pem"; fi
+          import os
+          key = os.environ["RYVO_SIGNING_KEY"].replace("\\n", "\n")
+          path = os.path.join(os.environ["RUNNER_TEMP"], "ryvo-release-key.pem")
+          fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+          with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+              f.write(key)
+
+      - name: Sign, verify signature, and build manifest
+        run: |
+          KEY_PATH="${RUNNER_TEMP}/ryvo-release-key.pem"
           python tools/make_release.py \
             --artifact "firmware/nodes/.esphome/build/ryvo-room1/.pioenvs/ryvo-room1/firmware.ota.bin" \
             --out-name "ryvo-room1.ota.bin" \
-            --version "${GITHUB_REF_NAME#v}" \
+            --version "${VERSION}" \
             --name "Ryvo Room 1" \
-            --release-url "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${GITHUB_REF_NAME}" \
-            --summary "$(git log -1 --pretty=%B | head -1)" \
-            $KEY_ARG
-        # NOTE: the build dir is named by esphome: name (node_name
-        # substitution = "ryvo-room1"), NOT by the yaml filename - see
-        # firmware/nodes/ryvo-room1-full.yaml.
+            --project-name "ryvo.room1" \
+            --proto-ver 1 \
+            --min-app-ver "1.1.0" \
+            --key "${KEY_PATH}" \
+            --pub-key "firmware/keys/ryvo-release-pub.pem" \
+            --release-url "https://github.com/${GITHUB_REPOSITORY}/releases/tag/v${VERSION}" \
+            --summary "${SUMMARY}"
 
-      - name: Attach to the release
+      - name: Remove temporary signing key
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/ryvo-release-key.pem"
+
+      - name: Upload test artifact (never visible to boards)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ryvo-signed-test-${{ inputs.version }}
+          path: dist/${{ inputs.version }}/*
+          retention-days: 14
+
+      - name: Create DRAFT prerelease (optional; never latest)
+        if: ${{ inputs.create_draft_release == true }}
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${GITHUB_REF_NAME}" dist/"${GITHUB_REF_NAME#v}"/*
+        run: |
+          gh release create "v${VERSION}-draft" dist/"${VERSION}"/* \
+            --draft \
+            --prerelease \
+            --title "DRAFT v${VERSION} (not for customers)" \
+            --notes "${SUMMARY}"
