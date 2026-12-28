@@ -394,7 +394,7 @@ void main() {
         }
         if (req.url.path == '/update/Firmware%20Update/install') {
           statusMode = 'updated';
-          uptime = 5;
+          uptime = 65;
           return http.Response('', 200);
         }
         if (throwAux) throw const SocketException('aux dropped');
@@ -408,7 +408,6 @@ void main() {
       checkPollInterval: Duration.zero,
       installPollInterval: Duration.zero,
       reconnectPollInterval: Duration.zero,
-      rebootWait: Duration.zero,
       uptimeGetter: () => uptime,
     );
 

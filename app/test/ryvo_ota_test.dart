@@ -164,7 +164,7 @@ void main() {
       checkPollInterval: Duration.zero,
       installPollInterval: Duration.zero,
       reconnectPollInterval: Duration.zero,
-      rebootWait: Duration.zero,
+      uptimeGetter: () => 400,
     );
 
     await ota.refreshStatus();
@@ -187,7 +187,7 @@ void main() {
     session.dispose();
   });
 
-  test('Manual .bin upload handles HTTP-200 Update Failed, unchanged=Unconfirmed, changed=Updated', () async {
+  test('Manual .bin upload handles HTTP-200 Update Failed, unchanged=Rolled back, changed=Updated', () async {
     final session = await _makeSession();
     var reportedVer = '1.0.0';
     var uptime = 100;
@@ -213,7 +213,6 @@ void main() {
       client: client,
       filePicker: picker,
       reconnectPollInterval: Duration.zero,
-      rebootWait: Duration.zero,
       uploadOverride: ({required baseUrl, required username, required password, required file, required onProgress}) async {
         onProgress(600000, 1200000);
         return const OtaUploadResult(statusCode: 200, body: 'Update Failed!', succeeded: false, explicitFail: true);
@@ -226,37 +225,38 @@ void main() {
     expect(otaFail.phase, OtaPhase.failed);
     expect(otaFail.badge, 'Upload failed');
 
-    // 2) HTTP 200 "Update Successful!" + reboot with UNCHANGED version MUST be Unconfirmed.
-    final otaUnconf = RyvoOtaController(
+    // 2) HTTP 200 "Update Successful!" + reboot with UNCHANGED version MUST
+    //    be Rolled back: the board restarted on the previous firmware.
+    final otaRoll = RyvoOtaController(
       session: session,
       client: client,
       filePicker: picker,
       reconnectPollInterval: Duration.zero,
-      rebootWait: Duration.zero,
       uptimeGetter: () => uptime,
       uploadOverride: ({required baseUrl, required username, required password, required file, required onProgress}) async {
         uptime = 5; // simulated reboot
         return const OtaUploadResult(statusCode: 200, body: 'Update Successful!', succeeded: true, explicitFail: false);
       },
     );
-    await otaUnconf.refreshStatus();
+    await otaRoll.refreshStatus();
     picker.nextFile = tmp;
-    await otaUnconf.pickBinFile();
-    await otaUnconf.uploadSelectedFile();
-    expect(otaUnconf.phase, OtaPhase.unconfirmed);
-    expect(otaUnconf.badge, 'Unconfirmed');
+    await otaRoll.pickBinFile();
+    await otaRoll.uploadSelectedFile();
+    expect(otaRoll.phase, OtaPhase.rolledBack);
+    expect(otaRoll.badge, 'Rolled back');
+    expect(otaRoll.leftValue, '1.0.0');
 
-    // 3) HTTP 200 "Update Successful!" + CHANGED version MUST be Updated.
+    // 3) HTTP 200 "Update Successful!" + reboot that lands on the new
+    //    version and is already past the boot check MUST be Updated.
     uptime = 100;
     final otaOk = RyvoOtaController(
       session: session,
       client: client,
       filePicker: picker,
       reconnectPollInterval: Duration.zero,
-      rebootWait: Duration.zero,
       uptimeGetter: () => uptime,
       uploadOverride: ({required baseUrl, required username, required password, required file, required onProgress}) async {
-        uptime = 4;
+        uptime = 65; // board came back up past its 60 s boot check
         reportedVer = '1.2.0';
         return const OtaUploadResult(statusCode: 200, body: 'Update Successful!', succeeded: true, explicitFail: false);
       },
@@ -267,6 +267,264 @@ void main() {
     await otaOk.uploadSelectedFile();
     expect(otaOk.phase, OtaPhase.updated);
     expect(otaOk.leftValue, '1.2.0');
+    session.dispose();
+  });
+
+  test('Slow reboot: Confirming survives a long outage and confirms after the boot check', () async {
+    final session = await _makeSession();
+    var boardDown = false;
+    var reportedVer = '1.0.0';
+    var uptime = 100;
+    final client = RyvoOtaClient(
+      httpClient: MockClient((req) async {
+        if (req.url.path == '/update/Firmware%20Update') {
+          if (boardDown) {
+            throw const SocketException('board rebooting');
+          }
+          return http.Response('{"state":"NO UPDATE","current_version":"$reportedVer"}', 200);
+        }
+        return http.Response('{"value":""}', 200);
+      }),
+    );
+    final picker = _FakePicker();
+    final tmp = PickedFirmwareFile(
+      name: 'ryvo.bin',
+      sizeBytes: 1200000,
+      path: '${Directory.systemTemp.path}/ryvo_slow.bin',
+    );
+    final ota = RyvoOtaController(
+      session: session,
+      client: client,
+      filePicker: picker,
+      reconnectPollInterval: Duration.zero,
+      uptimeGetter: () => uptime,
+      uploadOverride: ({required baseUrl, required username, required password, required file, required onProgress}) async {
+        boardDown = true; // the board starts restarting right after the upload
+        return const OtaUploadResult(statusCode: 200, body: 'Update Successful!', succeeded: true, explicitFail: false);
+      },
+    );
+    await ota.refreshStatus();
+    expect(ota.leftValue, '1.0.0');
+    picker.nextFile = tmp;
+    await ota.pickBinFile();
+
+    final pending = ota.uploadSelectedFile();
+    // Let the confirm loop run through many failed polls while the board
+    // is "rebooting"; it must keep Confirming instead of failing.
+    for (var i = 0; i < 30; i++) {
+      await Future<void>.delayed(Duration.zero);
+    }
+    expect(ota.phase, OtaPhase.confirming);
+    expect(ota.badge, 'Confirming…');
+
+    // Board finally comes back on the new version, past the boot check.
+    boardDown = false;
+    reportedVer = '1.2.0';
+    uptime = 90;
+    await pending;
+    expect(ota.phase, OtaPhase.updated);
+    expect(ota.badge, 'Updated');
+    expect(ota.leftValue, '1.2.0');
+    ota.dispose();
+    session.dispose();
+  });
+
+  test('Dropped connection mid-confirm and sub-boot-check uptime never declare failure', () async {
+    final session = await _makeSession();
+    var statusCalls = 0;
+    var uptime = 100;
+    final client = RyvoOtaClient(
+      httpClient: MockClient((req) async {
+        if (req.url.path == '/update/Firmware%20Update') {
+          statusCalls++;
+          if (statusCalls == 1) {
+            // Pre-upload live version read: board still on the old firmware.
+            return http.Response('{"state":"NO UPDATE","current_version":"1.0.0"}', 200);
+          }
+          if (statusCalls == 2) {
+            // First status poll drops while the board restarts.
+            throw const SocketException('connection dropped');
+          }
+          // From here the board is back on the new firmware, but the phone
+          // keeps losing the connection every third poll.
+          if (statusCalls % 3 == 0) {
+            throw const SocketException('connection dropped');
+          }
+          return http.Response('{"state":"NO UPDATE","current_version":"1.2.0"}', 200);
+        }
+        return http.Response('{"value":""}', 200);
+      }),
+    );
+    final picker = _FakePicker();
+    final tmp = PickedFirmwareFile(
+      name: 'ryvo.bin',
+      sizeBytes: 1200000,
+      path: '${Directory.systemTemp.path}/ryvo_drop.bin',
+    );
+    final ota = RyvoOtaController(
+      session: session,
+      client: client,
+      filePicker: picker,
+      reconnectPollInterval: Duration.zero,
+      uptimeGetter: () => uptime,
+      uploadOverride: ({required baseUrl, required username, required password, required file, required onProgress}) async {
+        uptime = 12; // board is up but still inside its boot check window
+        return const OtaUploadResult(statusCode: 200, body: 'Update Successful!', succeeded: true, explicitFail: false);
+      },
+    );
+    await ota.refreshStatus();
+    picker.nextFile = tmp;
+    await ota.pickBinFile();
+
+    final pending = ota.uploadSelectedFile();
+    for (var i = 0; i < 40; i++) {
+      await Future<void>.delayed(Duration.zero);
+      if (i % 8 == 7) {
+        // Still confirming; a new version inside the boot check is NOT yet
+        // an Updated verdict, and dropped requests never flip to Failed.
+        expect(ota.phase == OtaPhase.failed, isFalse);
+        expect(ota.phase, anyOf(OtaPhase.installing, OtaPhase.confirming));
+      }
+    }
+    expect(ota.phase, OtaPhase.confirming);
+    expect(ota.badge, 'Confirming…');
+
+    // Board finally reports uptime past the boot check.
+    uptime = 75;
+    await pending;
+    expect(ota.phase, OtaPhase.updated);
+    expect(ota.leftValue, '1.2.0');
+    ota.dispose();
+    session.dispose();
+  });
+
+  test('Rolled back: OTA install that lands back on the old version shows Rolled back', () async {
+    final session = await _makeSession();
+    var step = 0;
+    var uptime = 300;
+    final client = RyvoOtaClient(
+      httpClient: MockClient((req) async {
+        if (req.method == 'POST' && req.url.path == '/button/Check%20for%20Updates/press') {
+          step = 1;
+          return http.Response('', 200);
+        }
+        if (req.method == 'POST' && req.url.path == '/update/Firmware%20Update/install') {
+          step = 2;
+          uptime = 90;
+          return http.Response('', 200);
+        }
+        if (req.url.path == '/update/Firmware%20Update') {
+          if (step == 0) {
+            return http.Response('{"state":"NO UPDATE","current_version":"1.0.0","value":"1.0.0"}', 200);
+          }
+          if (step == 1) {
+            return http.Response(
+              '{"state":"UPDATE AVAILABLE","current_version":"1.0.0","value":"1.1.0","summary":"Fixes","release_url":"https://github.com/x/y"}',
+              200,
+            );
+          }
+          // step >= 2: the board restarted and came back on the OLD version.
+          return http.Response('{"state":"UPDATE AVAILABLE","current_version":"1.0.0","value":"1.1.0"}', 200);
+        }
+        if (req.url.path == '/text_sensor/Update%20Status') {
+          if (step == 2) {
+            step = 3;
+            return http.Response('{"value":"Installing - restarting"}', 200);
+          }
+          return http.Response('{"value":"Downloading"}', 200);
+        }
+        return http.Response('{"value":""}', 200);
+      }),
+    );
+    final ota = RyvoOtaController(
+      session: session,
+      client: client,
+      checkPollInterval: Duration.zero,
+      installPollInterval: Duration.zero,
+      reconnectPollInterval: Duration.zero,
+      uptimeGetter: () => uptime,
+    );
+    await ota.checkForUpdates();
+    expect(ota.phase, OtaPhase.available);
+
+    await ota.installUpdate();
+    expect(ota.phase, OtaPhase.rolledBack);
+    expect(ota.badge, 'Rolled back');
+    expect(ota.headline, 'Update rolled back');
+    expect(ota.leftValue, '1.0.0');
+    ota.dispose();
+    session.dispose();
+  });
+
+  test('Boot check patience: new version alone is not Updated until uptime passes the check', () async {
+    final session = await _makeSession();
+    var step = 0;
+    var uptime = 300;
+    final client = RyvoOtaClient(
+      httpClient: MockClient((req) async {
+        if (req.method == 'POST' && req.url.path == '/button/Check%20for%20Updates/press') {
+          step = 1;
+          return http.Response('', 200);
+        }
+        if (req.method == 'POST' && req.url.path == '/update/Firmware%20Update/install') {
+          step = 2;
+          return http.Response('', 200);
+        }
+        if (req.url.path == '/update/Firmware%20Update') {
+          if (step == 0) {
+            return http.Response('{"state":"NO UPDATE","current_version":"1.0.0","value":"1.0.0"}', 200);
+          }
+          if (step == 1) {
+            return http.Response(
+              '{"state":"UPDATE AVAILABLE","current_version":"1.0.0","value":"1.1.0","summary":"Fixes"}',
+              200,
+            );
+          }
+          return http.Response('{"state":"NO UPDATE","current_version":"1.1.0","value":"1.1.0"}', 200);
+        }
+        if (req.url.path == '/text_sensor/Update%20Status') {
+          if (step == 2) {
+            step = 3;
+            return http.Response('{"value":"Installing - restarting"}', 200);
+          }
+          return http.Response('{"value":""}', 200);
+        }
+        if (req.url.path == '/sensor/Update%20Download%20Progress') {
+          if (step == 2) {
+            uptime = 20; // rebooted, still inside the boot check
+            return http.Response('{"value":100}', 200);
+          }
+          return http.Response('{"value":null}', 200);
+        }
+        return http.Response('{"value":""}', 200);
+      }),
+    );
+    final ota = RyvoOtaController(
+      session: session,
+      client: client,
+      checkPollInterval: Duration.zero,
+      installPollInterval: Duration.zero,
+      reconnectPollInterval: Duration.zero,
+      uptimeGetter: () => uptime,
+    );
+    await ota.checkForUpdates();
+    expect(ota.phase, OtaPhase.available);
+
+    final pending = ota.installUpdate();
+    for (var i = 0; i < 30; i++) {
+      await Future<void>.delayed(Duration.zero);
+    }
+    // The new version is running but has not survived the boot check yet:
+    // the card must stay on Confirming, not claim Updated.
+    expect(ota.phase, OtaPhase.confirming);
+    expect(ota.badge, 'Confirming…');
+
+    // The board crosses the 60 s boot-check mark.
+    uptime = 61;
+    await pending;
+    expect(ota.phase, OtaPhase.updated);
+    expect(ota.leftValue, '1.1.0');
+    ota.dispose();
     session.dispose();
   });
 

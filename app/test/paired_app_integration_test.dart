@@ -394,7 +394,7 @@ class _FakeBoardPairedClient extends RyvoPairedClient {
         state['upd_status'] = 'Installing - restarting';
         state['cur_ver'] = '1.2.0';
         state['upd_avail'] = false;
-        state['uptime_s'] = 5;
+        state['uptime_s'] = 65;
         clearUpdStatusAfterFirstPoll = true;
       case 'wifi_scan':
         return <String, dynamic>{'ok': true, 'scanning': true};
@@ -442,7 +442,7 @@ class _FakeBoardPairedClient extends RyvoPairedClient {
     }
     onProgress?.call(1024, 1024);
     state['cur_ver'] = nextUploadVer;
-    state['uptime_s'] = 3;
+    state['uptime_s'] = 65;
     return <String, dynamic>{'ok': true, 'restarting': true};
   }
 
@@ -744,7 +744,6 @@ void main() {
       checkPollInterval: const Duration(milliseconds: 5),
       installPollInterval: const Duration(milliseconds: 5),
       reconnectPollInterval: const Duration(milliseconds: 5),
-      rebootWait: Duration.zero,
       uptimeGetter: () => (rig.paired.state['uptime_s'] as int),
     );
     await ota.refreshStatus();

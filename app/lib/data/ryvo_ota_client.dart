@@ -363,8 +363,10 @@ enum OtaPhase {
   upToDate,
   available,
   installing,
+  confirming,
   updated,
   unconfirmed,
+  rolledBack,
   failed,
 }
 
@@ -389,9 +391,12 @@ class RyvoOtaController extends ChangeNotifier {
     this.reconnectPollInterval = const Duration(seconds: 2),
     this.maxCheckPolls = 15,
     this.maxInstallPolls = 600,
-    this.maxReconnectPolls = 60,
-    this.rebootWait = const Duration(seconds: 4),
+    this.maxReconnectPolls = 150,
+    this.bootCheckUptime = const Duration(seconds: 60),
+    this.bootCheckWallClock = const Duration(seconds: 75),
+    this.confirmWindow = const Duration(minutes: 5),
     this.uptimeGetter,
+    this.nowGetter,
     this.autoCheckCooldown = const Duration(hours: 6),
   }) : _client = client ?? RyvoOtaClient(),
        _ownsClient = client == null,
@@ -408,8 +413,11 @@ class RyvoOtaController extends ChangeNotifier {
   final int maxCheckPolls;
   final int maxInstallPolls;
   final int maxReconnectPolls;
-  final Duration rebootWait;
+  final Duration bootCheckUptime;
+  final Duration bootCheckWallClock;
+  final Duration confirmWindow;
   final int Function()? uptimeGetter;
+  final DateTime Function()? nowGetter;
   final Duration autoCheckCooldown;
 
   OtaPhase _phase = OtaPhase.idle;
@@ -830,6 +838,7 @@ class RyvoOtaController extends ChangeNotifier {
       var restarting = false;
       var sawDisconnect = false;
       var deviceText = '';
+      DateTime? rebootStartedAt;
 
       for (var i = 0; i < maxInstallPolls && !_disposed; i++) {
         await Future<void>.delayed(installPollInterval);
@@ -863,6 +872,7 @@ class RyvoOtaController extends ChangeNotifier {
           if (aux.statusText == 'Installing - restarting') {
             restarting = true;
             deviceText = aux.statusText;
+            rebootStartedAt = DateTime.now();
             break;
           }
           if (aux.statusText == 'Downloading' || hasPct) {
@@ -890,10 +900,18 @@ class RyvoOtaController extends ChangeNotifier {
           if (targetVer.isNotEmpty &&
               st.currentVersion == targetVer &&
               targetVer != prevVer) {
-            _info = st;
-            _busy = false;
-            _succeed(mode: 'ota', newVer: st.currentVersion, prevVer: prevVer);
-            return;
+            // The new version is already running: confirm only once the
+            // board has demonstrably stayed up past the boot check.
+            final upSecs = uptimeGetter?.call() ?? 0;
+            if (upSecs >= bootCheckUptime.inSeconds) {
+              _info = st;
+              _busy = false;
+              _succeed(mode: 'ota', newVer: st.currentVersion, prevVer: prevVer);
+              return;
+            }
+            rebootStartedAt ??= DateTime.now();
+            restarting = true;
+            break;
           }
           if (st.state == RyvoOtaMeta.stateInstalling) {
             quiet = 0;
@@ -914,6 +932,7 @@ class RyvoOtaController extends ChangeNotifier {
           quiet++;
           if (sawActivity && quiet > 5) {
             restarting = true;
+            rebootStartedAt ??= DateTime.now();
             break;
           }
         } catch (_) {
@@ -921,11 +940,13 @@ class RyvoOtaController extends ChangeNotifier {
           if (sawActivity && quiet >= 2) {
             restarting = true;
             sawDisconnect = true;
+            rebootStartedAt ??= DateTime.now();
             break;
           }
           if (!sawActivity && i >= 14) {
             restarting = true;
             sawDisconnect = true;
+            rebootStartedAt ??= DateTime.now();
             break;
           }
         }
@@ -940,6 +961,7 @@ class RyvoOtaController extends ChangeNotifier {
           preStatusText: preStatusText,
           sawDisconnect: sawDisconnect,
           deviceText: deviceText,
+          rebootStartedAt: rebootStartedAt,
         );
       } else if (!_disposed) {
         _fail(
@@ -976,8 +998,15 @@ class RyvoOtaController extends ChangeNotifier {
     _busy = true;
     _confirmedVer = '';
     _phase = OtaPhase.installing;
-    final prevVer = _info?.currentVersion ?? '';
+    var prevVer = _info?.currentVersion ?? '';
     final preUptime = uptimeGetter?.call();
+    try {
+      // Read the actually-running version from the board; the cached value
+      // from the last check is empty whenever no check ever succeeded and
+      // would make a successful install impossible to confirm.
+      final live = await _fetchStatus();
+      if (live.currentVersion.isNotEmpty) prevVer = live.currentVersion;
+    } catch (_) {}
     final sizeText = RyvoOtaMeta.formatBytes(file.sizeBytes);
 
     _badge = 'Uploading';
@@ -1067,6 +1096,7 @@ class RyvoOtaController extends ChangeNotifier {
           preStatusText: '',
           sawDisconnect: false,
           uploadDetail: sizeText.isNotEmpty ? sizeText : 'Sent',
+          rebootStartedAt: DateTime.now(),
         );
       } else {
         // ESPHome returns HTTP 200 even with "Update Failed!".
@@ -1123,50 +1153,61 @@ class RyvoOtaController extends ChangeNotifier {
     required bool sawDisconnect,
     String deviceText = '',
     String uploadDetail = 'Sent',
+    DateTime? rebootStartedAt,
   }) async {
     if (!_hasTransport) return;
-    final t0 = DateTime.now();
+    final now = nowGetter ?? DateTime.now;
+    final bootAt = rebootStartedAt ?? now();
+    final t0 = now();
     var disconnected = sawDisconnect;
+    var seenRestartedVersion = false;
 
-    _badge = 'Reconnecting…';
-    _headline = disconnected ? 'Waiting for Ryvo…' : 'Restarting Ryvo…';
+    _phase = OtaPhase.confirming;
+    _badge = 'Confirming…';
+    _headline = 'Confirming update';
     _description =
-        'All switches turn off during restart. This screen waits to confirm the running version.';
+        'Waiting for Ryvo to restart and report its version. Connection drops during the restart are expected.';
     _showBar = true;
     _barIndeterminate = true;
     _barLabel = deviceText.isNotEmpty
         ? deviceText
         : (disconnected ? 'Waiting for Ryvo to reconnect…' : 'Waiting for restart…');
     _steps = mode == 'upload'
-        ? _uploadSteps('done', uploadDetail, 'done', 'Update Successful!', 'pending', 'Waiting')
-        : _otaSteps('done', '100%', 'active', disconnected ? 'Reconnecting…' : 'Restarting…', 'pending', 'Waiting');
+        ? _uploadSteps('done', uploadDetail, 'done', 'Update Successful!', 'active', 'Confirming…')
+        : _otaSteps('done', '100%', 'done', 'Restarted', 'active', 'Confirming…');
     _emit();
 
     for (var i = 0; i < maxReconnectPolls && !_disposed; i++) {
+      if (now().difference(t0) > confirmWindow) break;
       await Future<void>.delayed(reconnectPollInterval);
       if (_disposed) return;
       OtaStatusInfo info;
       try {
         info = await _fetchStatus(forceNewSession: _usePaired);
       } catch (_) {
+        // Requests timing out or the connection dropping while Ryvo
+        // restarts are expected; keep waiting instead of failing.
         disconnected = true;
-        _headline = 'Waiting for Ryvo…';
+        _headline = 'Confirming update';
         _description =
-            'Connection dropped while restarting. Waiting for Ryvo to come back online.';
+            'Ryvo is restarting. Waiting for it to come back online.';
         _barLabel = 'Waiting for Ryvo to reconnect…';
         _steps = mode == 'upload'
-            ? _uploadSteps('done', uploadDetail, 'done', 'Update Successful!', 'active', 'Reconnecting…')
-            : _otaSteps('done', '100%', 'active', 'Reconnecting…', 'pending', 'Waiting');
+            ? _uploadSteps('done', uploadDetail, 'done', 'Update Successful!', 'active', 'Waiting…')
+            : _otaSteps('done', '100%', 'done', 'Restarted', 'active', 'Waiting…');
         _emit();
         continue;
       }
-
       if (info.state == RyvoOtaMeta.stateInstalling) continue;
+
       final reportedVer = info.currentVersion;
       final curUp = uptimeGetter?.call();
       final uptimeReset = preUptime != null && curUp != null && curUp < preUptime;
+      final restarted = disconnected || uptimeReset;
 
-      if (mode == 'ota' && !disconnected && !uptimeReset) {
+      // The board never restarted but reports a fresh device error: the
+      // update genuinely did not start on the device.
+      if (mode == 'ota' && !restarted && !seenRestartedVersion) {
         try {
           final aux = await _fetchAux();
           final errInfo = RyvoOtaMeta.parseDeviceError(aux.statusText);
@@ -1185,73 +1226,98 @@ class RyvoOtaController extends ChangeNotifier {
         } catch (_) {}
       }
 
-      if (mode == 'ota' &&
-          targetVer.isNotEmpty &&
-          reportedVer == targetVer &&
-          targetVer != prevVer) {
-        _info = info;
-        _succeed(mode: 'ota', newVer: reportedVer, prevVer: prevVer);
-        return;
-      }
-      if (mode == 'upload' &&
-          reportedVer.isNotEmpty &&
+      final bool rolledBack = restarted &&
           prevVer.isNotEmpty &&
-          reportedVer != prevVer) {
+          reportedVer == prevVer;
+      final bool versionMatch = mode == 'ota'
+          ? (targetVer.isNotEmpty && targetVer != prevVer && reportedVer == targetVer)
+          : (prevVer.isNotEmpty &&
+              reportedVer.isNotEmpty &&
+              reportedVer != prevVer);
+
+      if (rolledBack) {
         _info = info;
-        _succeed(
-          mode: 'upload',
-          newVer: reportedVer,
-          prevVer: prevVer,
-          uploadDetail: uploadDetail,
-        );
+        _rolledBack(reported: reportedVer);
         return;
       }
 
-      if ((disconnected || uptimeReset) &&
-          DateTime.now().difference(t0) >= rebootWait) {
-        _info = info;
-        if (mode == 'ota') {
-          if (targetVer.isNotEmpty && reportedVer == targetVer) {
-            _succeed(mode: 'ota', newVer: reportedVer, prevVer: prevVer);
-          } else {
-            _fail(
-              title: 'New version not confirmed',
-              desc:
-                  'Ryvo reconnected, but it is not running the expected firmware version.',
-              raw:
-                  'Reported: ${reportedVer.isNotEmpty ? reportedVer : 'unknown'} · Expected: ${targetVer.isNotEmpty ? targetVer : 'unknown'}',
-              hint:
-                  'The update did not apply or the board rolled back to the previous image.',
-              barPct: 100,
-              barLabel: 'Version mismatch',
-              steps: _otaSteps('done', '100%', 'done', 'Reconnected', 'fail', reportedVer.isNotEmpty ? reportedVer : 'Mismatch'),
-            );
-          }
+      if (versionMatch) {
+        seenRestartedVersion = true;
+        final upSecs = curUp ?? 0;
+        final stable = upSecs >= bootCheckUptime.inSeconds ||
+            now().difference(bootAt) >= bootCheckWallClock;
+        if (stable) {
+          _info = info;
+          _succeed(
+            mode: mode,
+            newVer: reportedVer,
+            prevVer: prevVer,
+            uploadDetail: uploadDetail,
+          );
           return;
         }
-        _unconfirmed(
-          ver: reportedVer,
-          uploadDetail: uploadDetail,
-          prevVer: prevVer,
-        );
-        return;
+        // New version is running, but it has not yet survived the board's
+        // one-minute boot check; keep confirming instead of claiming success.
+        _phase = OtaPhase.confirming;
+        _badge = 'Confirming…';
+        _headline = 'Confirming update';
+        _description =
+            'Ryvo is running $reportedVer. Waiting for the boot check to pass before declaring the update successful.';
+        _barLabel = 'Waiting for boot check…';
+        _steps = mode == 'upload'
+            ? _uploadSteps('done', uploadDetail, 'done', 'Update Successful!', 'active', 'Boot check…')
+            : _otaSteps('done', '100%', 'done', 'Restarted', 'active', 'Boot check…');
+        _emit();
+        continue;
       }
+      // Transitional or unknown version while restarting: keep confirming.
     }
 
-    _fail(
-      badge: 'Timed out',
-      title: 'Could not confirm update',
-      desc:
-          'Ryvo did not reconnect with a confirmed new version within 2 minutes.',
-      raw: 'Reconnect confirmation timed out',
-      hint:
-          'If Ryvo changed IP or is still booting, refresh Settings and check the installed version.',
-      barPct: 100,
-      barLabel: 'Confirmation timed out',
-      steps: mode == 'upload'
-          ? _uploadSteps('done', uploadDetail, 'done', 'Update Successful!', 'fail', 'Timed out')
-          : _otaSteps('done', '100%', 'fail', 'Timed out', 'pending', 'Not reached'),
-    );
+    // The confirm window elapsed without a confirmed outcome. This is not a
+    // verdict that the update failed; it only says it could not be confirmed.
+    _unconfirmedTimeout(mode: mode, uploadDetail: uploadDetail);
+  }
+
+  void _rolledBack({required String reported}) {
+    _phase = OtaPhase.rolledBack;
+    _badge = 'Rolled back';
+    _headline = 'Update rolled back';
+    _description =
+        'Ryvo restarted and is running $reported again. The new firmware image did not pass the boot check, so the board kept the previous version.';
+    _leftLabel = 'Installed';
+    _leftValue = reported.isNotEmpty ? reported : '--';
+    _rightLabel = 'Previous';
+    _rightValue = reported;
+    _errRaw = 'Board reports $reported after restart.';
+    _errHint =
+        'Pairing, Wi-Fi, switch names and routines were not changed. You can try the update again.';
+    _showBar = true;
+    _barIndeterminate = false;
+    _barPct = 100;
+    _barTone = 'err';
+    _barLabel = 'Rolled back to $reported';
+    _steps = _otaSteps('done', '100%', 'done', 'Restarted', 'fail', 'Rolled back');
+    _emit();
+  }
+
+  void _unconfirmedTimeout({required String mode, required String uploadDetail}) {
+    _phase = OtaPhase.unconfirmed;
+    _badge = 'Unconfirmed';
+    _headline = 'Update not confirmed yet';
+    _description =
+        'Ryvo did not reconnect with a confirmable version in time. The update may still have applied.';
+    _errRaw = 'Confirmation window elapsed without a confirmed version.';
+    _errHint =
+        'If Ryvo changed IP or is still booting, refresh Settings and check the installed version.';
+    _showBar = true;
+    _barIndeterminate = false;
+    _barPct = 100;
+    _barTone = 'warn';
+    _barLabel = 'Change unconfirmed';
+    _steps = mode == 'upload'
+        ? _uploadSteps('done', uploadDetail, 'done', 'Update Successful!', 'warn', 'Unconfirmed')
+        : _otaSteps('done', '100%', 'done', 'Restarted', 'warn', 'Unconfirmed');
+    _emit();
   }
 
   void _succeed({
@@ -1281,44 +1347,6 @@ class RyvoOtaController extends ChangeNotifier {
     _steps = mode == 'upload'
         ? _uploadSteps('done', uploadDetail, 'done', 'Update Successful!', 'done', newVer)
         : _otaSteps('done', '100%', 'done', 'Reconnected', 'done', newVer);
-    _emit();
-  }
-
-  void _unconfirmed({
-    required String ver,
-    required String uploadDetail,
-    required String prevVer,
-  }) {
-    _phase = OtaPhase.unconfirmed;
-    final hasPrev = prevVer.isNotEmpty;
-    _badge = 'Unconfirmed';
-    _headline = hasPrev
-        ? 'Reconnected: version unchanged'
-        : 'Reconnected: version unconfirmed';
-    _description = hasPrev
-        ? 'Ryvo restarted and still reports ${ver.isNotEmpty ? ver : 'the same version'}. Manual uploads do not carry a target version, so confirm your build manually.'
-        : 'Ryvo restarted and reports ${ver.isNotEmpty ? ver : 'an unknown version'}. The previous version was unknown, so a change could not be confirmed.';
-    _leftLabel = 'Installed';
-    _leftValue = ver.isNotEmpty ? ver : '--';
-    _rightLabel = hasPrev ? 'Previous' : 'Target';
-    _rightValue = hasPrev ? prevVer : 'Unknown';
-    _errRaw = 'Reported version after reconnect: ${ver.isNotEmpty ? ver : 'unknown'}';
-    _errHint = hasPrev
-        ? 'A rebuild with the same version string cannot be distinguished from a rollback.'
-        : 'Check for updates or inspect your build version manually.';
-    _showBar = true;
-    _barIndeterminate = false;
-    _barPct = 100;
-    _barTone = 'warn';
-    _barLabel = hasPrev ? 'Version unchanged' : 'Change unconfirmed';
-    _steps = _uploadSteps(
-      'done',
-      uploadDetail,
-      'done',
-      'Update Successful!',
-      'warn',
-      hasPrev ? (ver.isNotEmpty ? 'Still $ver' : 'Unchanged') : (ver.isNotEmpty ? ver : 'Unknown'),
-    );
     _emit();
   }
 
