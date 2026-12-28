@@ -1542,8 +1542,8 @@ class _SignInScreenState extends State<SignInScreen>
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      'Ryvo connects strictly to paired boards over encrypted /ryvo/v1/. '
-                      'No password login, no cloud hub required.',
+                      'Ryvo connects strictly to paired boards over\n'
+                      'encrypted /ryvo/v1/. No password login, no cloud hub.',
                       textAlign: TextAlign.center,
                       style: TextStyle(fontSize: 11.5, color: c.ink3),
                     ),

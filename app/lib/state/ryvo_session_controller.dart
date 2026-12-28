@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:http/http.dart' show ClientException;
 import 'package:material_ui/material_ui.dart';
 import 'package:ryvo/core/local_http_policy.dart';
 import 'package:ryvo/core/ryvo_compat.dart';
@@ -441,10 +442,16 @@ class RyvoSessionController extends ChangeNotifier {
     return found;
   }
 
-  static String _shortError(Object err) {
-    final raw = '$err'.replaceAll(RegExp(r'\s+'), ' ').trim();
-    if (raw.isEmpty) return err.runtimeType.toString();
-    return raw.length > 140 ? '${raw.substring(0, 140)}...' : raw;
+  static String _friendlyConnectError(Object err) {
+    if (err is TimeoutException) {
+      return 'Board did not respond. Check that it is powered on and on this Wi-Fi.';
+    }
+    if (err is SocketException ||
+        err is ClientException ||
+        err is HttpException) {
+      return 'Could not reach your board. Connect to the same Wi-Fi and try again.';
+    }
+    return 'Could not reach your paired Ryvo board on this Wi-Fi.';
   }
 
   bool _isFatalPairedError(PairedApiException e) =>
@@ -701,7 +708,7 @@ class RyvoSessionController extends ChangeNotifier {
     }
     _authError = lastPairedErr?.message ??
         (lastErr != null
-            ? 'Could not reach your paired Ryvo board on this Wi-Fi (${_shortError(lastErr)}).'
+            ? _friendlyConnectError(lastErr)
             : 'Could not verify your paired Ryvo board.');
     return (ok: false, hostname: null, apSsid: null);
   }

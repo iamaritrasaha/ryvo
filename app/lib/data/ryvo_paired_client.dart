@@ -266,16 +266,16 @@ class RyvoPairedClient {
         error:
             'Timed out reaching the board. Check that your phone is still connected to its hotspot and try again.',
       );
-    } on SocketException catch (e) {
+    } on SocketException {
       return (
         handshake: null,
         error:
-            'Could not reach the board (${e.message}). Stay connected to the board hotspot and try again.',
+            'Could not reach the board. Stay connected to the board hotspot and try again.',
       );
-    } on Object catch (e) {
+    } on Object {
       return (
         handshake: null,
-        error: 'Could not start pairing with the board ($e).',
+        error: 'Could not start pairing with the board. Try again.',
       );
     }
     final startJson = _tryDecodeMap(startResp.body);
@@ -490,18 +490,18 @@ class RyvoPairedClient {
         error:
             'Timed out waiting for the board to finish pairing. Stay connected to the board hotspot and tap Retry pairing.',
       );
-    } on SocketException catch (e) {
-      return PairingHandshakeResult(
+    } on SocketException {
+      return const PairingHandshakeResult(
         ok: false,
         errorCode: 'network_error',
         error:
-            'Lost connection to the board (${e.message}). Check that you are on the board hotspot and tap Retry pairing.',
+            'Lost connection to the board. Stay on the board hotspot and tap Retry pairing.',
       );
-    } on Object catch (e) {
-      return PairingHandshakeResult(
+    } on Object {
+      return const PairingHandshakeResult(
         ok: false,
         errorCode: 'error',
-        error: 'Could not finish pairing ($e).',
+        error: 'Could not finish pairing. Tap Retry pairing to try again.',
       );
     }
     final finJson = _tryDecodeMap(finResp.body);

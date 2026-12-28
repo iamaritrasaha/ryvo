@@ -124,7 +124,7 @@ class RyvoStatusPill extends StatelessWidget {
   }
 }
 
-/// Plain-HTTP risk disclosure panel used on sign-in and connection settings.
+/// Connection security disclosure panel used on sign-in and connection settings.
 class RyvoHttpRiskNotice extends StatelessWidget {
   const RyvoHttpRiskNotice({super.key, required this.text});
 
@@ -145,7 +145,7 @@ class RyvoHttpRiskNotice extends StatelessWidget {
           style: TextStyle(fontSize: 11.5, height: 1.4, color: c.ink2),
           children: <TextSpan>[
             TextSpan(
-              text: 'Local HTTP note: ',
+              text: 'Security note: ',
               style: TextStyle(fontWeight: FontWeight.w700, color: c.warn),
             ),
             TextSpan(text: text),

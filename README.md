@@ -42,11 +42,11 @@
 
 ## What is Ryvo?
 
-Ryvo is a local-first ESP32 room controller built with **ESPHome 2026.6.5** (ESP-IDF 5.5.4) and a native **Flutter Android app** (`app/`, package `com.iamaritrasaha.ryvo`, version `1.1.0+17`).
+Ryvo is a local-first ESP32 room controller built with **ESPHome 2026.6.5** (ESP-IDF 5.5.4) and a native **Flutter Android app** (`app/`, package `com.iamaritrasaha.ryvo`, version `1.1.0+18`).
 
 In the paired-only product build (`firmware/nodes/ryvo-room1-public.yaml`), each board ships with a unique per-board ID, setup code, hotspot name (`ryvo-<id6>-setup`), and hostname (`ryvo-<id6>.local`). The Android app and firmware communicate exclusively over mutually authenticated, AES-256-GCM encrypted `/ryvo/v1/*` endpoints served by a dedicated ESP-IDF HTTP server (`16 KB` task stack, `CONFIG_LWIP_MAX_SOCKETS=16`). Legacy Basic Auth sign-in, manual IP login, and discovery of non-paired boards have been removed from the app.
 
-> **Release status:** End-to-end Wi-Fi QR pairing and encrypted LAN reconnect are proven on real hardware (`ESP32-D0WD-V3` rev `3.1`, board `ryvo-7d2106`). Signed firmware `v1.1.0` (`16 KB` `httpd` stack, exact HTTP status codes) is live at [GitHub Releases](https://github.com/iamaritrasaha/ryvo/releases/tag/v1.1.0). The latest post-audit firmware and paired-only Android app (`1.1.0+17`) are built, signed, and verified locally; the Play Store listing kit is ready in [store/LISTING.md](store/LISTING.md). Legacy firmware and `firmware/web/` remain in Git for reference.
+> **Release status:** End-to-end Wi-Fi QR pairing and encrypted LAN reconnect are proven on real hardware (`ESP32-D0WD-V3` rev `3.1`, board `ryvo-7d2106`). Signed firmware `v1.1.0` (`16 KB` `httpd` stack, exact HTTP status codes) is live at [GitHub Releases](https://github.com/iamaritrasaha/ryvo/releases/tag/v1.1.0). The latest post-audit firmware and paired-only Android app (`1.1.0+18`) are built, signed, and verified locally; the Play Store listing kit is ready in [store/LISTING.md](store/LISTING.md). Legacy firmware and `firmware/web/` remain in Git for reference.
 
 ## Features
 
@@ -159,10 +159,10 @@ Release signing credentials live outside the repository (`RYVO_KEY_PROPERTIES` e
 ```text
 ryvo/
 ├── .github/workflows/release.yml   # Manual draft/test signed release workflow (until Stage 7 finishes)
-├── app/                            # Flutter Android app (com.iamaritrasaha.ryvo, v1.1.0+17)
+├── app/                            # Flutter Android app (com.iamaritrasaha.ryvo, v1.1.0+18)
 │   ├── android/                    # Manifest, SoftAP/crypto/NSD/TTS/STT/SAF, yellow launcher icons
 │   ├── lib/                        # core, data, june, state, ui (QR wizard, Room Plate, Settings, OTA)
-│   ├── test/                       # 158 unit and widget tests
+│   ├── test/                       # 160 unit and widget tests
 │   └── tool/                       # Dart QR encoder helper & PairingQrPayload verifier test
 ├── docs/                           # Architecture, Room 1 wiring SVGs, API and OTA design notes
 ├── firmware/

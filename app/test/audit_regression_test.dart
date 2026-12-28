@@ -22,6 +22,7 @@ import 'package:ryvo/state/ryvo_session_controller.dart';
 import 'package:ryvo/ui/pair_wizard_screen.dart';
 import 'package:ryvo/ui/sign_in_screen.dart';
 import 'package:ryvo/ui/widgets/paired_devices_sheet.dart';
+import 'package:ryvo/ui/widgets/ryvo_chrome.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _MemSecrets implements SecretStore {
@@ -611,6 +612,84 @@ void main() {
     room.dispose();
     session.dispose();
   });
+
+  test('Reconnect maps raw network exceptions to short friendly messages', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final prefs = await RyvoPrefs.load();
+    final key = _hexKey32();
+    final secrets = _MemSecrets()..pairKeyHex = key;
+    await prefs.savePairingMeta(
+      baseUrl: 'http://ryvo-7d2106.local',
+      deviceName: 'Ryvo Room 1',
+      boardId: '0123456789abcdef0123456789abcdef',
+      keyId: 1,
+      hostname: 'ryvo-7d2106.local',
+    );
+    final crypto = RyvoPairingCrypto(_FakeCrypto());
+    final board = _ThrowingConnectClient(crypto: crypto);
+    final session = RyvoSessionController(
+      prefs: prefs,
+      secrets: secrets,
+      api: RyvoApiClient(httpClient: MockClient((_) async => http.Response('{}', 500))),
+      discovery: _FakeDiscovery(),
+      discoveryResolveTimeout: Duration.zero,
+      lanProbe: () async => const <String>[],
+      pairedClient: board,
+    );
+
+    board.errorToThrow = http.ClientException(
+      "SocketException: Failed host lookup: 'ryvo-7d2106.local' "
+      '(OS Error: No address associated with hostname, errno = 7)',
+    );
+    expect(await session.reconnectSavedPairing(), isFalse);
+    expect(
+      session.authError,
+      'Could not reach your board. Connect to the same Wi-Fi and try again.',
+    );
+    expect(session.authError, isNot(contains('ClientException')));
+    expect(session.authError, isNot(contains('SocketException')));
+    expect(session.authError, isNot(contains('OS Error')));
+
+    board.errorToThrow = TimeoutException(
+      'Future not completed',
+      const Duration(seconds: 5),
+    );
+    expect(await session.reconnectSavedPairing(), isFalse);
+    expect(
+      session.authError,
+      'Board did not respond. Check that it is powered on and on this Wi-Fi.',
+    );
+    expect(session.authError, isNot(contains('TimeoutException')));
+    session.dispose();
+  });
+
+  testWidgets('Security notice uses Security note heading instead of Local HTTP note', (tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: RyvoHttpRiskNotice(text: 'Encrypted over local Wi-Fi.'),
+        ),
+      ),
+    );
+    expect(
+      find.textContaining('Security note:', findRichText: true),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('Local HTTP note:', findRichText: true),
+      findsNothing,
+    );
+  });
+}
+
+class _ThrowingConnectClient extends RyvoPairedClient {
+  _ThrowingConnectClient({required super.crypto});
+  Object errorToThrow = const SocketException('unreachable');
+
+  @override
+  Future<PairedBoardSession> ensureSession({bool forceNew = false}) async {
+    throw errorToThrow;
+  }
 }
 
 class _RejectingAuthClient extends RyvoPairedClient {
