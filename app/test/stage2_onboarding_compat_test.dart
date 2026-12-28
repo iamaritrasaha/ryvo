@@ -702,14 +702,11 @@ void main() {
     final prefs = await RyvoPrefs.load();
     final secrets = _MemSecrets();
     final crypto = RyvoPairingCrypto(_FakeCrypto());
-    var checkCount = 0;
+    var manifestFetches = 0;
 
     final paired = _MiniPairedClient(
       crypto: crypto,
-      onCmd: (op, args) async {
-        if (op == 'update_check') checkCount++;
-        return <String, dynamic>{'ok': true};
-      },
+      onCmd: (op, args) async => <String, dynamic>{'ok': true},
       state: <String, dynamic>{
         'cur_ver': '1.1.0',
         'lat_ver': '1.0.9',
@@ -735,17 +732,50 @@ void main() {
 
     final ota = RyvoOtaController(
       session: session,
-      checkPollInterval: const Duration(milliseconds: 5),
+      client: RyvoOtaClient(
+        httpClient: MockClient((req) async {
+          if (req.url.path == '/manifest.json') {
+            manifestFetches++;
+            // Downgrade manifest: 1.0.9 < the board's 1.1.0.
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'name': 'Ryvo 1.0.9',
+                'version': '1.0.9',
+                'project_name': 'ryvo.room1',
+                'proto_ver': 1,
+                'min_app_ver': '1.0.0',
+                'signed': true,
+                'builds': <Map<String, dynamic>>[
+                  <String, dynamic>{
+                    'chipFamily': 'ESP32',
+                    'ota': <String, dynamic>{
+                      'path': 'ryvo-room1.ota.bin',
+                      'md5': '0123456789abcdef0123456789abcdef',
+                      'sha256': '00' * 32,
+                    },
+                  },
+                ],
+              }),
+              200,
+            );
+          }
+          return http.Response('{}', 500);
+        }),
+        manifestUrl: Uri.parse('https://releases.test/manifest.json'),
+      ),
       autoCheckCooldown: const Duration(hours: 6),
     );
     await ota.refreshStatus();
+    expect(ota.phase, OtaPhase.idle);
+    await ota.checkForUpdates();
     // Downgrade manifest (1.0.9 < 1.1.0) must never become available.
     expect(ota.phase, OtaPhase.upToDate);
     expect(ota.canInstall, isFalse);
 
     await ota.autoCheckIfDue();
     await ota.autoCheckIfDue();
-    expect(checkCount, 1);
+    // Cooldown suppressed the second silent auto-check.
+    expect(manifestFetches, 2);
 
     ota.dispose();
     session.dispose();

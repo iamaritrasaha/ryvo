@@ -345,7 +345,7 @@ void main() {
     client.close();
   });
 
-  test('RyvoOtaController handles _fetchAux errors during reconnect and keeps available state on refresh failure', () async {
+  test('RyvoOtaController survives dropped status polls during confirm and keeps available state on refresh failure', () async {
     SharedPreferences.setMockInitialValues(<String, Object>{
       'ryvo_device_url': 'http://192.168.0.225',
       'ryvo_web_username': 'ryvo',
@@ -375,43 +375,77 @@ void main() {
 
     var statusMode = 'avail';
     var failRefresh = false;
-    var throwAux = false;
+    var dropStatusOnce = false;
     var uptime = 100;
+    final manifestBody = <String, dynamic>{
+      'name': 'Ryvo 1.2.0',
+      'version': '1.2.0',
+      'project_name': 'ryvo.room1',
+      'proto_ver': 1,
+      'min_app_ver': '1.1.0',
+      'signed': true,
+      'builds': <Map<String, dynamic>>[
+        <String, dynamic>{
+          'chipFamily': 'ESP32',
+          'ota': <String, dynamic>{
+            'path': 'ryvo-room1.ota.bin',
+            'md5': '0123456789abcdef0123456789abcdef',
+            'sha256': List<String>.filled(64, '0').join(),
+            'summary': 'Audit build',
+            'release_url': 'https://github.com/iamaritrasaha/ryvo/releases',
+          },
+        },
+      ],
+    };
+    final binBytes = Uint8List.fromList(List<int>.generate(2048, (i) => 0xE9));
     final otaClient = RyvoOtaClient(
       httpClient: MockClient((req) async {
-        if (failRefresh) throw const SocketException('offline blip');
         if (req.url.path == '/update/Firmware%20Update') {
-          if (statusMode == 'avail') {
-            return http.Response(
-              '{"state":"UPDATE AVAILABLE","current_version":"1.0.0","value":"1.2.0"}',
-              200,
-            );
+          if (failRefresh) throw const SocketException('offline blip');
+          if (dropStatusOnce) {
+            dropStatusOnce = false;
+            throw const SocketException('status dropped');
           }
           return http.Response(
-            '{"state":"NO UPDATE","current_version":"1.2.0","value":"1.2.0"}',
+            '{"state":"NO UPDATE","current_version":"${statusMode == 'avail' ? '1.0.0' : '1.2.0'}"}',
             200,
           );
         }
-        if (req.url.path == '/update/Firmware%20Update/install') {
-          statusMode = 'updated';
-          uptime = 65;
-          return http.Response('', 200);
+        if (req.url.path == '/manifest.json') {
+          return http.Response(jsonEncode(manifestBody), 200);
         }
-        if (throwAux) throw const SocketException('aux dropped');
-        return http.Response('{"value":""}', 200);
+        if (req.url.path == '/ryvo-room1.ota.bin') {
+          return http.Response.bytes(binBytes, 200);
+        }
+        return http.Response('Not found', 404);
       }),
+      manifestUrl: Uri.parse('https://releases.test/manifest.json'),
     );
 
     final ota = RyvoOtaController(
       session: session,
       client: otaClient,
-      checkPollInterval: Duration.zero,
-      installPollInterval: Duration.zero,
       reconnectPollInterval: Duration.zero,
       uptimeGetter: () => uptime,
+      fileHasher: (path) async => Uint8List(32),
+      uploadOverride:
+          ({required baseUrl, required username, required password, required file, required onProgress}) async {
+            dropStatusOnce = true; // the first confirm poll drops
+            statusMode = 'updated';
+            uptime = 65;
+            return const OtaUploadResult(
+              statusCode: 200,
+              body: 'Update Successful!',
+              succeeded: true,
+              explicitFail: false,
+            );
+          },
     );
 
     await ota.refreshStatus();
+    expect(ota.phase, OtaPhase.idle);
+
+    await ota.checkForUpdates();
     expect(ota.phase, OtaPhase.available);
 
     // Transient refresh failure preserves available state.
@@ -419,9 +453,8 @@ void main() {
     await ota.refreshStatus();
     expect(ota.phase, OtaPhase.available);
 
-    // Install succeeds even when aux throws during reconnect.
+    // Install succeeds even when a status poll drops during reconnect.
     failRefresh = false;
-    throwAux = true;
     await ota.installUpdate();
     expect(ota.busy, isFalse);
     expect(ota.phase, OtaPhase.updated);

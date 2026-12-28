@@ -259,6 +259,9 @@ class MainActivity : FlutterActivity() {
                         pendingFileResult = null
                         result.success(null)
                     }
+                } else if (call.method == "getCacheDir") {
+                    // App cache dir for app-driven firmware downloads.
+                    result.success(cacheDir.absolutePath)
                 } else {
                     result.notImplemented()
                 }

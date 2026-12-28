@@ -736,22 +736,55 @@ void main() {
 
     final tempFile = File('${Directory.systemTemp.path}/ryvo_paired_ota_test.bin');
     await tempFile.writeAsBytes(List<int>.filled(1024, 0xE9));
+    final manifestBody = <String, dynamic>{
+      'name': 'Ryvo 1.2.0',
+      'version': '1.2.0',
+      'project_name': 'ryvo.room1',
+      'proto_ver': 1,
+      'min_app_ver': '1.1.0',
+      'signed': true,
+      'builds': <Map<String, dynamic>>[
+        <String, dynamic>{
+          'chipFamily': 'ESP32',
+          'ota': <String, dynamic>{
+            'path': 'ryvo-room1.ota.bin',
+            'md5': '0123456789abcdef0123456789abcdef',
+            'sha256': List<String>.filled(64, '0').join(),
+            'summary': 'Paired rig build',
+            'release_url': 'https://github.com/iamaritrasaha/ryvo/releases',
+          },
+        },
+      ],
+    };
+    final binBytes = Uint8List.fromList(List<int>.generate(2048, (i) => 0xE9));
     final ota = RyvoOtaController(
       session: rig.session,
+      client: RyvoOtaClient(
+        httpClient: MockClient((req) async {
+          if (req.url.path == '/manifest.json') {
+            return http.Response(jsonEncode(manifestBody), 200);
+          }
+          if (req.url.path == '/ryvo-room1.ota.bin') {
+            return http.Response.bytes(binBytes, 200);
+          }
+          return http.Response('Not found', 404);
+        }),
+        manifestUrl: Uri.parse('https://releases.test/manifest.json'),
+      ),
       filePicker: _FakeFilePicker(
         PickedFirmwareFile(name: 'fw.bin', sizeBytes: 1024, path: tempFile.path),
       ),
-      checkPollInterval: const Duration(milliseconds: 5),
-      installPollInterval: const Duration(milliseconds: 5),
       reconnectPollInterval: const Duration(milliseconds: 5),
       uptimeGetter: () => (rig.paired.state['uptime_s'] as int),
+      fileHasher: (path) async => Uint8List(32),
     );
     await ota.refreshStatus();
-    expect(ota.phase, OtaPhase.upToDate);
+    expect(ota.phase, OtaPhase.idle);
     await ota.checkForUpdates();
     expect(ota.phase, OtaPhase.available);
     expect(ota.info?.title, 'Ryvo 1.2.0');
     final preEnsures = rig.paired.ensureCalls;
+    rig.paired.nextUploadVer = '1.2.0';
     await ota.installUpdate();
     expect(ota.phase, OtaPhase.updated);
     expect(rig.paired.ensureCalls, greaterThan(preEnsures));
@@ -760,7 +793,8 @@ void main() {
     rig.paired.nextUploadVer = '1.3.0';
     await ota.pickBinFile();
     await ota.uploadSelectedFile();
-    expect(rig.paired.uploadCalls, 1);
+    // One app-driven install upload + one manual file upload.
+    expect(rig.paired.uploadCalls, 2);
     expect(ota.phase, OtaPhase.updated);
     expect(ota.info?.currentVersion, '1.3.0');
 

@@ -22,7 +22,11 @@ class FirmwareUpdateCard extends StatelessWidget {
             Icons.check_circle_outline,
           ),
           OtaPhase.available => (c.accent, Icons.arrow_circle_down_outlined),
-          OtaPhase.installing || OtaPhase.checking || OtaPhase.confirming => (
+          OtaPhase.downloading ||
+          OtaPhase.sending ||
+          OtaPhase.installing ||
+          OtaPhase.checking ||
+          OtaPhase.confirming => (
             c.warn,
             Icons.downloading_outlined,
           ),

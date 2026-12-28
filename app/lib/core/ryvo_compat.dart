@@ -1,7 +1,7 @@
 /// App-to-board protocol and semver compatibility checks.
 abstract final class RyvoCompat {
   static const int supportedProtoVer = 1;
-  static const String currentAppVer = '1.1.0';
+  static const String currentAppVer = '1.1.1';
 
   /// Parses strict `X.Y.Z` (optional leading `v`) into integer components.
   static (int, int, int)? parseSemver(String? raw) {

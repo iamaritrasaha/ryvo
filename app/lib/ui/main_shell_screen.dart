@@ -26,6 +26,15 @@ import 'package:ryvo/ui/widgets/ryvo_chrome.dart';
 import 'package:ryvo/ui/widgets/ryvo_motion.dart';
 import 'package:ryvo/ui/widgets/settings_sheet.dart';
 
+/// Release manifest source for app-driven firmware updates. Defaults to the
+/// GitHub Releases URL baked into `RyvoOtaClient`; a build may override it
+/// with `--dart-define=RYVO_MANIFEST_URL=...` (e.g. a private LAN test source).
+final Uri? _kManifestUrlOverride = () {
+  const raw = String.fromEnvironment('RYVO_MANIFEST_URL');
+  if (raw.trim().isEmpty) return null;
+  return Uri.tryParse(raw.trim());
+}();
+
 /// Main single-screen Ryvo shell with live SSE Room Plate and Stage 5 June tab.
 class MainShellScreen extends StatefulWidget {
   const MainShellScreen({
@@ -98,6 +107,15 @@ class _MainShellScreenState extends State<MainShellScreen>
     _ota = RyvoOtaController(
       session: widget.controller,
       uptimeGetter: () => _room.state.uptimeSeconds ?? 0,
+      // Release manifest source: GitHub by default; a --dart-define lets a
+      // test build point at a private/local source without code changes.
+      manifestUrl: _kManifestUrlOverride,
+      fileHasher: widget.controller.isPairedMode
+          ? (path) => widget.controller.activePairedClient!
+                .pairingCrypto
+                .backend
+                .sha256File(path)
+          : null,
     );
     _room.start();
     _june.init();
