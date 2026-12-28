@@ -42,7 +42,7 @@ substitutions:
   routine_max_steps: "16"
   routine_queue_depth: "8"
   ryvo_project_name: "ryvo.room1"
-  ryvo_project_version: "1.1.0"
+  ryvo_project_version: "1.1.1"
   update_manifest_url: "https://github.com/iamaritrasaha/ryvo/releases/latest/download/manifest.json"
 
 esphome:
