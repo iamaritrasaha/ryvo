@@ -105,7 +105,7 @@ class _FakeOfflineTts implements OfflineTtsEngine {
 
 void main() {
   testWidgets(
-    'RyvoApp has no forced 1.6s splash delay once boot finishes',
+    'RyvoApp keeps 1.6s splash screen with animated spinner before transitioning',
     (tester) async {
       SharedPreferences.setMockInitialValues(<String, Object>{});
       final prefs = await RyvoPrefs.load();
@@ -122,9 +122,20 @@ void main() {
         RyvoApp(controller: ctrl, enableRoomTimers: true),
       );
       await ctrl.boot();
-      // Start the AnimatedSwitcher cross-fade, then finish its 300ms duration
-      // (no 1600 ms forced splash hold).
-      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.byKey(const ValueKey<String>('gate-boot')), findsOneWidget);
+      final rotStart = tester
+          .widget<RotationTransition>(find.byType(RotationTransition).first)
+          .turns
+          .value;
+      await tester.pump(const Duration(milliseconds: 500));
+      final rotNext = tester
+          .widget<RotationTransition>(find.byType(RotationTransition).first)
+          .turns
+          .value;
+      expect(rotNext, isNot(equals(rotStart)));
+
+      await tester.pump(const Duration(milliseconds: 1000));
       await tester.pump(const Duration(milliseconds: 350));
       expect(find.byKey(const ValueKey<String>('gate-boot')), findsNothing);
       expect(find.byKey(const ValueKey<String>('gate-signin')), findsOneWidget);
