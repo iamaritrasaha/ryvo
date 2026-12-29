@@ -162,9 +162,9 @@ class _RyvoHomeGateState extends State<_RyvoHomeGate> {
                 const SizedBox(height: 22),
                 RepaintBoundary(
                   child: _RyvoRingSpinner(
-                    size: 42,
+                    size: 38,
                     color: c.accent,
-                    trackColor: c.line,
+                    trackColor: c.lineStrong,
                   ),
                 ),
               ],
@@ -204,8 +204,9 @@ class _RyvoHomeGateState extends State<_RyvoHomeGate> {
   }
 }
 
-/// Precision dual-ring spinner with a tapered glowing arc, leading bead,
-/// and subtle counter-rotating inner arc. Respects reduced-motion settings.
+/// Minimal 8-segment rotary ring echoing Ryvo's 8-switch room plate.
+/// Cached on a single GPU layer and rotated smoothly via [RotationTransition]
+/// (zero per-frame canvas repaints). Respects reduced-motion settings.
 class _RyvoRingSpinner extends StatefulWidget {
   const _RyvoRingSpinner({
     required this.size,
@@ -224,7 +225,6 @@ class _RyvoRingSpinner extends StatefulWidget {
 class _RyvoRingSpinnerState extends State<_RyvoRingSpinner>
     with SingleTickerProviderStateMixin {
   late final AnimationController _ctrl;
-  late final Animation<double> _reverseTurns;
   bool _canAnimate = true;
 
   @override
@@ -232,9 +232,8 @@ class _RyvoRingSpinnerState extends State<_RyvoRingSpinner>
     super.initState();
     _ctrl = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 1200),
+      duration: const Duration(milliseconds: 1100),
     );
-    _reverseTurns = Tween<double>(begin: 0.0, end: -1.0).animate(_ctrl);
   }
 
   @override
@@ -261,162 +260,57 @@ class _RyvoRingSpinnerState extends State<_RyvoRingSpinner>
     return SizedBox(
       width: widget.size,
       height: widget.size,
-      child: Stack(
-        alignment: Alignment.center,
-        children: <Widget>[
-          // Static delicate track + soft ambient ring.
-          CustomPaint(
-            size: Size.square(widget.size),
-            painter: _SpinnerTrackPainter(
-              color: widget.color,
-              trackColor: widget.trackColor,
-            ),
+      child: RotationTransition(
+        turns: _ctrl,
+        child: CustomPaint(
+          painter: _RingSpinnerPainter(
+            color: widget.color,
+            trackColor: widget.trackColor,
           ),
-          // Counter-rotating thin inner arc for instrument depth.
-          RotationTransition(
-            turns: _reverseTurns,
-            child: CustomPaint(
-              size: Size.square(widget.size),
-              painter: _InnerArcPainter(color: widget.color),
-            ),
-          ),
-          // Primary tapered outer arc with leading highlight bead.
-          RotationTransition(
-            turns: _ctrl,
-            child: CustomPaint(
-              size: Size.square(widget.size),
-              painter: _RingSpinnerPainter(color: widget.color),
-            ),
-          ),
-          // Tiny centered anchor dot.
-          Container(
-            width: 4,
-            height: 4,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: widget.color.withValues(alpha: 0.75),
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }
 }
 
-class _SpinnerTrackPainter extends CustomPainter {
-  const _SpinnerTrackPainter({required this.color, required this.trackColor});
+class _RingSpinnerPainter extends CustomPainter {
+  const _RingSpinnerPainter({required this.color, required this.trackColor});
 
   final Color color;
   final Color trackColor;
 
   @override
   void paint(Canvas canvas, Size size) {
-    const outerStroke = 1.6;
+    const count = 8;
+    const stroke = 3.2;
+    const gap = 0.28;
+    const segSweep = (2 * math.pi / count) - gap;
     final center = (Offset.zero & size).center;
-    final outerRadius = (size.shortestSide - 8.0) / 2;
-
-    // Soft outer hairline track.
-    canvas.drawCircle(
-      center,
-      outerRadius,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = outerStroke
-        ..color = trackColor.withValues(alpha: 0.45),
-    );
-
-    // Subtle inner hairline track.
-    canvas.drawCircle(
-      center,
-      outerRadius * 0.62,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.0
-        ..color = trackColor.withValues(alpha: 0.25),
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant _SpinnerTrackPainter oldDelegate) =>
-      oldDelegate.color != color || oldDelegate.trackColor != trackColor;
-}
-
-class _InnerArcPainter extends CustomPainter {
-  const _InnerArcPainter({required this.color});
-
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final center = (Offset.zero & size).center;
-    final radius = ((size.shortestSide - 8.0) / 2) * 0.62;
+    final radius = (size.shortestSide - stroke) / 2;
     final arcRect = Rect.fromCircle(center: center, radius: radius);
 
-    canvas.drawArc(
-      arcRect,
-      0,
-      math.pi * 0.55,
-      false,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.5
-        ..strokeCap = StrokeCap.round
-        ..color = color.withValues(alpha: 0.45),
-    );
-  }
+    // Subtle phosphor trail behind the leading segment (clockwise).
+    const weights = <double>[1.0, 0.72, 0.46, 0.26, 0.12, 0.0, 0.0, 0.0];
+    final baseTrack = trackColor.withValues(alpha: 0.48);
 
-  @override
-  bool shouldRepaint(covariant _InnerArcPainter oldDelegate) =>
-      oldDelegate.color != color;
-}
-
-class _RingSpinnerPainter extends CustomPainter {
-  const _RingSpinnerPainter({required this.color});
-
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    const stroke = 2.8;
-    const sweep = math.pi * 1.35;
-    final center = (Offset.zero & size).center;
-    final radius = (size.shortestSide - 8.0) / 2;
-    final arcRect = Rect.fromCircle(center: center, radius: radius);
-
-    final sweepPaint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = stroke
-      ..strokeCap = StrokeCap.round
-      ..shader = SweepGradient(
-        startAngle: 0,
-        endAngle: sweep,
-        colors: <Color>[
-          color.withValues(alpha: 0.0),
-          color.withValues(alpha: 0.30),
-          color,
-        ],
-        stops: const <double>[0.0, 0.55, 1.0],
-      ).createShader(arcRect);
-    canvas.drawArc(arcRect, 0, sweep, false, sweepPaint);
-
-    // Soft halo + crisp leading bead at the head of the arc.
-    final tip = Offset(
-      center.dx + math.cos(sweep) * radius,
-      center.dy + math.sin(sweep) * radius,
-    );
-    canvas.drawCircle(
-      tip,
-      3.8,
-      Paint()..color = color.withValues(alpha: 0.22),
-    );
-    canvas.drawCircle(
-      tip,
-      1.8,
-      Paint()..color = color,
-    );
+    for (var i = 0; i < count; i++) {
+      final startAngle = -math.pi / 2 - i * (2 * math.pi / count) + gap / 2;
+      final segColor = Color.lerp(baseTrack, color, weights[i])!;
+      canvas.drawArc(
+        arcRect,
+        startAngle,
+        segSweep,
+        false,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = stroke
+          ..strokeCap = StrokeCap.round
+          ..color = segColor,
+      );
+    }
   }
 
   @override
   bool shouldRepaint(covariant _RingSpinnerPainter oldDelegate) =>
-      oldDelegate.color != color;
+      oldDelegate.color != color || oldDelegate.trackColor != trackColor;
 }
