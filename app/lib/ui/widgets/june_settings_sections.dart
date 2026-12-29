@@ -1,7 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:ryvo/core/ryvo_theme.dart';
+import 'package:ryvo/june/offline_model_manifest.dart';
+import 'package:ryvo/june/offline_model_manager.dart';
 import 'package:ryvo/june/ryvo_gemini.dart';
-import 'package:ryvo/june/ryvo_gemini_tts.dart';
 import 'package:ryvo/june/ryvo_memory.dart';
 import 'package:ryvo/state/june_controller.dart';
 
@@ -114,23 +115,33 @@ class _VoiceSettingsCard extends StatefulWidget {
 }
 
 class _VoiceSettingsCardState extends State<_VoiceSettingsCard> {
-  String _previewLang = 'en';
-
   @override
   Widget build(BuildContext context) {
     final c = RyvoColors.of(context);
     final june = widget.june;
     return ListenableBuilder(
-      listenable: june,
+      listenable: june.offlineModels != null
+          ? Listenable.merge(<Listenable>[june, june.offlineModels!])
+          : june,
       builder: (context, _) {
         final vp = june.voice.voicePrefs;
-        final gp = june.geminiTtsPrefs;
-        final voices = june.voice.rankedVoices;
+        final op = june.offlineVoicePrefs;
+        final models = june.offlineModels;
+        final anyOfflineTts =
+            june.hasOfflineTtsFor('en') ||
+            june.hasOfflineTtsFor('hi') ||
+            june.hasOfflineTtsFor('bn');
+        final ttsModels = OfflineModelManifest.all
+            .where((m) => m.kind == OfflineModelKind.tts)
+            .toList();
+        final sttModels = OfflineModelManifest.all
+            .where((m) => m.kind == OfflineModelKind.stt)
+            .toList();
         return _CardShell(
           title: 'Voice',
           badge: vp.muted
               ? 'Muted'
-              : (gp.enabled && june.gemini.hasKey ? 'Gemini TTS' : 'Phone'),
+              : (anyOfflineTts ? 'Offline' : 'Auto fallback'),
           badgeColor: vp.muted ? c.ink3 : c.ok,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -151,65 +162,25 @@ class _VoiceSettingsCardState extends State<_VoiceSettingsCard> {
                 contentPadding: EdgeInsets.zero,
                 dense: true,
                 title: Text(
-                  'Use Gemini voice (${RyvoGeminiTtsClient.defaultModel})',
+                  'Use offline voices',
                   style: TextStyle(fontSize: 12.5, color: c.ink),
                 ),
                 subtitle: Text(
                   june.ttsStatusNote,
                   style: RyvoTheme.monoBase.copyWith(
                     fontSize: 10,
-                    color: june.geminiTts?.isCoolingDown == true ? c.warn : c.ink3,
+                    color: c.ink3,
                   ),
                 ),
-                value: gp.enabled,
+                value: op.enabled,
                 activeThumbColor: c.accent,
-                onChanged: (on) => june.setGeminiTtsPrefs(gp.copyWith(enabled: on)),
-              ),
-              Container(
-                margin: const EdgeInsets.only(top: 6, bottom: 12),
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: c.bg,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: c.line),
-                ),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Container(
-                      width: 3,
-                      height: 32,
-                      margin: const EdgeInsets.only(right: 8, top: 2),
-                      decoration: BoxDecoration(
-                        color: c.accent,
-                        borderRadius: BorderRadius.circular(2),
-                      ),
-                    ),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Text(
-                            RyvoGeminiTtsClient.privacyDisclosure,
-                            style: TextStyle(fontSize: 11, height: 1.35, color: c.ink2),
-                          ),
-                          const SizedBox(height: 3),
-                          Text(
-                            RyvoGeminiTtsClient.pricingNote,
-                            style: RyvoTheme.monoBase.copyWith(
-                              fontSize: 10,
-                              height: 1.3,
-                              color: c.ink3,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
+                onChanged: (on) => june.setOfflineVoicePrefs(
+                  op.copyWith(enabled: on),
                 ),
               ),
+              const SizedBox(height: 8),
               Text(
-                'PREVIEW LANGUAGE',
+                'PUSH-TO-TALK LANGUAGE',
                 style: RyvoTheme.monoBase.copyWith(
                   fontSize: 10,
                   fontWeight: FontWeight.w700,
@@ -226,12 +197,18 @@ class _VoiceSettingsCardState extends State<_VoiceSettingsCard> {
                   border: Border.all(color: c.line),
                 ),
                 child: Row(
-                  children: RyvoGeminiTtsClient.previewLanguages.entries.map((e) {
-                    final sel = _previewLang == e.key;
+                  children: const <(String, String)>[
+                    ('en', 'English'),
+                    ('hi', 'Hindi'),
+                    ('bn', 'Bengali'),
+                  ].map((pair) {
+                    final sel = op.sttLang == pair.$1;
                     return Expanded(
                       child: InkWell(
                         borderRadius: BorderRadius.circular(6),
-                        onTap: () => setState(() => _previewLang = e.key),
+                        onTap: () => june.setOfflineVoicePrefs(
+                          op.copyWith(sttLang: pair.$1),
+                        ),
                         child: AnimatedContainer(
                           duration: const Duration(milliseconds: 150),
                           padding: const EdgeInsets.symmetric(vertical: 6),
@@ -244,7 +221,7 @@ class _VoiceSettingsCardState extends State<_VoiceSettingsCard> {
                             ),
                           ),
                           child: Text(
-                            e.value.label,
+                            pair.$2,
                             style: TextStyle(
                               fontSize: 12,
                               fontWeight: sel ? FontWeight.w700 : FontWeight.w500,
@@ -257,270 +234,51 @@ class _VoiceSettingsCardState extends State<_VoiceSettingsCard> {
                   }).toList(),
                 ),
               ),
-              const SizedBox(height: 10),
-              for (final opt in RyvoGeminiTtsClient.femaleVoices) ...<Widget>[
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 5),
-                  child: Material(
-                    color: gp.voiceName == opt.voiceName ? c.tileOn : c.bg,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
-                      side: BorderSide(
-                        color: gp.voiceName == opt.voiceName ? c.accent : c.line,
-                        width: gp.voiceName == opt.voiceName ? 1.2 : 1.0,
-                      ),
-                    ),
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(8),
-                      onTap: () => june.setGeminiTtsPrefs(
-                        gp.copyWith(voiceName: opt.voiceName),
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 7,
-                        ),
-                        child: Row(
-                          children: <Widget>[
-                            Icon(
-                              gp.voiceName == opt.voiceName
-                                  ? Icons.radio_button_checked
-                                  : Icons.radio_button_off,
-                              size: 16,
-                              color: gp.voiceName == opt.voiceName
-                                  ? c.accent
-                                  : c.ink3,
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: <Widget>[
-                                  Text(
-                                    opt.label,
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      fontWeight: gp.voiceName == opt.voiceName
-                                          ? FontWeight.w700
-                                          : FontWeight.w600,
-                                      color: c.ink,
-                                    ),
-                                  ),
-                                  Text(
-                                    opt.tone,
-                                    style: TextStyle(
-                                      fontSize: 10.5,
-                                      color: c.ink3,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            InkWell(
-                              borderRadius: BorderRadius.circular(6),
-                              onTap: june.previewingVoice
-                                  ? null
-                                  : () => june.previewGeminiVoice(
-                                      voiceName: opt.voiceName,
-                                      langKey: _previewLang,
-                                    ),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 4,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: gp.voiceName == opt.voiceName
-                                      ? c.accentSoft
-                                      : c.tile,
-                                  borderRadius: BorderRadius.circular(6),
-                                  border: Border.all(
-                                    color: gp.voiceName == opt.voiceName
-                                        ? c.accent
-                                        : c.lineStrong,
-                                  ),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: <Widget>[
-                                    Icon(
-                                      Icons.play_arrow_rounded,
-                                      size: 13,
-                                      color: gp.voiceName == opt.voiceName
-                                          ? c.accent
-                                          : c.ink2,
-                                    ),
-                                    const SizedBox(width: 3),
-                                    Text(
-                                      'PREVIEW',
-                                      style: RyvoTheme.monoBase.copyWith(
-                                        fontSize: 9.5,
-                                        fontWeight: FontWeight.w700,
-                                        letterSpacing: 0.5,
-                                        color: gp.voiceName == opt.voiceName
-                                            ? c.accent
-                                            : c.ink2,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
+              if (models != null) ...<Widget>[
+                const SizedBox(height: 12),
+                Text(
+                  'OFFLINE VOICES',
+                  style: RyvoTheme.monoBase.copyWith(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.7,
+                    color: c.ink3,
                   ),
                 ),
-              ],
-              const Divider(height: 16),
-              Text(
-                'PHONE VOICE (OFFLINE & FALLBACK)',
-                style: RyvoTheme.monoBase.copyWith(
-                  fontSize: 10,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.7,
-                  color: c.ink3,
-                ),
-              ),
-              const SizedBox(height: 8),
-              if (voices.isNotEmpty) ...<Widget>[
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 4,
+                const SizedBox(height: 6),
+                for (final spec in ttsModels) ...<Widget>[
+                  _OfflineModelRow(
+                    spec: spec,
+                    status: models.statusOf(spec.id),
+                    onDownload: () => models.downloadAndInstall(spec),
+                    onCancel: () => models.cancelDownload(spec.id),
+                    onDelete: () => models.deleteModel(spec),
+                    onPreview: () => june.previewOfflineVoice(spec.lang),
                   ),
-                  decoration: BoxDecoration(
-                    color: c.tile,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: c.lineStrong),
-                  ),
-                  child: DropdownButtonHideUnderline(
-                    child: DropdownButton<String>(
-                      value: voices.any((v) => v.voice.voiceId == vp.voiceId)
-                          ? vp.voiceId
-                          : voices.first.voice.voiceId,
-                      isExpanded: true,
-                      isDense: true,
-                      dropdownColor: c.plate,
-                      items: voices
-                          .take(25)
-                          .map(
-                            (v) => DropdownMenuItem<String>(
-                              value: v.voice.voiceId,
-                              child: Text(
-                                '${v.voice.name} (${v.voice.locale})',
-                                overflow: TextOverflow.ellipsis,
-                                style: RyvoTheme.monoBase.copyWith(
-                                  fontSize: 12,
-                                  color: c.ink,
-                                ),
-                              ),
-                            ),
-                          )
-                          .toList(),
-                      onChanged: (id) {
-                        if (id == null) return;
-                        june.setVoicePrefs(vp.copyWith(voiceId: id));
-                      },
-                    ),
-                  ),
-                ),
+                  const SizedBox(height: 6),
+                ],
                 const SizedBox(height: 8),
-              ] else
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: Text(
-                    'No Android TTS voices reported yet (install Google Speech '
-                    'Services voices for en-IN / hi-IN / bn-IN).',
-                    style: TextStyle(fontSize: 11.5, color: c.ink3),
+                Text(
+                  'OFFLINE SPEECH RECOGNITION',
+                  style: RyvoTheme.monoBase.copyWith(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.7,
+                    color: c.ink3,
                   ),
                 ),
-              Row(
-                children: <Widget>[
-                  Expanded(
-                    child: _VoiceStepBox(
-                      label: 'Rate',
-                      value: '${vp.rate.toStringAsFixed(2)}×',
-                      onDelta: (d) => june.setVoicePrefs(
-                        vp.copyWith(
-                          rate: (vp.rate + d * 0.05).clamp(0.6, 1.6),
-                        ),
-                      ),
-                    ),
+                const SizedBox(height: 6),
+                for (final spec in sttModels) ...<Widget>[
+                  _OfflineModelRow(
+                    spec: spec,
+                    status: models.statusOf(spec.id),
+                    onDownload: () => models.downloadAndInstall(spec),
+                    onCancel: () => models.cancelDownload(spec.id),
+                    onDelete: () => models.deleteModel(spec),
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: _VoiceStepBox(
-                      label: 'Pitch',
-                      value: vp.pitch.toStringAsFixed(2),
-                      onDelta: (d) => june.setVoicePrefs(
-                        vp.copyWith(
-                          pitch: (vp.pitch + d * 0.05).clamp(0.7, 1.4),
-                        ),
-                      ),
-                    ),
-                  ),
+                  const SizedBox(height: 6),
                 ],
-              ),
-              const SizedBox(height: 10),
-              Row(
-                children: <Widget>[
-                  Expanded(
-                    flex: june.previewingVoice ? 1 : 2,
-                    child: OutlinedButton.icon(
-                      onPressed: june.voice.preview,
-                      icon: const Icon(Icons.play_arrow_rounded, size: 16),
-                      style: OutlinedButton.styleFrom(
-                        minimumSize: const Size(0, 42),
-                        side: BorderSide(
-                          color: june.previewingVoice ? c.line : c.accent,
-                        ),
-                        foregroundColor: june.previewingVoice ? c.ink2 : c.accent,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                      ),
-                      label: Text(
-                        'PREVIEW PHONE',
-                        style: RyvoTheme.monoBase.copyWith(
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 0.6,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    flex: june.previewingVoice ? 2 : 1,
-                    child: OutlinedButton.icon(
-                      onPressed: june.stopAllVoice,
-                      icon: const Icon(Icons.stop_rounded, size: 16),
-                      style: OutlinedButton.styleFrom(
-                        minimumSize: const Size(0, 42),
-                        side: BorderSide(
-                          color: june.previewingVoice ? c.dangerLine : c.lineStrong,
-                        ),
-                        backgroundColor:
-                            june.previewingVoice ? c.dangerSoft : Colors.transparent,
-                        foregroundColor: june.previewingVoice ? c.danger : c.ink2,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                      ),
-                      label: Text(
-                        'STOP',
-                        style: RyvoTheme.monoBase.copyWith(
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 0.6,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
+              ],
             ],
           ),
         );
@@ -1240,7 +998,9 @@ class _HistorySettingsCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = RyvoColors.of(context);
     return ListenableBuilder(
-      listenable: june,
+      listenable: june.offlineModels != null
+          ? Listenable.merge(<Listenable>[june, june.offlineModels!])
+          : june,
       builder: (context, _) {
         final hasMsgs = june.messages.isNotEmpty;
         return _CardShell(
@@ -1271,91 +1031,206 @@ class _HistorySettingsCard extends StatelessWidget {
   }
 }
 
-/// Voice rate/pitch adjustment using the app's stepper-box idiom
-/// (matches `_StepperBox` on the Room Plate — the app has no sliders).
-class _VoiceStepBox extends StatelessWidget {
-  const _VoiceStepBox({
-    required this.label,
-    required this.value,
-    required this.onDelta,
+class _OfflineModelRow extends StatelessWidget {
+  const _OfflineModelRow({
+    required this.spec,
+    required this.status,
+    required this.onDownload,
+    required this.onCancel,
+    required this.onDelete,
+    this.onPreview,
   });
 
-  final String label;
-  final String value;
-  final ValueChanged<int> onDelta;
+  final OfflineModelSpec spec;
+  final OfflineModelStatus status;
+  final VoidCallback onDownload;
+  final VoidCallback onCancel;
+  final VoidCallback onDelete;
+  final VoidCallback? onPreview;
 
   @override
   Widget build(BuildContext context) {
     final c = RyvoColors.of(context);
+    final pct = (status.progress * 100).round();
+    final Color ledColor = switch (status.state) {
+      OfflineModelState.installed => c.ok,
+      OfflineModelState.error => c.danger,
+      OfflineModelState.notInstalled => c.ledOff,
+      _ => c.accent,
+    };
+    final String metaLine = switch (status.state) {
+      OfflineModelState.installed =>
+        'Ready · ${spec.extractedSizeMb} MB · ${spec.licenseSummary}',
+      OfflineModelState.downloading => 'Downloading · $pct%',
+      OfflineModelState.verifying => 'Verifying SHA-256…',
+      OfflineModelState.extracting => 'Extracting…',
+      OfflineModelState.error => status.error.isNotEmpty ? status.error : 'Download failed',
+      OfflineModelState.notInstalled =>
+        '${spec.totalDownloadMb.round()} MB · ${spec.licenseSummary}',
+    };
+
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
       decoration: BoxDecoration(
         color: c.bg,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: c.line),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: status.isInstalled
+              ? c.ok.withValues(alpha: 0.6)
+              : (status.state == OfflineModelState.error
+                    ? c.dangerLine
+                    : c.line),
+        ),
       ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          Text(
-            label.toUpperCase(),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: RyvoTheme.monoBase.copyWith(fontSize: 9.5, color: c.ink3),
-          ),
-          const SizedBox(height: 4),
           Row(
             children: <Widget>[
-              _StepMiniBtn(label: '−', onTap: () => onDelta(-1)),
-              Expanded(
-                child: Text(
-                  value,
-                  textAlign: TextAlign.center,
-                  style: RyvoTheme.monoBase.copyWith(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
-                    color: c.ink,
-                  ),
+              Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: ledColor,
+                  boxShadow: status.isInstalled
+                      ? <BoxShadow>[
+                          BoxShadow(color: c.okSoft, spreadRadius: 3),
+                        ]
+                      : null,
                 ),
               ),
-              _StepMiniBtn(label: '+', onTap: () => onDelta(1)),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      spec.displayName,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: c.ink,
+                      ),
+                    ),
+                    Text(
+                      metaLine,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: RyvoTheme.monoBase.copyWith(
+                        fontSize: 9.5,
+                        color: status.state == OfflineModelState.error
+                            ? c.danger
+                            : (status.isBusy ? c.accent : c.ink3),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              if (status.isInstalled && onPreview != null) ...<Widget>[
+                InkWell(
+                  borderRadius: BorderRadius.circular(6),
+                  onTap: onPreview,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: c.accentSoft,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      'PLAY',
+                      style: RyvoTheme.monoBase.copyWith(
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w700,
+                        color: c.accent,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 5),
+              ],
+              if (status.isBusy)
+                InkWell(
+                  borderRadius: BorderRadius.circular(6),
+                  onTap: onCancel,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 4,
+                    ),
+                    child: Text(
+                      'CANCEL',
+                      style: RyvoTheme.monoBase.copyWith(
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w700,
+                        color: c.danger,
+                      ),
+                    ),
+                  ),
+                )
+              else if (status.isInstalled)
+                InkWell(
+                  borderRadius: BorderRadius.circular(6),
+                  onTap: onDelete,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 4,
+                    ),
+                    child: Text(
+                      'DEL',
+                      style: RyvoTheme.monoBase.copyWith(
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w700,
+                        color: c.ink3,
+                      ),
+                    ),
+                  ),
+                )
+              else
+                InkWell(
+                  borderRadius: BorderRadius.circular(6),
+                  onTap: onDownload,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: c.lineStrong),
+                    ),
+                    child: Text(
+                      'GET',
+                      style: RyvoTheme.monoBase.copyWith(
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w700,
+                        color: c.accent,
+                      ),
+                    ),
+                  ),
+                ),
             ],
           ),
+          if (status.isBusy) ...<Widget>[
+            const SizedBox(height: 6),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(999),
+              child: LinearProgressIndicator(
+                value: status.state == OfflineModelState.downloading
+                    ? status.progress.clamp(0.0, 1.0)
+                    : null,
+                minHeight: 3,
+                color: c.accent,
+                backgroundColor: c.line,
+              ),
+            ),
+          ],
         ],
-      ),
-    );
-  }
-}
-
-class _StepMiniBtn extends StatelessWidget {
-  const _StepMiniBtn({required this.label, required this.onTap});
-
-  final String label;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = RyvoColors.of(context);
-    return InkWell(
-      borderRadius: BorderRadius.circular(6),
-      onTap: onTap,
-      child: Container(
-        width: 28,
-        height: 28,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: c.tile,
-          borderRadius: BorderRadius.circular(6),
-          border: Border.all(color: c.lineStrong),
-        ),
-        child: Text(
-          label,
-          style: RyvoTheme.monoBase.copyWith(
-            fontSize: 14,
-            fontWeight: FontWeight.w700,
-            color: c.ink,
-          ),
-        ),
       ),
     );
   }

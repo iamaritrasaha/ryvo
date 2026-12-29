@@ -17,11 +17,8 @@
 ///    verified for a language, callers must REPORT the limitation
 ///    instead of pretending a female voice is in use
 ///    (`JuneLang.femaleVoiceNote`).
-///  - Gemini TTS only ever receives a voice from its verified
-///    all-female registry (see `RyvoGeminiTtsClient.femaleVoices`).
 library;
 
-import 'package:ryvo/june/ryvo_gemini_tts.dart';
 import 'package:ryvo/june/ryvo_voice.dart';
 
 /// Verdict for one concrete voice candidate.
@@ -157,41 +154,5 @@ abstract final class JuneVoiceIdentity {
       }
     }
     return byMarker ?? byCurated ?? byName;
-  }
-
-  // ---------------------------------------------------------------------
-  // Gemini TTS: verified all-female registry.
-  // ---------------------------------------------------------------------
-
-  /// June's default Gemini TTS voice. `Gacrux` is documented by Google
-  /// as a female, mature, calm voice — the closest match to June's
-  /// composed, sophisticated identity. Every voice in
-  /// `RyvoGeminiTtsClient.femaleVoices` is a documented female voice.
-  static const String geminiDefaultVoice = 'Gacrux';
-
-  /// Sanitises a stored Gemini voice name against the verified
-  /// all-female registry. Corrupted or hand-edited preferences can
-  /// never make June speak with a male Gemini voice (e.g. 'Puck'):
-  /// unknown names fall back to the June identity default.
-  static String sanitizeGeminiVoice(String? raw) {
-    final name = (raw ?? '').trim();
-    final isFemale = RyvoGeminiTtsClient.femaleVoices.any(
-      (v) => v.voiceName.toLowerCase() == name.toLowerCase(),
-    );
-    return isFemale ? RyvoGeminiTtsClient.femaleVoices
-          .firstWhere(
-            (v) => v.voiceName.toLowerCase() == name.toLowerCase(),
-          )
-          .voiceName
-        : geminiDefaultVoice;
-  }
-
-  /// True when the given Gemini voice name is part of the verified
-  /// female registry.
-  static bool isFemaleGeminiVoice(String? raw) {
-    final name = (raw ?? '').trim().toLowerCase();
-    return RyvoGeminiTtsClient.femaleVoices.any(
-      (v) => v.voiceName.toLowerCase() == name,
-    );
   }
 }

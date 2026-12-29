@@ -19,7 +19,7 @@ class RyvoPrefs {
   static const String _kJuneHistory = 'ryvo_june_history';
   static const String _kVoicePrefs = 'ryvo_voice_prefs';
   static const String _kGeminiModel = 'ryvo_gemini_model';
-  static const String _kGeminiTtsPrefs = 'ryvo_gemini_tts_prefs';
+  static const String _kOfflineVoicePrefs = 'ryvo_offline_voice_prefs';
   static const String _kPairBoardId = 'ryvo_pair_board_id';
   static const String _kPairKeyId = 'ryvo_pair_key_id';
   static const String _kPairMode = 'ryvo_pair_mode';
@@ -189,10 +189,10 @@ class RyvoPrefs {
     await _prefs.setString(_kGeminiModel, value);
   }
 
-  String? getGeminiTtsPrefsJson() => _prefs.getString(_kGeminiTtsPrefs);
+  String? getOfflineVoicePrefsJson() => _prefs.getString(_kOfflineVoicePrefs);
 
-  Future<void> setGeminiTtsPrefsJson(String value) async {
-    await _prefs.setString(_kGeminiTtsPrefs, value);
+  Future<void> setOfflineVoicePrefsJson(String value) async {
+    await _prefs.setString(_kOfflineVoicePrefs, value);
   }
 
   String? getPairBoardId() => _prefs.getString(_kPairBoardId);

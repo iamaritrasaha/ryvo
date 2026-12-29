@@ -3,7 +3,6 @@ import 'package:ryvo/data/ryvo_prefs.dart';
 import 'package:ryvo/june/june_identity_manager.dart';
 import 'package:ryvo/june/june_lang.dart';
 import 'package:ryvo/june/june_voice_identity.dart';
-import 'package:ryvo/june/ryvo_gemini_tts.dart';
 import 'package:ryvo/june/ryvo_memory.dart';
 import 'package:ryvo/june/ryvo_voice.dart';
 import 'package:ryvo/data/secure_store.dart';
@@ -218,43 +217,6 @@ void main() {
     }
     // And the auto-select never persisted the male voice as June's.
     expect(maleOnly.voicePrefs.voiceId, isNot('bn-in-x-sfg#male_1-local'));
-  });
-
-  test('Gemini TTS voice is always female, even from corrupted preferences', () {
-    // June's default Gemini voice is the verified female Gacrux
-    // (documented female, mature, calm).
-    expect(const GeminiTtsPrefs().voiceName, 'Gacrux');
-    expect(JuneVoiceIdentity.geminiDefaultVoice, 'Gacrux');
-    expect(JuneVoiceIdentity.isFemaleGeminiVoice('Gacrux'), isTrue);
-
-    // A hand-edited / corrupted preference naming a MALE Gemini voice
-    // (e.g. Puck) is sanitized back into the female registry.
-    expect(
-      GeminiTtsPrefs.fromJson(<String, dynamic>{'voiceName': 'Puck'}).voiceName,
-      'Gacrux',
-    );
-    expect(
-      GeminiTtsPrefs.fromJson(<String, dynamic>{
-        'enabled': true,
-        'voiceName': 'Charon',
-      }).voiceName,
-      'Gacrux',
-    );
-    // Legit female choices pass through untouched.
-    expect(
-      GeminiTtsPrefs.fromJson(<String, dynamic>{'voiceName': 'Aoede'}).voiceName,
-      'Aoede',
-    );
-    expect(
-      GeminiTtsPrefs.fromJson(<String, dynamic>{'voiceName': 'despina'}).voiceName,
-      'Despina',
-    );
-    // Every voice offered in the registry is documented female.
-    for (final v in RyvoGeminiTtsClient.femaleVoices) {
-      expect(JuneVoiceIdentity.isFemaleGeminiVoice(v.voiceName), isTrue);
-    }
-    expect(JuneVoiceIdentity.isFemaleGeminiVoice('Puck'), isFalse);
-    expect(JuneVoiceIdentity.isFemaleGeminiVoice('Orus'), isFalse);
   });
 
   test('Controller reports honestly when no verified female phone voice exists', () async {

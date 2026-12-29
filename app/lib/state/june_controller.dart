@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
@@ -10,11 +11,15 @@ import 'package:ryvo/june/june_identity_manager.dart';
 import 'package:ryvo/june/june_lang.dart';
 import 'package:ryvo/june/june_nlu.dart';
 import 'package:ryvo/june/june_reasoning.dart';
+import 'package:ryvo/june/offline_model_manifest.dart';
+import 'package:ryvo/june/offline_model_manager.dart';
 import 'package:ryvo/june/ryvo_gemini.dart';
-import 'package:ryvo/june/ryvo_gemini_tts.dart';
 import 'package:ryvo/june/ryvo_memory.dart';
 import 'package:ryvo/june/ryvo_voice.dart';
+import 'package:ryvo/june/sherpa_offline_engine.dart';
 import 'package:ryvo/state/ryvo_room_controller.dart';
+
+enum JuneSttUiState { idle, listening, transcribing, modelMissing, error }
 
 class JuneChatMessage {
   const JuneChatMessage({
@@ -85,8 +90,9 @@ class JuneController extends ChangeNotifier {
     required this.memoryStore,
     required this.voice,
     required this.gemini,
-    this.geminiTts,
-    this.stt,
+    this.offlineModels,
+    this.offlineTts,
+    this.offlineStt,
     this.greeting,
     JuneIdentityManager? identity,
     DateTime Function()? nowFn,
@@ -97,10 +103,11 @@ class JuneController extends ChangeNotifier {
     memoryStore.bindIdentity(this.identity);
     memoryStore.bindAiProvider(GeminiMemoryAiProvider(gemini));
     this.identity.addListener(_onIdentityChanged);
+    offlineModels?.addListener(_onOfflineModelsChanged);
     _loadHistory();
     _memories = memoryStore.load();
     _lastMemoryScope = this.identity.memoryScope;
-    _loadGeminiTtsPrefs();
+    _loadOfflineVoicePrefs();
   }
 
   static const int maxMessages = 50;
@@ -139,8 +146,9 @@ class JuneController extends ChangeNotifier {
   final JuneMemoryStore memoryStore;
   final RyvoVoice voice;
   final RyvoGeminiClient gemini;
-  final RyvoGeminiTtsClient? geminiTts;
-  final RyvoSttBackend? stt;
+  final OfflineModelManager? offlineModels;
+  final OfflineTtsEngine? offlineTts;
+  final OfflineSttEngine? offlineStt;
   final DateTime Function() _nowFn;
 
   /// June's reasoning engine (V1.0): provider-independent, Gemini-
@@ -159,13 +167,91 @@ class JuneController extends ChangeNotifier {
     return r.session.isAuthenticated && r.session.sessionPassword != null;
   }
 
-  GeminiTtsPrefs _geminiTtsPrefs = const GeminiTtsPrefs();
-  String _ttsStatusNote = 'Phone voice (offline)';
+  OfflineVoicePrefs _offlineVoicePrefs = const OfflineVoicePrefs();
+  String _ttsStatusNote = 'Phone voice (fallback)';
   bool _previewingVoice = false;
+  bool _transcribing = false;
+  JuneSttUiState _sttUiState = JuneSttUiState.idle;
+  String _sttError = '';
+  bool _micPermissionDenied = false;
+  bool _speaking = false;
+  double _micAmplitude = 0.0;
+  int _recordingSeconds = 0;
+  Timer? _micPollTimer;
+  DateTime? _recordStartedAt;
+  int _speakGen = 0;
 
-  GeminiTtsPrefs get geminiTtsPrefs => _geminiTtsPrefs;
+  OfflineVoicePrefs get offlineVoicePrefs => _offlineVoicePrefs;
   String get ttsStatusNote => _ttsStatusNote;
   bool get previewingVoice => _previewingVoice;
+  bool get transcribing => _transcribing;
+  JuneSttUiState get sttUiState => _sttUiState;
+  String get sttError => _sttError;
+  bool get micPermissionDenied => _micPermissionDenied;
+  bool get speaking => _speaking;
+  double get micAmplitude => _micAmplitude;
+  int get recordingSeconds => _recordingSeconds;
+
+  void _startMicPolling() {
+    _stopMicPolling();
+    _recordStartedAt = _nowFn();
+    _recordingSeconds = 0;
+    _micAmplitude = 0.0;
+    _micPollTimer = Timer.periodic(const Duration(milliseconds: 80), (_) async {
+      if (!_listening || _disposed) {
+        _stopMicPolling();
+        return;
+      }
+      final amp = await offlineStt?.getMicAmplitude() ?? 0.0;
+      if (!_listening || _disposed) return;
+      final elapsed = _nowFn().difference(_recordStartedAt ?? _nowFn()).inSeconds;
+      if ((amp - _micAmplitude).abs() > 0.02 || elapsed != _recordingSeconds) {
+        _micAmplitude = amp;
+        _recordingSeconds = elapsed;
+        notifyListeners();
+      }
+    });
+  }
+
+  void _stopMicPolling() {
+    _micPollTimer?.cancel();
+    _micPollTimer = null;
+    _micAmplitude = 0.0;
+    _recordStartedAt = null;
+  }
+
+  Future<bool> openMicSettings() async {
+    return await offlineStt?.openAppSettings() ?? false;
+  }
+
+  OfflineModelSpec? get currentSttSpec =>
+      OfflineModelManifest.sttForLang(_offlineVoicePrefs.sttLang);
+
+  OfflineModelSpec? get missingSttModel {
+    final spec = currentSttSpec;
+    if (spec == null) return null;
+    if (hasOfflineSttFor(_offlineVoicePrefs.sttLang)) return null;
+    return spec;
+  }
+
+  bool hasOfflineTtsFor(String lang) =>
+      _offlineVoicePrefs.enabled && (offlineTts?.canSpeak(lang) ?? false);
+
+  bool hasOfflineSttFor(String lang) =>
+      offlineStt?.canTranscribe(lang) ?? false;
+
+  bool get pushToTalkAvailable => offlineStt != null;
+
+  void _onOfflineModelsChanged() {
+    if (_disposed) return;
+    if (_sttUiState == JuneSttUiState.modelMissing &&
+        hasOfflineSttFor(_offlineVoicePrefs.sttLang)) {
+      _sttUiState = JuneSttUiState.idle;
+      _sttError = '';
+    }
+    _refreshTtsStatusNote();
+    notifyListeners();
+  }
 
   List<JuneChatMessage> _messages = <JuneChatMessage>[];
   List<JuneMemoryEntry> _memories = <JuneMemoryEntry>[];
@@ -183,7 +269,6 @@ class JuneController extends ChangeNotifier {
   bool _listening = false;
   bool _disposed = false;
   DateTime? _lastRoutineStateSeen;
-  bool _sttAvailable = false;
 
   List<JuneChatMessage> get messages => List<JuneChatMessage>.unmodifiable(_messages);
   List<JuneMemoryEntry> get memories => List<JuneMemoryEntry>.unmodifiable(_memories);
@@ -195,7 +280,6 @@ class JuneController extends ChangeNotifier {
       List<JuneMemoryEntry>.unmodifiable(memoryStore.loadSuperseded());
   bool get busy => _busy;
   bool get listening => _listening;
-  bool get sttAvailable => _sttAvailable;
   bool get hasPendingConfirm => _convMem.pendingConfirm != null;
 
   Future<void> init() async {
@@ -211,16 +295,12 @@ class JuneController extends ChangeNotifier {
     await memoryStore.migrateIfNeeded();
     await memoryStore.runLifecycleMaintenance();
     _memories = memoryStore.load();
+    await offlineModels?.init();
     await voice.refreshVoices();
     // June's voice identity: report honestly when no verified female
     // phone voice exists — never silently present a male/unverified
     // voice as her own.
-    if (voice.isSupported && !voice.hasFemaleVoiceFor('en-IN')) {
-      _ttsStatusNote = 'Phone voice (no verified female voice)';
-    }
-    if (stt != null) {
-      _sttAvailable = await stt!.isAvailable();
-    }
+    _refreshTtsStatusNote();
     if (!_disposed) notifyListeners();
   }
 
@@ -1618,20 +1698,125 @@ class JuneController extends ChangeNotifier {
     }
   }
 
-  Future<void> listenWithMic({String locale = 'en-IN'}) async {
-    final engine = stt;
-    if (engine == null || _listening || _busy) return;
+  /// Starts offline sherpa-onnx push-to-talk capture (interrupting any active
+  /// speech first). Never uses Google speech recognition.
+  /// If the selected language's speech model isn't downloaded yet, transitions
+  /// to [JuneSttUiState.modelMissing] so the UI prompts to download it.
+  Future<void> startPushToTalk() async {
+    if (_listening || _transcribing || _busy) return;
+    await stopAllVoice();
+    final lang = _offlineVoicePrefs.sttLang;
+    final offStt = offlineStt;
+    final spec = OfflineModelManifest.sttForLang(lang);
+    if (offStt == null) {
+      _sttUiState = JuneSttUiState.error;
+      _sttError = 'Offline speech recognition is unavailable on this screen.';
+      if (!_disposed) notifyListeners();
+      return;
+    }
+    if (!offStt.canTranscribe(lang)) {
+      _sttUiState = JuneSttUiState.modelMissing;
+      _sttError =
+          'Download ${spec?.displayName ?? lang.toUpperCase()} speech model to use push-to-talk offline.';
+      if (!_disposed) notifyListeners();
+      return;
+    }
+    final started = await offStt.startRecording();
+    if (!started.ok) {
+      _sttUiState = JuneSttUiState.error;
+      _micPermissionDenied = started.permissionDenied;
+      _sttError = started.error.isNotEmpty
+          ? started.error
+          : 'Could not start microphone recording.';
+      if (!_disposed) notifyListeners();
+      return;
+    }
     _listening = true;
-    notifyListeners();
+    _micPermissionDenied = false;
+    _sttUiState = JuneSttUiState.listening;
+    _sttError = '';
+    _startMicPolling();
+    if (!_disposed) notifyListeners();
+  }
+
+  /// Stops push-to-talk capture, transcribes locally with sherpa-onnx, and
+  /// routes the text through [send] so all switch confirmations apply.
+  Future<void> stopPushToTalk() async {
+    if (!_listening) return;
+    final offStt = offlineStt;
+    final lang = _offlineVoicePrefs.sttLang;
+    _listening = false;
+    _stopMicPolling();
+    if (offStt == null) {
+      _sttUiState = JuneSttUiState.error;
+      _sttError = 'Offline speech recognition is unavailable.';
+      if (!_disposed) notifyListeners();
+      return;
+    }
+    _transcribing = true;
+    _sttUiState = JuneSttUiState.transcribing;
+    _sttError = '';
+    if (!_disposed) notifyListeners();
     try {
-      final spoken = await engine.listen(localeId: locale);
-      if (spoken != null && spoken.trim().isNotEmpty) {
-        await send(spoken);
+      final res = await offStt.stopAndTranscribe(lang);
+      _transcribing = false;
+      final spoken = res.text?.trim() ?? '';
+      if (spoken.isEmpty) {
+        _sttUiState = JuneSttUiState.error;
+        _sttError = res.error.isNotEmpty
+            ? res.error
+            : "Didn't catch any speech. Hold the mic while speaking.";
+        if (!_disposed) notifyListeners();
+        return;
       }
-    } finally {
-      _listening = false;
+      _sttUiState = JuneSttUiState.idle;
+      _sttError = '';
+      if (!_disposed) notifyListeners();
+      await send(spoken);
+    } catch (e) {
+      _transcribing = false;
+      _sttUiState = JuneSttUiState.error;
+      _sttError = 'Offline transcription failed: $e';
       if (!_disposed) notifyListeners();
     }
+  }
+
+  /// Cancels an active push-to-talk recording without sending anything.
+  Future<void> cancelPushToTalk() async {
+    _listening = false;
+    _stopMicPolling();
+    _micPermissionDenied = false;
+    _sttUiState = JuneSttUiState.idle;
+    _sttError = '';
+    await offlineStt?.cancel();
+    if (!_disposed) notifyListeners();
+  }
+
+  void dismissSttError() {
+    if (_sttUiState == JuneSttUiState.idle && _sttError.isEmpty) return;
+    _sttUiState = JuneSttUiState.idle;
+    _sttError = '';
+    _micPermissionDenied = false;
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<bool> downloadMissingSttModel() async {
+    final models = offlineModels;
+    final spec = currentSttSpec;
+    if (models == null || spec == null) return false;
+    final ok = await models.downloadAndInstall(spec);
+    if (ok) {
+      _sttUiState = JuneSttUiState.idle;
+      _sttError = '';
+    } else {
+      final st = models.statusOf(spec.id);
+      if (st.state == OfflineModelState.error && st.error.isNotEmpty) {
+        _sttUiState = JuneSttUiState.error;
+        _sttError = st.error;
+      }
+    }
+    if (!_disposed) notifyListeners();
+    return ok;
   }
 
   Future<MemoryOpResult> addMemory(String text) async {
@@ -1801,116 +1986,144 @@ class JuneController extends ChangeNotifier {
 
   Future<void> removeGeminiKey() async {
     await gemini.removeKey();
-    geminiTts?.clearCache();
-    if (_geminiTtsPrefs.enabled) {
-      _ttsStatusNote = 'Phone voice (no Gemini key)';
+    if (!_disposed) notifyListeners();
+  }
+
+  void _loadOfflineVoicePrefs() {
+    final raw = prefs.getOfflineVoicePrefsJson();
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        _offlineVoicePrefs = OfflineVoicePrefs.fromJson(jsonDecode(raw));
+      } catch (_) {}
     }
-    if (!_disposed) notifyListeners();
+    _refreshTtsStatusNote();
   }
 
-  void _loadGeminiTtsPrefs() {
-    final raw = prefs.getGeminiTtsPrefsJson();
-    if (raw == null || raw.isEmpty) return;
-    try {
-      _geminiTtsPrefs = GeminiTtsPrefs.fromJson(jsonDecode(raw));
-    } catch (_) {}
-    _ttsStatusNote = _geminiTtsPrefs.enabled
-        ? 'Gemini voice (${_geminiTtsPrefs.voiceName})'
-        : 'Phone voice (offline)';
-  }
-
-  Future<void> setGeminiTtsPrefs(GeminiTtsPrefs next) async {
-    _geminiTtsPrefs = next;
-    await prefs.setGeminiTtsPrefsJson(jsonEncode(next.toJson()));
-    _ttsStatusNote = next.enabled
-        ? (gemini.hasKey
-              ? 'Gemini voice (${next.voiceName})'
-              : 'Phone voice (no Gemini key)')
-        : 'Phone voice (offline)';
-    if (!_disposed) notifyListeners();
-  }
-
-  Future<void> previewGeminiVoice({
-    required String voiceName,
-    required String langKey,
-  }) async {
-    final sample =
-        RyvoGeminiTtsClient.previewLanguages[langKey]?.sample ??
-        RyvoGeminiTtsClient.previewLanguages['en']!.sample;
-    await stopAllVoice();
-    final ttsClient = geminiTts;
-    if (ttsClient == null || !gemini.hasKey) {
-      _ttsStatusNote = 'Phone voice (no Gemini key)';
-      if (!_disposed) notifyListeners();
-      final tag = langKey == 'hi' ? 'hi-IN' : (langKey == 'bn' ? 'bn-IN' : 'en-IN');
-      await voice.speak(sample, force: true, langTag: tag);
-      return;
-    }
-    _previewingVoice = true;
-    _ttsStatusNote = 'Previewing $voiceName…';
-    if (!_disposed) notifyListeners();
-    final res = await ttsClient.speakAndPlay(
-      text: sample,
-      voiceName: voiceName,
-      model: _geminiTtsPrefs.model,
-      useCache: true,
-    );
-    _previewingVoice = false;
-    if (res.ok) {
-      _ttsStatusNote = 'Gemini voice ($voiceName)';
+  void _refreshTtsStatusNote() {
+    final readyLangs = <String>[
+      if (hasOfflineTtsFor('en')) 'EN',
+      if (hasOfflineTtsFor('hi')) 'HI',
+      if (hasOfflineTtsFor('bn')) 'BN',
+    ];
+    if (_offlineVoicePrefs.enabled && readyLangs.isNotEmpty) {
+      _ttsStatusNote =
+          'Offline voice ready (${readyLangs.join(', ')}) · phone fallback';
+    } else if (voice.isSupported && !voice.hasFemaleVoiceFor('en-IN')) {
+      _ttsStatusNote = 'Phone voice (no verified female voice)';
     } else {
-      _ttsStatusNote = res.message.isNotEmpty ? res.message : 'Phone voice fallback';
-      final tag = langKey == 'hi' ? 'hi-IN' : (langKey == 'bn' ? 'bn-IN' : 'en-IN');
-      await voice.speak(sample, force: true, langTag: tag);
+      _ttsStatusNote = 'Phone voice (fallback)';
     }
+  }
+
+  Future<void> setOfflineVoicePrefs(OfflineVoicePrefs next) async {
+    _offlineVoicePrefs = next;
+    await prefs.setOfflineVoicePrefsJson(jsonEncode(next.toJson()));
+    if (_sttUiState == JuneSttUiState.modelMissing ||
+        _sttUiState == JuneSttUiState.error) {
+      _sttUiState = JuneSttUiState.idle;
+      _sttError = '';
+    }
+    _refreshTtsStatusNote();
     if (!_disposed) notifyListeners();
   }
 
-  Future<void> stopAllVoice() async {
-    await voice.stop();
-    await geminiTts?.stop();
-    if (_previewingVoice) {
+  Future<void> previewOfflineVoice(String lang) async {
+    final sample = switch (lang) {
+      'hi' => 'नमस्ते, मैं जून हूँ। जब भी ज़रूरत हो, मुझे बताइए।',
+      'bn' => 'নমস্কার, আমি জুন। যখন দরকার হবে, আমাকে বলুন।',
+      _ => RyvoVoice.previewText,
+    };
+    await stopAllVoice();
+    final gen = _speakGen;
+    _previewingVoice = true;
+    notifyListeners();
+    try {
+      final tag = lang == 'hi' ? 'hi-IN' : (lang == 'bn' ? 'bn-IN' : 'en-IN');
+      final offTts = offlineTts;
+      var ok = false;
+      if (_offlineVoicePrefs.enabled &&
+          offTts != null &&
+          offTts.canSpeak(lang)) {
+        ok = await offTts.speak(
+          text: sample,
+          lang: lang,
+          speed: voice.voicePrefs.rate.clamp(0.7, 1.4),
+        );
+      }
+      if (!ok && gen == _speakGen && !_disposed) {
+        await voice.speak(sample, force: true, langTag: tag);
+      }
+    } finally {
       _previewingVoice = false;
       if (!_disposed) notifyListeners();
     }
   }
 
+  Future<void> stopAllVoice() async {
+    _speakGen++;
+    final wasSpeaking = _speaking || _previewingVoice;
+    _speaking = false;
+    _previewingVoice = false;
+    await offlineTts?.stop();
+    await voice.stop();
+    if (wasSpeaking && !_disposed) notifyListeners();
+  }
+
   void _speakSafe(String text, String lang) {
     if (voice.voicePrefs.muted) return;
-    final tag = lang == 'hi' ? 'hi-IN' : (lang == 'bn' ? 'bn-IN' : null);
-    final ttsClient = geminiTts;
-    if (_geminiTtsPrefs.enabled && ttsClient != null && gemini.hasKey) {
-      final clean = RyvoVoice.sanitizeForSpeech(text);
-      if (clean.isEmpty) return;
-      ttsClient
-          .speakAndPlay(
-            text: clean,
-            voiceName: _geminiTtsPrefs.voiceName,
-            model: _geminiTtsPrefs.model,
-          )
-          .then((res) {
-            if (res.ok) {
-              _ttsStatusNote = 'Gemini voice (${_geminiTtsPrefs.voiceName})';
-            } else {
-              _ttsStatusNote = res.message.isNotEmpty
-                  ? res.message
-                  : 'Phone voice (fallback)';
-              voice.speak(text, langTag: tag);
-            }
-            if (!_disposed) notifyListeners();
-          });
+    final clean = RyvoVoice.sanitizeForSpeech(text);
+    if (clean.isEmpty) return;
+    final gen = ++_speakGen;
+    final tag = lang == 'hi' ? 'hi-IN' : (lang == 'bn' ? 'bn-IN' : 'en-IN');
+    final offTts = offlineTts;
+    if (_offlineVoicePrefs.enabled && offTts != null && offTts.canSpeak(lang)) {
+      _ttsStatusNote = 'Offline voice (${lang.toUpperCase()})';
+      _speaking = true;
+      if (!_disposed) notifyListeners();
+      unawaited(() async {
+        await voice.stop();
+        if (gen != _speakGen || _disposed) return;
+        final ok = await offTts.speak(
+          text: clean,
+          lang: lang,
+          speed: voice.voicePrefs.rate.clamp(0.7, 1.4),
+        );
+        // Only fall back to the phone voice if offline synthesis failed and
+        // was NOT interrupted by the user.
+        if (!ok && gen == _speakGen && !_disposed && !voice.voicePrefs.muted) {
+          _ttsStatusNote = 'Phone voice (fallback)';
+          await voice.speak(text, langTag: tag);
+        }
+        if (gen == _speakGen) {
+          _speaking = false;
+          if (!_disposed) notifyListeners();
+        }
+      }());
       return;
     }
-    _ttsStatusNote = 'Phone voice (offline)';
-    voice.speak(text, langTag: tag);
+    _ttsStatusNote = 'Phone voice (fallback)';
+    _speaking = true;
+    if (!_disposed) notifyListeners();
+    unawaited(() async {
+      await voice.speak(text, langTag: tag);
+      if (gen == _speakGen) {
+        _speaking = false;
+        if (!_disposed) notifyListeners();
+      }
+    }());
   }
 
   @override
   void dispose() {
     _disposed = true;
+    _speakGen++;
+    _stopMicPolling();
     identity.removeListener(_onIdentityChanged);
+    offlineModels?.removeListener(_onOfflineModelsChanged);
+    offlineTts?.stop();
+    offlineTts?.dispose();
+    offlineStt?.cancel();
     voice.stop();
-    geminiTts?.close();
     gemini.close();
     super.dispose();
   }

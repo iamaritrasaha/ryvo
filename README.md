@@ -154,6 +154,11 @@ Pop-Location
 
 Release signing credentials live outside the repository (`RYVO_KEY_PROPERTIES` env var or `~/.ryvo-keys/key.properties`). Never commit `.pem`, `.jks`, `.keystore`, `key.properties`, or `secrets.yaml`.
 
+**Android upload signing certificate** (created 2026-12-29, alias `upload`, RSA-4096, valid until 2054-05-16):
+- **Owner:** `CN=Ryvo, O=Aritra Saha, C=IN`
+- **SHA-256:** `64:7B:85:11:BE:B2:91:1F:3E:E5:20:FF:ED:9B:10:5A:4F:3E:EF:EC:73:53:C4:FA:CB:B8:3F:6E:DF:B1:D4:11`
+- **SHA-1:** `BB:F5:83:04:47:18:30:C6:33:41:F4:0A:C7:FD:99:1B:A2:E3:E9:63`
+
 ## Project layout
 
 ```text

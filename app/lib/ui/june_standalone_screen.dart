@@ -4,12 +4,14 @@ import 'package:ryvo/data/ryvo_prefs.dart';
 import 'package:ryvo/data/secure_store.dart';
 import 'package:ryvo/june/android_speech.dart';
 import 'package:ryvo/june/june_identity_manager.dart';
+import 'package:ryvo/june/offline_model_manager.dart';
 import 'package:ryvo/june/ryvo_gemini.dart';
-import 'package:ryvo/june/ryvo_gemini_tts.dart';
 import 'package:ryvo/june/ryvo_memory.dart';
 import 'package:ryvo/june/ryvo_voice.dart';
+import 'package:ryvo/june/sherpa_offline_engine.dart';
 import 'package:ryvo/state/june_controller.dart';
 import 'package:ryvo/ui/widgets/june_settings_sections.dart';
+import 'package:ryvo/ui/widgets/june_voice_input_bar.dart';
 import 'package:ryvo/ui/widgets/ryvo_chrome.dart';
 import 'package:ryvo/ui/widgets/ryvo_motion.dart';
 
@@ -58,6 +60,10 @@ class _JuneStandaloneScreenState extends State<JuneStandaloneScreen> {
   void initState() {
     super.initState();
     final voiceOn = widget.enableVoiceServices;
+    final offlineModels = voiceOn ? OfflineModelManager() : null;
+    final offlineVoice = offlineModels != null
+        ? SherpaOfflineVoice(models: offlineModels)
+        : null;
     _june = JuneController(
       prefs: widget.prefs,
       // No room controller: June runs independently here by design.
@@ -72,10 +78,9 @@ class _JuneStandaloneScreenState extends State<JuneStandaloneScreen> {
         prefs: widget.prefs,
         secrets: widget.secrets,
       ),
-      geminiTts: voiceOn
-          ? RyvoGeminiTtsClient(secrets: widget.secrets)
-          : null,
-      stt: voiceOn ? AndroidSttBackend() : null,
+      offlineModels: offlineModels,
+      offlineTts: offlineVoice,
+      offlineStt: offlineVoice,
       greeting:
           "Hi, I'm June. I can chat, remember things for you, and speak "
           'English, Hindi, or Bengali, no controller needed. Connect and '
@@ -232,14 +237,6 @@ class _JuneStandaloneScreenState extends State<JuneStandaloneScreen> {
         final msgs = _june.messages;
         _scrollToBottomIfNeeded(msgs.length);
 
-        final aiStatus = _june.gemini.status;
-        final aiBadge = switch (aiStatus) {
-          GeminiAiStatus.connected => 'AI · Connected',
-          GeminiAiStatus.saved => 'AI · Ready',
-          GeminiAiStatus.error => 'AI · Error',
-          GeminiAiStatus.off => 'Local EN/HI/BN',
-        };
-
         return Scaffold(
           key: const ValueKey<String>('june-standalone'),
           backgroundColor: c.bg,
@@ -293,60 +290,8 @@ class _JuneStandaloneScreenState extends State<JuneStandaloneScreen> {
                   ),
                 ),
 
-                // Compact mode strip (AI status + voice controls).
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 6,
-                  ),
-                  decoration: BoxDecoration(
-                    color: c.plate,
-                    border: Border(bottom: BorderSide(color: c.line)),
-                  ),
-                  child: Row(
-                    children: <Widget>[
-                      Text(
-                        aiBadge.toUpperCase(),
-                        style: RyvoTheme.monoBase.copyWith(
-                          fontSize: 10,
-                          fontWeight: FontWeight.w700,
-                          color: aiStatus == GeminiAiStatus.error
-                              ? c.danger
-                              : (aiStatus == GeminiAiStatus.connected
-                                    ? c.ok
-                                    : c.ink3),
-                        ),
-                      ),
-                      const Spacer(),
-                      if (_june.voice.voicePrefs.muted)
-                        Text(
-                          'MUTED',
-                          style: RyvoTheme.monoBase.copyWith(
-                            fontSize: 9.5,
-                            color: c.ink3,
-                          ),
-                        )
-                      else
-                        TextButton(
-                          onPressed: _june.voice.stop,
-                          style: TextButton.styleFrom(
-                            visualDensity: VisualDensity.compact,
-                            padding:
-                                const EdgeInsets.symmetric(horizontal: 6),
-                            minimumSize: Size.zero,
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          ),
-                          child: Text(
-                            'STOP VOICE',
-                            style: RyvoTheme.monoBase.copyWith(
-                              fontSize: 9.5,
-                              color: c.ink3,
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
+                // Compact mode strip (live LED, inline EN/HI/BN, animated STOP).
+                JuneVoiceModeStrip(june: _june),
 
                 // Messages list.
                 Expanded(
@@ -390,12 +335,17 @@ class _JuneStandaloneScreenState extends State<JuneStandaloneScreen> {
                           );
                         }
                         final m = msgs[idx];
+                        final isActiveSpeaking =
+                            _june.speaking &&
+                            !m.fromUser &&
+                            idx == msgs.lastIndexWhere((x) => !x.fromUser);
                         return RyvoReveal(
                           key: ValueKey<String>('june-msg-$idx-${m.atMs}'),
                           offsetY: 10,
                           duration: RyvoMotion.standard,
                           child: _StandaloneBubble(
                             msg: m,
+                            speaking: isActiveSpeaking,
                             onConfirm: () => _june.confirmPending(m),
                             onCancel: _june.cancelPending,
                           ),
@@ -405,95 +355,11 @@ class _JuneStandaloneScreenState extends State<JuneStandaloneScreen> {
                   ),
                 ),
 
-                // Input bar (native Android mic + text + send).
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 11,
-                    vertical: 9,
-                  ),
-                  decoration: BoxDecoration(
-                    color: c.plate,
-                    border: Border(top: BorderSide(color: c.line)),
-                  ),
-                  child: Row(
-                    children: <Widget>[
-                      SizedBox(
-                        width: 40,
-                        height: 40,
-                        child: OutlinedButton(
-                          onPressed:
-                              _june.busy ||
-                              _june.listening ||
-                              !_june.sttAvailable
-                              ? null
-                              : () => _june.listenWithMic(),
-                          style: OutlinedButton.styleFrom(
-                            padding: EdgeInsets.zero,
-                            shape: const CircleBorder(),
-                            side: BorderSide(color: c.lineStrong),
-                            backgroundColor: _june.listening
-                                ? c.accentSoft
-                                : c.tile,
-                            foregroundColor: _june.listening
-                                ? c.accent
-                                : c.ink,
-                          ),
-                          child: Icon(
-                            _june.listening
-                                ? Icons.mic
-                                : Icons.mic_none_outlined,
-                            size: 18,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 7),
-                      Expanded(
-                        child: TextField(
-                          controller: _inputCtrl,
-                          textInputAction: TextInputAction.send,
-                          onSubmitted: (_) => _send(),
-                          style: TextStyle(fontSize: 14, color: c.ink),
-                          decoration: InputDecoration(
-                            hintText: 'Message June…',
-                            isDense: true,
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 10,
-                            ),
-                            filled: true,
-                            fillColor: c.tile,
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(999),
-                              borderSide: BorderSide(color: c.line),
-                            ),
-                            enabledBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(999),
-                              borderSide: BorderSide(color: c.line),
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 7),
-                      SizedBox(
-                        width: 40,
-                        height: 40,
-                        child: RyvoPressScale(
-                          scale: 0.9,
-                          enabled: !_june.busy,
-                          child: FilledButton(
-                            onPressed: _june.busy ? null : _send,
-                            style: FilledButton.styleFrom(
-                              padding: EdgeInsets.zero,
-                              shape: const CircleBorder(),
-                              backgroundColor: c.accent,
-                              foregroundColor: c.accentInk,
-                            ),
-                            child: const Icon(Icons.arrow_forward, size: 18),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
+                // Shared offline-only push-to-talk + text composer.
+                JuneVoiceInputBar(
+                  june: _june,
+                  inputController: _inputCtrl,
+                  onSend: _send,
                 ),
               ],
             ),
@@ -510,11 +376,13 @@ class _JuneStandaloneScreenState extends State<JuneStandaloneScreen> {
 class _StandaloneBubble extends StatelessWidget {
   const _StandaloneBubble({
     required this.msg,
+    this.speaking = false,
     required this.onConfirm,
     required this.onCancel,
   });
 
   final JuneChatMessage msg;
+  final bool speaking;
   final VoidCallback onConfirm;
   final VoidCallback onCancel;
 
@@ -524,7 +392,8 @@ class _StandaloneBubble extends StatelessWidget {
     final isUser = msg.fromUser;
     return Align(
       alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
-      child: Container(
+      child: AnimatedContainer(
+        duration: RyvoMotion.of(context, RyvoMotion.quick),
         margin: const EdgeInsets.only(bottom: 9),
         constraints: BoxConstraints(
           maxWidth: MediaQuery.of(context).size.width * 0.84,
@@ -532,6 +401,7 @@ class _StandaloneBubble extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
         decoration: BoxDecoration(
           color: isUser ? c.ink : c.bg,
+          border: speaking ? Border.all(color: c.accent, width: 1.1) : null,
           borderRadius: BorderRadius.only(
             topLeft: const Radius.circular(15),
             topRight: const Radius.circular(15),
@@ -550,6 +420,7 @@ class _StandaloneBubble extends StatelessWidget {
                 color: isUser ? c.bg : c.ink,
               ),
             ),
+            if (speaking) const JuneSpeakingBars(),
             if (msg.hasPendingConfirm) ...<Widget>[
               const SizedBox(height: 8),
               Wrap(

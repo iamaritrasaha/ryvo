@@ -10,10 +10,11 @@ import 'package:ryvo/data/ryvo_sources.dart';
 import 'package:ryvo/data/ryvo_sse_client.dart';
 import 'package:ryvo/june/android_speech.dart';
 import 'package:ryvo/june/june_identity_manager.dart';
+import 'package:ryvo/june/offline_model_manager.dart';
 import 'package:ryvo/june/ryvo_gemini.dart';
-import 'package:ryvo/june/ryvo_gemini_tts.dart';
 import 'package:ryvo/june/ryvo_memory.dart';
 import 'package:ryvo/june/ryvo_voice.dart';
+import 'package:ryvo/june/sherpa_offline_engine.dart';
 import 'package:ryvo/state/june_controller.dart';
 import 'package:ryvo/state/ryvo_room_controller.dart';
 import 'package:ryvo/state/ryvo_session_controller.dart';
@@ -86,6 +87,10 @@ class _MainShellScreenState extends State<MainShellScreen>
       sse: sse,
       enableTimers: widget.enableRoomTimers,
     );
+    final offlineModels = widget.enableRoomTimers ? OfflineModelManager() : null;
+    final offlineVoice = offlineModels != null
+        ? SherpaOfflineVoice(models: offlineModels)
+        : null;
     _june = JuneController(
       prefs: widget.controller.prefs,
       room: _room,
@@ -99,10 +104,9 @@ class _MainShellScreenState extends State<MainShellScreen>
         prefs: widget.controller.prefs,
         secrets: widget.controller.secrets,
       ),
-      geminiTts: widget.enableRoomTimers
-          ? RyvoGeminiTtsClient(secrets: widget.controller.secrets)
-          : null,
-      stt: widget.enableRoomTimers ? AndroidSttBackend() : null,
+      offlineModels: offlineModels,
+      offlineTts: offlineVoice,
+      offlineStt: offlineVoice,
     );
     _ota = RyvoOtaController(
       session: widget.controller,

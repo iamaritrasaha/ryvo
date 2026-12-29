@@ -6,7 +6,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.AudioTrack
 import android.media.MediaPlayer
+import android.media.MediaRecorder
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -15,15 +19,18 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSpecifier
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.StatFs
 import android.provider.OpenableColumns
-import android.speech.RecognizerIntent
+import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -43,6 +50,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Cipher
 import javax.crypto.KeyAgreement
@@ -59,14 +67,16 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val DISCOVERY_CHANNEL = "com.iamaritrasaha.ryvo/discovery"
         private const val TTS_CHANNEL = "com.iamaritrasaha.ryvo/tts"
-        private const val STT_CHANNEL = "com.iamaritrasaha.ryvo/stt"
         private const val FILE_PICKER_CHANNEL = "com.iamaritrasaha.ryvo/file_picker"
         private const val CRYPTO_CHANNEL = "com.iamaritrasaha.ryvo/crypto"
         private const val AUDIO_CHANNEL = "com.iamaritrasaha.ryvo/audio"
+        private const val OFFLINE_VOICE_CHANNEL = "com.iamaritrasaha.ryvo/offline_voice"
         private const val WIFI_AP_CHANNEL = "com.iamaritrasaha.ryvo/wifi_ap"
-        private const val REQ_STT = 9012
         private const val REQ_PICK_BIN = 9013
         private const val REQ_CAMERA = 9014
+        private const val REQ_MIC = 9015
+        private const val RECORD_SAMPLE_RATE = 16000
+        private const val MAX_RECORD_SECONDS = 30
         private const val RYVO_SERVICE_TYPE = "_ryvo._tcp."
     }
 
@@ -79,9 +89,22 @@ class MainActivity : FlutterActivity() {
     @Volatile
     private var ttsReady = false
     private var mediaPlayer: MediaPlayer? = null
-    private var pendingSttResult: MethodChannel.Result? = null
     private var pendingFileResult: MethodChannel.Result? = null
     private var pendingCameraResult: MethodChannel.Result? = null
+    private var pendingMicResult: MethodChannel.Result? = null
+    private val playbackExecutor = Executors.newSingleThreadExecutor()
+    private val recordExecutor = Executors.newSingleThreadExecutor()
+    private val playbackGen = AtomicLong(0L)
+    @Volatile
+    private var activeAudioTrack: AudioTrack? = null
+    @Volatile
+    private var recording = false
+    private val micLevelMilli = AtomicInteger(0)
+    @Volatile
+    private var audioRecord: AudioRecord? = null
+    @Volatile
+    private var recordedStream: ByteArrayOutputStream? = null
+    private val recordLock = Any()
     private class SoftApRequest(
         val callback: ConnectivityManager.NetworkCallback,
         val replyOnce: (Map<String, Any>) -> Unit,
@@ -200,41 +223,6 @@ class MainActivity : FlutterActivity() {
                             tts?.stop()
                         } catch (_: Exception) {}
                         result.success(null)
-                    }
-                    else -> result.notImplemented()
-                }
-            }
-
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, STT_CHANNEL)
-            .setMethodCallHandler { call, result ->
-                when (call.method) {
-                    "isAvailable" -> {
-                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                        result.success(intent.resolveActivity(packageManager) != null)
-                    }
-                    "listen" -> {
-                        if (pendingSttResult != null) {
-                            result.error("busy", "Speech recognition is already active.", null)
-                            return@setMethodCallHandler
-                        }
-                        val locale = call.argument<String>("locale") ?: "en-IN"
-                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale)
-                            putExtra(RecognizerIntent.EXTRA_PROMPT, "Talk to June")
-                        }
-                        if (intent.resolveActivity(packageManager) == null) {
-                            result.success(null)
-                            return@setMethodCallHandler
-                        }
-                        pendingSttResult = result
-                        try {
-                            @Suppress("DEPRECATION")
-                            startActivityForResult(intent, REQ_STT)
-                        } catch (_: Exception) {
-                            pendingSttResult = null
-                            result.success(null)
-                        }
                     }
                     else -> result.notImplemented()
                 }
@@ -445,6 +433,87 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, OFFLINE_VOICE_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "getModelsDir" -> {
+                        val dir = File(filesDir, "ryvo_offline_models")
+                        if (!dir.exists()) dir.mkdirs()
+                        result.success(dir.absolutePath)
+                    }
+                    "getAvailableStorageBytes" -> {
+                        try {
+                            val stat = StatFs(filesDir.absolutePath)
+                            result.success(stat.availableBytes)
+                        } catch (_: Exception) {
+                            result.success(-1L)
+                        }
+                    }
+                    "hasMicPermission" -> {
+                        result.success(checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+                    }
+                    "openAppSettings" -> {
+                        try {
+                            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                data = Uri.fromParts("package", packageName, null)
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(intent)
+                            result.success(true)
+                        } catch (_: Exception) {
+                            result.success(false)
+                        }
+                    }
+                    "getMicAmplitude" -> {
+                        result.success(micLevelMilli.get() / 1000.0)
+                    }
+                    "requestMicPermission" -> {
+                        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                            result.success(true)
+                        } else if (pendingMicResult != null) {
+                            result.success(false)
+                        } else {
+                            pendingMicResult = result
+                            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
+                        }
+                    }
+                    "startRecording" -> {
+                        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                            result.error("mic_permission", "Microphone permission denied. Allow mic access in Android Settings.", null)
+                        } else {
+                            val err = startPcmRecording()
+                            if (err == null) {
+                                result.success(true)
+                            } else {
+                                result.error("mic_error", err, null)
+                            }
+                        }
+                    }
+                    "stopRecording" -> {
+                        val bytes = stopPcmRecording(discard = false)
+                        result.success(bytes)
+                    }
+                    "cancelRecording" -> {
+                        stopPcmRecording(discard = true)
+                        result.success(null)
+                    }
+                    "playPcm16" -> {
+                        val bytes = call.argument<ByteArray>("bytes")
+                        val sampleRate = call.argument<Int>("sampleRate") ?: 24000
+                        if (bytes == null || bytes.isEmpty() || sampleRate < 8000) {
+                            result.success(false)
+                            return@setMethodCallHandler
+                        }
+                        playPcm16Interruptible(bytes, sampleRate, result)
+                    }
+                    "stopPlayback" -> {
+                        stopPcmPlayback()
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
     }
 
     private fun bigIntTo32(v: BigInteger): ByteArray {
@@ -471,6 +540,211 @@ class MainActivity : FlutterActivity() {
         } catch (_: Exception) {}
     }
 
+    private fun startPcmRecording(): String? {
+        synchronized(recordLock) {
+            if (recording) return null
+            val minBuf = AudioRecord.getMinBufferSize(
+                RECORD_SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+            )
+            if (minBuf <= 0) return "Microphone does not support 16 kHz mono recording."
+            val bufSize = maxOf(minBuf * 2, RECORD_SAMPLE_RATE * 2 / 2)
+            val rec = try {
+                AudioRecord(
+                    MediaRecorder.AudioSource.MIC,
+                    RECORD_SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufSize,
+                )
+            } catch (e: Exception) {
+                return e.message ?: "Could not open microphone."
+            }
+            if (rec.state != AudioRecord.STATE_INITIALIZED) {
+                try { rec.release() } catch (_: Exception) {}
+                return "Could not initialize microphone (may be in use by another app)."
+            }
+            val out = ByteArrayOutputStream(RECORD_SAMPLE_RATE * 4)
+            audioRecord = rec
+            recordedStream = out
+            recording = true
+            try {
+                rec.startRecording()
+            } catch (e: Exception) {
+                recording = false
+                audioRecord = null
+                recordedStream = null
+                try { rec.release() } catch (_: Exception) {}
+                return e.message ?: "Could not start microphone recording."
+            }
+            val maxBytes = RECORD_SAMPLE_RATE * 2 * MAX_RECORD_SECONDS
+            micLevelMilli.set(0)
+            recordExecutor.execute {
+                val chunk = ByteArray(3200)
+                while (recording) {
+                    val read = try { rec.read(chunk, 0, chunk.size) } catch (_: Exception) { -1 }
+                    if (read <= 0) {
+                        if (read < 0) break
+                        continue
+                    }
+                    // Compute live RMS amplitude (0..1000) for waveform animation.
+                    var sumSq = 0.0
+                    val samples = read / 2
+                    var i = 0
+                    while (i + 1 < read) {
+                        val s = ((chunk[i + 1].toInt() shl 8) or (chunk[i].toInt() and 0xFF)).toShort()
+                        val norm = s / 32768.0
+                        sumSq += norm * norm
+                        i += 2
+                    }
+                    if (samples > 0) {
+                        val rms = kotlin.math.sqrt(sumSq / samples)
+                        val scaled = (rms * 5.0).coerceIn(0.0, 1.0)
+                        micLevelMilli.set((scaled * 1000.0).toInt())
+                    }
+                    synchronized(recordLock) {
+                        val s = recordedStream ?: return@execute
+                        if (s.size() < maxBytes) {
+                            val keep = minOf(read, maxBytes - s.size())
+                            s.write(chunk, 0, keep)
+                        } else {
+                            recording = false
+                        }
+                    }
+                }
+                micLevelMilli.set(0)
+            }
+            return null
+        }
+    }
+
+    private fun stopPcmRecording(discard: Boolean): ByteArray? {
+        val rec: AudioRecord?
+        val out: ByteArrayOutputStream?
+        synchronized(recordLock) {
+            recording = false
+            rec = audioRecord
+            out = recordedStream
+            audioRecord = null
+            recordedStream = null
+        }
+        if (rec != null) {
+            try { rec.stop() } catch (_: Exception) {}
+            try { rec.release() } catch (_: Exception) {}
+        }
+        if (discard || out == null) return null
+        val bytes = out.toByteArray()
+        return if (bytes.isEmpty()) null else bytes
+    }
+
+    private fun stopPcmPlayback() {
+        playbackGen.incrementAndGet()
+        val track = activeAudioTrack
+        activeAudioTrack = null
+        if (track != null) {
+            try { track.pause() } catch (_: Exception) {}
+            try { track.flush() } catch (_: Exception) {}
+            try { track.stop() } catch (_: Exception) {}
+            try { track.release() } catch (_: Exception) {}
+        }
+    }
+
+    private fun playPcm16Interruptible(
+        pcmBytes: ByteArray,
+        sampleRate: Int,
+        result: MethodChannel.Result,
+    ) {
+        stopPcmPlayback()
+        val gen = playbackGen.get()
+        val replied = AtomicBoolean(false)
+        fun reply(ok: Boolean) {
+            if (replied.compareAndSet(false, true)) {
+                mainHandler.post {
+                    try { result.success(ok) } catch (_: Exception) {}
+                }
+            }
+        }
+        playbackExecutor.execute {
+            if (playbackGen.get() != gen) {
+                reply(false)
+                return@execute
+            }
+            val minBuf = AudioTrack.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+            )
+            if (minBuf <= 0) {
+                reply(false)
+                return@execute
+            }
+            val track = try {
+                AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(sampleRate)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(maxOf(minBuf * 2, sampleRate / 2))
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+            } catch (_: Exception) {
+                reply(false)
+                return@execute
+            }
+            if (playbackGen.get() != gen) {
+                try { track.release() } catch (_: Exception) {}
+                reply(false)
+                return@execute
+            }
+            activeAudioTrack = track
+            var completed = true
+            try {
+                track.play()
+                val step = maxOf(2048, (sampleRate / 10) * 2) // ~100 ms chunks
+                var off = 0
+                while (off < pcmBytes.size) {
+                    if (playbackGen.get() != gen) {
+                        completed = false
+                        break
+                    }
+                    val len = minOf(step, pcmBytes.size - off)
+                    val written = track.write(pcmBytes, off, len)
+                    if (written < 0) {
+                        completed = false
+                        break
+                    }
+                    off += written
+                }
+                if (completed && playbackGen.get() == gen) {
+                    // Brief tail wait so final buffer finishes playing unless interrupted.
+                    val tailMs = ((minBuf.toLong() * 1000L) / (sampleRate.toLong() * 2L)).coerceIn(20L, 250L)
+                    var waited = 0L
+                    while (waited < tailMs && playbackGen.get() == gen) {
+                        Thread.sleep(15L)
+                        waited += 15L
+                    }
+                }
+            } catch (_: Exception) {
+                completed = false
+            } finally {
+                if (activeAudioTrack === track) activeAudioTrack = null
+                try { track.stop() } catch (_: Exception) {}
+                try { track.release() } catch (_: Exception) {}
+            }
+            reply(completed && playbackGen.get() == gen)
+        }
+    }
+
     override fun onRequestPermissionsResult(
         requestCode: Int,
         permissions: Array<out String>,
@@ -482,25 +756,17 @@ class MainActivity : FlutterActivity() {
             pendingCameraResult = null
             val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
             cb?.success(granted)
+        } else if (requestCode == REQ_MIC) {
+            val cb = pendingMicResult
+            pendingMicResult = null
+            val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+            cb?.success(granted)
         }
     }
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQ_STT) {
-            val cb = pendingSttResult
-            pendingSttResult = null
-            if (cb != null) {
-                val spoken = if (resultCode == Activity.RESULT_OK) {
-                    data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-                } else {
-                    null
-                }
-                cb.success(spoken)
-            }
-            return
-        }
         if (requestCode == REQ_PICK_BIN) {
             val cb = pendingFileResult
             pendingFileResult = null
@@ -566,17 +832,21 @@ class MainActivity : FlutterActivity() {
         disconnectSoftAp()
         stopDiscovery()
         stopAudio()
+        stopPcmPlayback()
+        stopPcmRecording(discard = true)
         try {
             tts?.stop()
             tts?.shutdown()
         } catch (_: Exception) {}
         tts = null
-        pendingSttResult?.success(null)
-        pendingSttResult = null
         pendingFileResult?.success(null)
         pendingFileResult = null
         pendingCameraResult?.success(false)
         pendingCameraResult = null
+        pendingMicResult?.success(false)
+        pendingMicResult = null
+        playbackExecutor.shutdownNow()
+        recordExecutor.shutdownNow()
         resolveExecutor.shutdownNow()
         super.onDestroy()
     }

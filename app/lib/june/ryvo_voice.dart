@@ -34,7 +34,7 @@ class RankedVoice {
 class VoicePrefs {
   const VoicePrefs({
     this.voiceId = '',
-    this.rate = 0.98,
+    this.rate = 1.0,
     this.pitch = 1.02,
     this.muted = false,
   });
@@ -51,7 +51,7 @@ class VoicePrefs {
     bool? muted,
   }) => VoicePrefs(
     voiceId: voiceId ?? this.voiceId,
-    rate: (rate ?? this.rate).clamp(0.6, 1.6),
+    rate: (rate ?? this.rate).clamp(0.7, 1.4),
     pitch: (pitch ?? this.pitch).clamp(0.7, 1.4),
     muted: muted ?? this.muted,
   );
@@ -87,16 +87,6 @@ abstract class RyvoTtsBackend {
     VoiceInfo? voice,
   });
   Future<void> stop();
-}
-
-/// Abstract STT backend (Android native speech recognizer).
-abstract class RyvoSttBackend {
-  Future<bool> isAvailable();
-  Future<String?> listen({
-    String? localeId,
-    void Function(String partial)? onPartial,
-  });
-  Future<void> cancel();
 }
 
 /// Pure-Dart port of `firmware/web/src/ryvo_voice.js`.
@@ -158,7 +148,8 @@ class RyvoVoice {
       final meta = '${v.name} ${v.voiceId}';
       final isNatural = _natRe.hasMatch(meta);
       final novel = _novRe.hasMatch(v.name);
-      final rem = v.localService ? 0 : 1;
+      // Prefer installed offline/local phone voices for automatic fallback.
+      final localBonus = v.localService ? 100 : 0;
       final net = _netRe.hasMatch(meta) ? 1 : 0;
       final cmp = _cmpRe.hasMatch(meta) ? -10 : 0;
       final regKey = nl.length >= 5 ? nl.substring(3, 5) : '';
@@ -166,21 +157,21 @@ class RyvoVoice {
           ? (novel
                 ? 80
                 : 300 +
-                      (isNatural ? 100 : 0) +
+                      localBonus +
+                      (isNatural ? 40 : 0) +
                       (_inRe.hasMatch(v.name) ? 40 : 0) +
-                      rem * 20 +
                       net * 10 +
                       cmp)
           : isEn
           ? (novel
                 ? 50
                 : 120 +
-                      (isNatural ? 80 : 0) +
+                      localBonus +
+                      (isNatural ? 30 : 0) +
                       (_reg[regKey] ?? 2) +
-                      rem * 12 +
                       net * 6 +
                       cmp)
-          : (isNatural ? 5 : 0) + rem * 2;
+          : localBonus + (isNatural ? 5 : 0);
       final key = v.voiceId.trim().isNotEmpty
           ? v.voiceId.trim()
           : '${v.name.toLowerCase()}\u0000$nl';
@@ -331,27 +322,31 @@ class RyvoVoice {
     return _cachedVoices;
   }
 
-  /// Best FEMALE-verified voice for a language, or null when none of
-  /// the device's voices for that language verify as female.
+  /// Best FEMALE-verified voice for a language (preferring installed offline
+  /// voices first), or null when none verify as female.
   RankedVoice? femaleVoiceForLang(String langTag) {
     final want = langTag.replaceAll('_', '-').toLowerCase();
     if (want.isEmpty) return null;
     final base = want.split('-').first;
-    for (final v in _cachedVoices) {
-      final loc = v.voice.locale.replaceAll('_', '-').toLowerCase();
-      if (!loc.startsWith(want)) continue;
-      if (JuneVoiceIdentity.verifyVoice(v.voice.voiceId, v.voice.name) ==
-          JuneVoiceGender.female) {
-        return v;
-      }
-    }
-    if (base != want) {
+    for (final requireLocal in const <bool>[true, false]) {
       for (final v in _cachedVoices) {
+        if (requireLocal && !v.voice.localService) continue;
         final loc = v.voice.locale.replaceAll('_', '-').toLowerCase();
-        if (!loc.startsWith(base)) continue;
+        if (!loc.startsWith(want)) continue;
         if (JuneVoiceIdentity.verifyVoice(v.voice.voiceId, v.voice.name) ==
             JuneVoiceGender.female) {
           return v;
+        }
+      }
+      if (base != want) {
+        for (final v in _cachedVoices) {
+          if (requireLocal && !v.voice.localService) continue;
+          final loc = v.voice.locale.replaceAll('_', '-').toLowerCase();
+          if (!loc.startsWith(base)) continue;
+          if (JuneVoiceIdentity.verifyVoice(v.voice.voiceId, v.voice.name) ==
+              JuneVoiceGender.female) {
+            return v;
+          }
         }
       }
     }
@@ -364,14 +359,43 @@ class RyvoVoice {
   /// presented as her female voice.
   bool hasFemaleVoiceFor(String langTag) => femaleVoiceForLang(langTag) != null;
 
+  /// Automatic phone-voice fallback matcher: ignores any user choice and picks
+  /// an installed offline (`localService`) voice matching [langTag], preferring
+  /// a verified female voice first.
   RankedVoice? voiceForLang(String langTag) {
     final want = langTag.replaceAll('_', '-').toLowerCase();
     if (want.isEmpty) return null;
-    // Prefer the female-verified voice for the language: June always
-    // speaks as herself when a female voice is available.
-    final female = femaleVoiceForLang(langTag);
-    if (female != null) return female;
     final base = want.split('-').first;
+    // Prefer female-verified offline/local voice for this language first.
+    final femaleLocal = _cachedVoices.where((v) {
+      if (!v.voice.localService) return false;
+      final loc = v.voice.locale.replaceAll('_', '-').toLowerCase();
+      return (loc.startsWith(want) || (base != want && loc.startsWith(base))) &&
+          JuneVoiceIdentity.verifyVoice(v.voice.voiceId, v.voice.name) ==
+              JuneVoiceGender.female;
+    });
+    if (femaleLocal.isNotEmpty) return femaleLocal.first;
+    // Next: any installed offline/local voice matching the language.
+    for (final v in _cachedVoices) {
+      if (!v.voice.localService) continue;
+      if (v.voice.locale.replaceAll('_', '-').toLowerCase().startsWith(want)) {
+        return v;
+      }
+    }
+    if (base != want) {
+      for (final v in _cachedVoices) {
+        if (!v.voice.localService) continue;
+        if (v.voice.locale
+            .replaceAll('_', '-')
+            .toLowerCase()
+            .startsWith(base)) {
+          return v;
+        }
+      }
+    }
+    // Last resort when no local voice is reported for the language.
+    final femaleAny = femaleVoiceForLang(langTag);
+    if (femaleAny != null) return femaleAny;
     for (final v in _cachedVoices) {
       if (v.voice.locale.replaceAll('_', '-').toLowerCase().startsWith(want)) {
         return v;
@@ -405,15 +429,11 @@ class RyvoVoice {
 
   RankedVoice? get selectedVoice {
     if (_cachedVoices.isEmpty) return null;
-    if (_voicePrefs.voiceId.isNotEmpty) {
-      for (final v in _cachedVoices) {
-        if (v.voice.voiceId == _voicePrefs.voiceId) return v;
-      }
-    }
-    // No user selection: prefer the verified female en-IN voice before
-    // falling back to the top-ranked voice.
+    // Automatic offline selection only — no user-picked phone voice override.
     final female = femaleVoiceForLang('en-IN');
-    return female ?? _cachedVoices.first;
+    if (female != null) return female;
+    final local = _cachedVoices.where((v) => v.voice.localService);
+    return local.isNotEmpty ? local.first : _cachedVoices.first;
   }
 
   Future<void> _savePrefs(VoicePrefs next) async {

@@ -238,11 +238,12 @@ void main() {
       expect(find.text("JUNE'S MEMORY"), findsOneWidget);
       expect(find.text('CHAT HISTORY'), findsOneWidget);
 
-      // App-style controls: stepper boxes instead of raw Material sliders.
+      // Clean offline Voice settings: no phone voice picker, no pitch/speed/stop box.
       expect(find.byType(Slider), findsNothing);
-      expect(find.text('RATE'), findsOneWidget);
-      expect(find.text('PITCH'), findsOneWidget);
-      expect(find.text('PREVIEW PHONE'), findsOneWidget);
+      expect(find.byType(DropdownButton<String>), findsNothing);
+      expect(find.text('SPEED'), findsNothing);
+      expect(find.text('PITCH'), findsNothing);
+      expect(find.text('PREVIEW PHONE'), findsNothing);
       expect(find.text('SAVE AI SETTINGS'), findsOneWidget);
 
       // Compact sheet: content-hugging, no giant empty region.
