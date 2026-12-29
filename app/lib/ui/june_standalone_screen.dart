@@ -16,16 +16,9 @@ import 'package:ryvo/ui/widgets/ryvo_chrome.dart';
 import 'package:ryvo/ui/widgets/ryvo_motion.dart';
 
 /// Independent June experience, opened from the controller sign-in screen.
-///
-/// This screen deliberately does NOT touch the Ryvo controller world: no
-/// ESP32 credentials are read or required, no session is created or faked,
-/// and no room controller is attached. It hosts the SAME shared June
-/// intelligence layer (`JuneController` + NLU + memory + voice + optional
-/// Gemini) that the authenticated Ryvo shell hosts, so conversation
-/// history and memories persist across both entry points.
-///
-/// Room control is simply unavailable here: device-related requests get a
-/// clear explanation, and Gemini never receives hardware-control tools.
+/// Uses the exact same shared June components (`JuneVoiceModeStrip`,
+/// `JuneChatList`, `JuneVoiceInputBar`, `buildJuneSettingsSections`) as the
+/// authenticated Ryvo shell.
 class JuneStandaloneScreen extends StatefulWidget {
   const JuneStandaloneScreen({
     super.key,
@@ -37,13 +30,7 @@ class JuneStandaloneScreen extends StatefulWidget {
 
   final RyvoPrefs prefs;
   final SecretStore secrets;
-
-  /// Mirrors `enableRoomTimers` on the main shell: disables native
-  /// Android TTS/STT/Gemini-TTS platform channels in widget tests.
   final bool enableVoiceServices;
-
-  /// Optional June identity manager shared with the Ryvo shell (never
-  /// required to open, chat with, or use June).
   final JuneIdentityManager? juneIdentity;
 
   @override
@@ -66,7 +53,6 @@ class _JuneStandaloneScreenState extends State<JuneStandaloneScreen> {
         : null;
     _june = JuneController(
       prefs: widget.prefs,
-      // No room controller: June runs independently here by design.
       room: null,
       identity: widget.juneIdentity,
       memoryStore: JuneMemoryStore(widget.prefs),
@@ -111,8 +97,8 @@ class _JuneStandaloneScreenState extends State<JuneStandaloneScreen> {
       if (_scrollCtrl.hasClients) {
         _scrollCtrl.animateTo(
           _scrollCtrl.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 180),
-          curve: Curves.easeOut,
+          duration: RyvoMotion.of(context, RyvoMotion.quick),
+          curve: RyvoMotion.curve,
         );
       }
     });
@@ -128,17 +114,15 @@ class _JuneStandaloneScreenState extends State<JuneStandaloneScreen> {
           listenable: _june,
           builder: (context, _) {
             final c = RyvoColors.of(context);
-            final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+            final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
             final sections = buildJuneSettingsSections(
               context: sheetCtx,
               june: _june,
             );
             return Container(
               key: const ValueKey<String>('june-settings-sheet'),
-              // Compact sheet: hugs its content (like the app's Connection
-              // sheet) instead of forcing the full modal height.
               constraints: BoxConstraints(
-                maxHeight: MediaQuery.of(context).size.height * 0.92,
+                maxHeight: MediaQuery.sizeOf(context).height * 0.92,
               ),
               decoration: BoxDecoration(
                 color: c.bg,
@@ -234,8 +218,9 @@ class _JuneStandaloneScreenState extends State<JuneStandaloneScreen> {
     return ListenableBuilder(
       listenable: _june,
       builder: (context, _) {
-        final msgs = _june.messages;
-        _scrollToBottomIfNeeded(msgs.length);
+        _scrollToBottomIfNeeded(
+          _june.messages.length + (_june.busy ? 1 : 0),
+        );
 
         return Scaffold(
           key: const ValueKey<String>('june-standalone'),
@@ -245,7 +230,7 @@ class _JuneStandaloneScreenState extends State<JuneStandaloneScreen> {
               children: <Widget>[
                 // Header: back, June identity, controller availability.
                 Container(
-                  padding: const EdgeInsets.fromLTRB(8, 10, 12, 10),
+                  padding: const EdgeInsets.fromLTRB(10, 10, 12, 10),
                   decoration: BoxDecoration(
                     color: c.plate,
                     border: Border(bottom: BorderSide(color: c.line)),
@@ -257,7 +242,7 @@ class _JuneStandaloneScreenState extends State<JuneStandaloneScreen> {
                         onPressed: () => Navigator.of(context).maybePop(),
                         child: const Icon(Icons.arrow_back),
                       ),
-                      const SizedBox(width: 8),
+                      const SizedBox(width: 10),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -290,67 +275,16 @@ class _JuneStandaloneScreenState extends State<JuneStandaloneScreen> {
                   ),
                 ),
 
-                // Compact mode strip (live LED, inline EN/HI/BN, animated STOP).
+                // Shared mode strip (LED status + EN / हिं / বাং selector).
                 JuneVoiceModeStrip(june: _june),
 
-                // Messages list.
+                // Shared messages list (includes heard-transcript thinking bubble).
                 Expanded(
                   child: Container(
                     color: c.tile,
-                    child: ListView.builder(
-                      controller: _scrollCtrl,
-                      padding: const EdgeInsets.all(14),
-                      itemCount: msgs.length + (_june.busy ? 1 : 0),
-                      itemBuilder: (context, idx) {
-                        if (idx == msgs.length) {
-                          return RyvoReveal(
-                            offsetY: 8,
-                            duration: RyvoMotion.quick,
-                            child: Align(
-                              alignment: Alignment.centerLeft,
-                              child: Container(
-                                margin: const EdgeInsets.only(bottom: 9),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 9,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: c.bg,
-                                  borderRadius: const BorderRadius.only(
-                                    topLeft: Radius.circular(15),
-                                    topRight: Radius.circular(15),
-                                    bottomRight: Radius.circular(15),
-                                    bottomLeft: Radius.circular(5),
-                                  ),
-                                ),
-                                child: Text(
-                                  'Thinking…',
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    color: c.ink3,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          );
-                        }
-                        final m = msgs[idx];
-                        final isActiveSpeaking =
-                            _june.speaking &&
-                            !m.fromUser &&
-                            idx == msgs.lastIndexWhere((x) => !x.fromUser);
-                        return RyvoReveal(
-                          key: ValueKey<String>('june-msg-$idx-${m.atMs}'),
-                          offsetY: 10,
-                          duration: RyvoMotion.standard,
-                          child: _StandaloneBubble(
-                            msg: m,
-                            speaking: isActiveSpeaking,
-                            onConfirm: () => _june.confirmPending(m),
-                            onCancel: _june.cancelPending,
-                          ),
-                        );
-                      },
+                    child: JuneChatList(
+                      june: _june,
+                      scrollController: _scrollCtrl,
                     ),
                   ),
                 ),
@@ -366,115 +300,6 @@ class _JuneStandaloneScreenState extends State<JuneStandaloneScreen> {
           ),
         );
       },
-    );
-  }
-}
-
-/// Chat bubble with inline confirm/cancel buttons. Standalone June never
-/// creates pending confirms (room control is unavailable), but the widget
-/// supports them so history rendered from a controller session stays intact.
-class _StandaloneBubble extends StatelessWidget {
-  const _StandaloneBubble({
-    required this.msg,
-    this.speaking = false,
-    required this.onConfirm,
-    required this.onCancel,
-  });
-
-  final JuneChatMessage msg;
-  final bool speaking;
-  final VoidCallback onConfirm;
-  final VoidCallback onCancel;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = RyvoColors.of(context);
-    final isUser = msg.fromUser;
-    return Align(
-      alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
-      child: AnimatedContainer(
-        duration: RyvoMotion.of(context, RyvoMotion.quick),
-        margin: const EdgeInsets.only(bottom: 9),
-        constraints: BoxConstraints(
-          maxWidth: MediaQuery.of(context).size.width * 0.84,
-        ),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-        decoration: BoxDecoration(
-          color: isUser ? c.ink : c.bg,
-          border: speaking ? Border.all(color: c.accent, width: 1.1) : null,
-          borderRadius: BorderRadius.only(
-            topLeft: const Radius.circular(15),
-            topRight: const Radius.circular(15),
-            bottomLeft: Radius.circular(isUser ? 15 : 5),
-            bottomRight: Radius.circular(isUser ? 5 : 15),
-          ),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Text(
-              msg.text,
-              style: TextStyle(
-                fontSize: 13.5,
-                height: 1.4,
-                color: isUser ? c.bg : c.ink,
-              ),
-            ),
-            if (speaking) const JuneSpeakingBars(),
-            if (msg.hasPendingConfirm) ...<Widget>[
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 7,
-                runSpacing: 6,
-                children: <Widget>[
-                  FilledButton(
-                    onPressed: onConfirm,
-                    style: FilledButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      backgroundColor: c.accent,
-                      foregroundColor: c.accentInk,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 7,
-                      ),
-                    ),
-                    child: Text(
-                      msg.confirmLabel.isNotEmpty
-                          ? msg.confirmLabel
-                          : 'Turn all 8 on',
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                  OutlinedButton(
-                    onPressed: onCancel,
-                    style: OutlinedButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      foregroundColor: c.ink,
-                      side: BorderSide(color: c.lineStrong),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 7,
-                      ),
-                    ),
-                    child: Text(
-                      msg.cancelLabel.isNotEmpty
-                          ? msg.cancelLabel
-                          : 'Cancel',
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ],
-        ),
-      ),
     );
   }
 }

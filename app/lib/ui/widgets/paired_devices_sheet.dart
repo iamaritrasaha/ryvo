@@ -164,31 +164,29 @@ class _PairedDevicesSheetState extends State<PairedDevicesSheet> {
 
   Future<void> _revoke(PairedDeviceInfo dev) async {
     final c = RyvoColors.of(context);
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showRyvoDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: c.plate,
-        title: Text('Revoke phone?', style: TextStyle(color: c.ink)),
-        content: Text(
-          'Remove "${dev.label}" (Slot ${dev.keyId})? Its active connection '
-          'will stop immediately.',
-          style: TextStyle(color: c.ink2),
-        ),
-        actions: <Widget>[
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: c.danger,
-              foregroundColor: Colors.white,
-            ),
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Revoke'),
-          ),
-        ],
+      eyebrow: 'Paired Phones',
+      title: 'Revoke phone?',
+      content: Text(
+        'Remove "${dev.label}" (Slot ${dev.keyId})? Its active connection '
+        'will stop immediately.',
+        style: TextStyle(color: c.ink2, fontSize: 13, height: 1.45),
       ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: Text('Cancel', style: TextStyle(color: c.ink2)),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: c.danger,
+            foregroundColor: Theme.of(context).colorScheme.onError,
+          ),
+          onPressed: () => Navigator.of(context).pop(true),
+          child: const Text('Revoke'),
+        ),
+      ],
     );
     if (confirmed != true) return;
     try {

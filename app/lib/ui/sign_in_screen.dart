@@ -176,35 +176,30 @@ class _SignInScreenState extends State<SignInScreen>
 
   Future<void> _confirmForgetBoard(BuildContext context) async {
     final c = RyvoColors.of(context);
-    final ok = await showDialog<bool>(
+    final ok = await showRyvoDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: c.plate,
-        title: Text(
-          'Forget paired board?',
-          style: TextStyle(color: c.ink, fontWeight: FontWeight.w700),
-        ),
-        content: Text(
-          'This removes this phone\'s saved pairing key from Ryvo. To pair '
-          'this board again later, hold BOOT for 10 seconds or generate a '
-          'one-time code from another paired phone.',
-          style: TextStyle(color: c.ink2, fontSize: 13.5, height: 1.4),
-        ),
-        actions: <Widget>[
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: Text('Cancel', style: TextStyle(color: c.ink2)),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            style: FilledButton.styleFrom(
-              backgroundColor: c.danger,
-              foregroundColor: Colors.white,
-            ),
-            child: const Text('Forget board'),
-          ),
-        ],
+      eyebrow: 'Connection',
+      title: 'Forget paired board?',
+      content: Text(
+        'This removes this phone\'s saved pairing key from Ryvo. To pair '
+        'this board again later, hold BOOT for 10 seconds or generate a '
+        'one-time code from another paired phone.',
+        style: TextStyle(color: c.ink2, fontSize: 13.5, height: 1.45),
       ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: Text('Cancel', style: TextStyle(color: c.ink2)),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(true),
+          style: FilledButton.styleFrom(
+            backgroundColor: c.danger,
+            foregroundColor: Theme.of(context).colorScheme.onError,
+          ),
+          child: const Text('Forget board'),
+        ),
+      ],
     );
     if (ok == true && mounted) {
       await widget.controller.signOut(forgetDevice: true);

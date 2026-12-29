@@ -175,7 +175,10 @@ class JuneController extends ChangeNotifier {
   String _sttError = '';
   bool _micPermissionDenied = false;
   bool _speaking = false;
+  static const int micLevelSamples = 24;
   double _micAmplitude = 0.0;
+  List<double> _micLevels = List<double>.filled(micLevelSamples, 0.0);
+  String _lastHeardTranscript = '';
   int _recordingSeconds = 0;
   Timer? _micPollTimer;
   DateTime? _recordStartedAt;
@@ -190,26 +193,41 @@ class JuneController extends ChangeNotifier {
   bool get micPermissionDenied => _micPermissionDenied;
   bool get speaking => _speaking;
   double get micAmplitude => _micAmplitude;
+  List<double> get micLevels => List<double>.unmodifiable(_micLevels);
+  String get lastHeardTranscript => _lastHeardTranscript;
   int get recordingSeconds => _recordingSeconds;
+
+  /// Latest assistant reply text while June is actively speaking (empty when idle).
+  String get activeSpeakingText {
+    if (!_speaking) return '';
+    for (var i = _messages.length - 1; i >= 0; i--) {
+      if (!_messages[i].fromUser) return _messages[i].text;
+    }
+    return '';
+  }
 
   void _startMicPolling() {
     _stopMicPolling();
     _recordStartedAt = _nowFn();
     _recordingSeconds = 0;
     _micAmplitude = 0.0;
-    _micPollTimer = Timer.periodic(const Duration(milliseconds: 80), (_) async {
+    _micLevels = List<double>.filled(micLevelSamples, 0.0);
+    _micPollTimer = Timer.periodic(const Duration(milliseconds: 66), (_) async {
       if (!_listening || _disposed) {
         _stopMicPolling();
         return;
       }
-      final amp = await offlineStt?.getMicAmplitude() ?? 0.0;
+      final rawAmp = await offlineStt?.getMicAmplitude() ?? 0.0;
       if (!_listening || _disposed) return;
+      final amp = rawAmp.clamp(0.0, 1.0);
       final elapsed = _nowFn().difference(_recordStartedAt ?? _nowFn()).inSeconds;
-      if ((amp - _micAmplitude).abs() > 0.02 || elapsed != _recordingSeconds) {
-        _micAmplitude = amp;
-        _recordingSeconds = elapsed;
-        notifyListeners();
-      }
+      _micAmplitude = amp;
+      _recordingSeconds = elapsed;
+      _micLevels = <double>[
+        ..._micLevels.sublist(1),
+        amp,
+      ];
+      notifyListeners();
     });
   }
 
@@ -217,6 +235,7 @@ class JuneController extends ChangeNotifier {
     _micPollTimer?.cancel();
     _micPollTimer = null;
     _micAmplitude = 0.0;
+    _micLevels = List<double>.filled(micLevelSamples, 0.0);
     _recordStartedAt = null;
   }
 
@@ -1964,6 +1983,7 @@ class JuneController extends ChangeNotifier {
     }
     _listening = true;
     _micPermissionDenied = false;
+    _lastHeardTranscript = '';
     _sttUiState = JuneSttUiState.listening;
     _sttError = '';
     _startMicPolling();
@@ -2002,10 +2022,14 @@ class JuneController extends ChangeNotifier {
       }
       _sttUiState = JuneSttUiState.idle;
       _sttError = '';
+      _lastHeardTranscript = spoken;
       if (!_disposed) notifyListeners();
       await send(spoken);
+      _lastHeardTranscript = '';
+      if (!_disposed) notifyListeners();
     } catch (e) {
       _transcribing = false;
+      _lastHeardTranscript = '';
       _sttUiState = JuneSttUiState.error;
       _sttError = 'Offline transcription failed: $e';
       if (!_disposed) notifyListeners();
@@ -2017,6 +2041,7 @@ class JuneController extends ChangeNotifier {
     _listening = false;
     _stopMicPolling();
     _micPermissionDenied = false;
+    _lastHeardTranscript = '';
     _sttUiState = JuneSttUiState.idle;
     _sttError = '';
     await offlineStt?.cancel();

@@ -1314,17 +1314,17 @@ class _LedStepButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = RyvoColors.of(context);
     return SizedBox(
-      width: 32,
-      height: 32,
+      width: 36,
+      height: 36,
       child: OutlinedButton(
         onPressed: onTap,
         style: OutlinedButton.styleFrom(
           padding: EdgeInsets.zero,
-          minimumSize: const Size(0, 32),
+          minimumSize: const Size(36, 36),
           side: BorderSide(color: c.lineStrong),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
         ),
-        child: Icon(icon, size: 15, color: c.ink2),
+        child: Icon(icon, size: 16, color: c.ink2),
       ),
     );
   }
@@ -1396,15 +1396,43 @@ class _RelayLedRow extends StatelessWidget {
   final RyvoRoomController room;
 
   Future<void> _pickColor(BuildContext context, {required bool on}) async {
+    final c = RyvoColors.of(context);
     final current =
         (on ? config.onColors[channel] : config.offColors[channel]) ??
             (on ? 0x00FF00 : 0x000000);
-    final picked = await showDialog<int>(
+    final picked = await showRyvoDialog<int>(
       context: context,
-      builder: (ctx) => _RelayLedPaletteDialog(
-        title: 'LED ${channel + 1} ${on ? 'ON' : 'OFF'} colour',
-        current: current,
+      eyebrow: 'Relay LED Sync',
+      title: 'LED ${channel + 1} ${on ? 'ON' : 'OFF'} colour',
+      content: Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: <Widget>[
+          for (final preset in _RelayLedPaletteDialog._presets)
+            InkWell(
+              borderRadius: BorderRadius.circular(8),
+              onTap: () => Navigator.of(context).pop(preset),
+              child: Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: _ledPackedToColor(preset),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: preset == current ? c.accent : c.lineStrong,
+                    width: preset == current ? 2 : 1,
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+      ],
     );
     if (picked != null && context.mounted) {
       await room.setRelayLedColor(channel, on: on, rgb: picked);

@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:ryvo/core/ryvo_theme.dart';
 import 'package:ryvo/data/ryvo_ota_client.dart';
+import 'package:ryvo/ui/widgets/ryvo_motion.dart';
 
 /// Firmware Update card matching the approved redesign (`55_update_ui.js`):
 /// hero status + Installed/Latest pair + release notes + restart warning +
@@ -330,53 +331,60 @@ class FirmwareUpdateCard extends StatelessWidget {
                       ],
                     ),
 
-                    if (ota.showConfirm) ...<Widget>[
-                      const SizedBox(height: 10),
-                      Container(
-                        padding: const EdgeInsets.all(11),
-                        decoration: BoxDecoration(
-                          color: c.accentSoft,
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: c.accent, width: 1.4),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: <Widget>[
-                            Text(
-                              'Install ${info?.latestVersion.isNotEmpty == true ? info!.latestVersion : 'this update'} '
-                              'and restart Ryvo? All switches turn off during restart and stay off afterward.',
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
-                                color: c.ink,
+                    RyvoCollapsible(
+                      open: ota.showConfirm,
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: 10),
+                        child: Container(
+                          padding: const EdgeInsets.all(11),
+                          decoration: BoxDecoration(
+                            color: c.accentSoft,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: c.accent, width: 1.4),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: <Widget>[
+                              Text(
+                                'Install ${info?.latestVersion.isNotEmpty == true ? info!.latestVersion : 'this update'} '
+                                'and restart Ryvo? All switches turn off during restart and stay off afterward.',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: c.ink,
+                                ),
                               ),
-                            ),
-                            const SizedBox(height: 9),
-                            Row(
-                              children: <Widget>[
-                                Expanded(
-                                  child: OutlinedButton(
-                                    onPressed: () => ota.setShowConfirm(false),
-                                    child: const Text('Not now'),
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: FilledButton(
-                                    onPressed: ota.installUpdate,
-                                    style: FilledButton.styleFrom(
-                                      backgroundColor: c.accent,
-                                      foregroundColor: c.accentInk,
+                              const SizedBox(height: 9),
+                              Row(
+                                children: <Widget>[
+                                  Expanded(
+                                    child: OutlinedButton(
+                                      onPressed: () => ota.setShowConfirm(false),
+                                      style: OutlinedButton.styleFrom(
+                                        minimumSize: const Size(0, 42),
+                                      ),
+                                      child: const Text('Not now'),
                                     ),
-                                    child: const Text('Install & restart'),
                                   ),
-                                ),
-                              ],
-                            ),
-                          ],
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: FilledButton(
+                                      onPressed: ota.installUpdate,
+                                      style: FilledButton.styleFrom(
+                                        minimumSize: const Size(0, 42),
+                                        backgroundColor: c.accent,
+                                        foregroundColor: c.accentInk,
+                                      ),
+                                      child: const Text('Install & restart'),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
                         ),
                       ),
-                    ],
+                    ),
                   ],
                 ),
               ),

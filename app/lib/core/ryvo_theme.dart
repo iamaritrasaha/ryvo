@@ -190,6 +190,9 @@ abstract final class RyvoTheme {
   static ThemeData dark() => _build(Brightness.dark, RyvoColors.dark);
 
   static ThemeData _build(Brightness brightness, RyvoColors c) {
+    final onDanger = brightness == Brightness.dark
+        ? const Color(0xFF1A0D0C)
+        : Colors.white;
     final colorScheme = ColorScheme(
       brightness: brightness,
       primary: c.accent,
@@ -197,7 +200,7 @@ abstract final class RyvoTheme {
       secondary: c.ink,
       onSecondary: c.bg,
       error: c.danger,
-      onError: Colors.white,
+      onError: onDanger,
       surface: c.plate,
       onSurface: c.ink,
       surfaceContainerHighest: c.bgSubtle,
@@ -213,6 +216,124 @@ abstract final class RyvoTheme {
       canvasColor: c.plate,
       dividerColor: c.line,
       extensions: <ThemeExtension<dynamic>>[c],
+      dialogTheme: DialogThemeData(
+        backgroundColor: c.plate,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(color: c.lineStrong),
+        ),
+        titleTextStyle: TextStyle(
+          fontSize: 16.5,
+          fontWeight: FontWeight.w700,
+          color: c.ink,
+        ),
+        contentTextStyle: TextStyle(
+          fontSize: 13,
+          height: 1.45,
+          color: c.ink2,
+        ),
+      ),
+      snackBarTheme: SnackBarThemeData(
+        backgroundColor: c.ink,
+        contentTextStyle: TextStyle(fontSize: 12.5, color: c.bg),
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+        ),
+      ),
+      timePickerTheme: TimePickerThemeData(
+        backgroundColor: c.plate,
+        hourMinuteColor: c.bgSubtle,
+        hourMinuteTextColor: c.ink,
+        dayPeriodColor: c.accentSoft,
+        dayPeriodTextColor: c.ink,
+        dayPeriodBorderSide: BorderSide(color: c.lineStrong),
+        dialBackgroundColor: c.bg,
+        dialHandColor: c.accent,
+        dialTextColor: c.ink,
+        entryModeIconColor: c.ink2,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(color: c.lineStrong),
+        ),
+        cancelButtonStyle: TextButton.styleFrom(foregroundColor: c.ink2),
+        confirmButtonStyle: FilledButton.styleFrom(
+          backgroundColor: c.accent,
+          foregroundColor: c.accentInk,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(8),
+          ),
+        ),
+      ),
+      filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(
+          backgroundColor: c.accent,
+          foregroundColor: c.accentInk,
+          elevation: 0,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(9),
+          ),
+        ),
+      ),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(
+          foregroundColor: c.ink,
+          side: BorderSide(color: c.lineStrong),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(9),
+          ),
+        ),
+      ),
+      textButtonTheme: TextButtonThemeData(
+        style: TextButton.styleFrom(
+          foregroundColor: c.accent,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(8),
+          ),
+        ),
+      ),
+      checkboxTheme: CheckboxThemeData(
+        fillColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) return c.accent;
+          return Colors.transparent;
+        }),
+        checkColor: WidgetStatePropertyAll<Color>(c.accentInk),
+        side: BorderSide(color: c.lineStrong, width: 1.5),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
+      ),
+      switchTheme: SwitchThemeData(
+        thumbColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) return c.accentInk;
+          return c.ink2;
+        }),
+        trackColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) return c.accent;
+          return c.bgSubtle;
+        }),
+        trackOutlineColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) return c.accent;
+          return c.lineStrong;
+        }),
+      ),
+      chipTheme: ChipThemeData(
+        backgroundColor: c.tile,
+        selectedColor: c.accentSoft,
+        side: BorderSide(color: c.lineStrong),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+        labelStyle: monoBase.copyWith(
+          fontSize: 11,
+          fontWeight: FontWeight.w700,
+          color: c.ink,
+        ),
+        secondaryLabelStyle: monoBase.copyWith(
+          fontSize: 11,
+          fontWeight: FontWeight.w700,
+          color: c.accent,
+        ),
+        checkmarkColor: c.accent,
+      ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
         fillColor: c.tile,

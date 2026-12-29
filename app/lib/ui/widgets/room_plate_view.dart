@@ -1158,34 +1158,46 @@ class _PillToggle extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = RyvoColors.of(context);
+    final quick = RyvoMotion.of(context, RyvoMotion.quick);
+    final std = RyvoMotion.of(context, RyvoMotion.standard);
     return Semantics(
       toggled: value,
+      button: true,
+      enabled: !busy,
       label: 'Toggle Auto Mode',
       child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: busy ? null : onTap,
-        child: AnimatedOpacity(
-          duration: const Duration(milliseconds: 120),
-          opacity: busy ? 0.6 : 1.0,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 150),
-            width: 54,
-            height: 30,
-            padding: const EdgeInsets.all(3),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(999),
-              color: value ? c.accent : c.bgSubtle,
-              border: Border.all(color: value ? c.accent : c.lineStrong),
-            ),
-            child: AnimatedAlign(
-              duration: RyvoMotion.of(context, RyvoMotion.standard),
-              curve: RyvoMotion.snappy,
-              alignment: value ? Alignment.centerRight : Alignment.centerLeft,
-              child: Container(
-                width: 22,
-                height: 22,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48),
+          child: Center(
+            child: AnimatedOpacity(
+              duration: quick,
+              opacity: busy ? 0.6 : 1.0,
+              child: AnimatedContainer(
+                duration: quick,
+                width: 54,
+                height: 30,
+                padding: const EdgeInsets.all(3),
                 decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: value ? Colors.white : c.ink2,
+                  borderRadius: BorderRadius.circular(999),
+                  color: value ? c.accent : c.bgSubtle,
+                  border: Border.all(color: value ? c.accent : c.lineStrong),
+                ),
+                child: AnimatedAlign(
+                  duration: std,
+                  curve: RyvoMotion.snappy,
+                  alignment: value
+                      ? Alignment.centerRight
+                      : Alignment.centerLeft,
+                  child: Container(
+                    width: 22,
+                    height: 22,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: value ? c.accentInk : c.ink2,
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -1407,24 +1419,30 @@ class _StepMiniBtn extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = RyvoColors.of(context);
-    return InkWell(
-      borderRadius: BorderRadius.circular(6),
-      onTap: onTap,
-      child: Container(
-        width: 28,
-        height: 28,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: c.tile,
-          borderRadius: BorderRadius.circular(6),
-          border: Border.all(color: c.lineStrong),
-        ),
-        child: Text(
-          label,
-          style: RyvoTheme.monoBase.copyWith(
-            fontSize: 14,
-            fontWeight: FontWeight.w700,
-            color: onTap == null ? c.ink3 : c.ink,
+    final semantic = label == '−' ? 'Decrease' : 'Increase';
+    return Semantics(
+      button: true,
+      enabled: onTap != null,
+      label: semantic,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(7),
+        onTap: onTap,
+        child: Container(
+          width: 36,
+          height: 36,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: c.tile,
+            borderRadius: BorderRadius.circular(7),
+            border: Border.all(color: c.lineStrong),
+          ),
+          child: Text(
+            label,
+            style: RyvoTheme.monoBase.copyWith(
+              fontSize: 16,
+              fontWeight: FontWeight.w700,
+              color: onTap == null ? c.ink3 : c.ink,
+            ),
           ),
         ),
       ),

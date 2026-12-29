@@ -376,7 +376,7 @@ class _MiniBtn extends StatelessWidget {
             fontSize: 11,
             fontWeight: FontWeight.w700,
             color: filledDanger
-                ? Colors.white
+                ? Theme.of(context).colorScheme.onError
                 : (danger ? c.danger : c.ink),
           ),
         ),

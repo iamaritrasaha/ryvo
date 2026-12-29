@@ -5,6 +5,9 @@ import 'package:ryvo/june/offline_model_manager.dart';
 import 'package:ryvo/june/ryvo_gemini.dart';
 import 'package:ryvo/june/ryvo_memory.dart';
 import 'package:ryvo/state/june_controller.dart';
+import 'package:ryvo/ui/widgets/june_voice_input_bar.dart';
+import 'package:ryvo/ui/widgets/ryvo_chrome.dart';
+import 'package:ryvo/ui/widgets/ryvo_motion.dart';
 
 /// Builds the Identity, Voice, AI Chat (Gemini), June's Memory, and Chat
 /// History sections inside `RyvoSettingsSheet`.
@@ -197,35 +200,43 @@ class _VoiceSettingsCardState extends State<_VoiceSettingsCard> {
                   border: Border.all(color: c.line),
                 ),
                 child: Row(
-                  children: const <(String, String)>[
-                    ('en', 'English'),
-                    ('hi', 'Hindi'),
-                    ('bn', 'Bengali'),
-                  ].map((pair) {
-                    final sel = op.sttLang == pair.$1;
+                  children: kJuneLangChoices.map((choice) {
+                    final (code, label, semantic) = choice;
+                    final sel = op.sttLang == code;
                     return Expanded(
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(6),
-                        onTap: () => june.setOfflineVoicePrefs(
-                          op.copyWith(sttLang: pair.$1),
-                        ),
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 150),
-                          padding: const EdgeInsets.symmetric(vertical: 6),
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            color: sel ? c.tileOn : Colors.transparent,
-                            borderRadius: BorderRadius.circular(6),
-                            border: Border.all(
-                              color: sel ? c.accent : Colors.transparent,
-                            ),
+                      child: Semantics(
+                        button: true,
+                        selected: sel,
+                        label: '$semantic speech recognition language',
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(6),
+                          onTap: () => june.setOfflineVoicePrefs(
+                            op.copyWith(sttLang: code),
                           ),
-                          child: Text(
-                            pair.$2,
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: sel ? FontWeight.w700 : FontWeight.w500,
-                              color: sel ? c.accent : c.ink2,
+                          child: AnimatedContainer(
+                            duration: RyvoMotion.of(context, RyvoMotion.quick),
+                            curve: RyvoMotion.curve,
+                            constraints: const BoxConstraints(minHeight: 40),
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: sel ? c.tileOn : Colors.transparent,
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(
+                                color: sel ? c.accent : Colors.transparent,
+                              ),
+                            ),
+                            child: Text(
+                              '$label · $semantic',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: sel
+                                    ? FontWeight.w700
+                                    : FontWeight.w500,
+                                color: sel ? c.accent : c.ink2,
+                              ),
                             ),
                           ),
                         ),
@@ -524,10 +535,34 @@ class _MemorySettingsCardState extends State<_MemorySettingsCard> {
   }
 
   Future<void> _correctDialog(JuneMemoryEntry entry) async {
-    final next = await showDialog<String?>(
+    final editCtrl = TextEditingController(text: entry.text);
+    final next = await showRyvoDialog<String?>(
       context: context,
-      builder: (ctx) => _MemoryEditDialog(initialText: entry.text),
+      eyebrow: "June's Memory",
+      title: 'Correct memory',
+      content: TextField(
+        controller: editCtrl,
+        maxLength: 300,
+        autofocus: true,
+        maxLines: 3,
+        decoration: const InputDecoration(
+          hintText: 'Enter corrected memory…',
+          isDense: true,
+          counterText: '',
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(null),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(editCtrl.text),
+          child: const Text('Save'),
+        ),
+      ],
     );
+    editCtrl.dispose();
     if (next == null || next.trim().isEmpty || !mounted) return;
     final res = await widget.june.correctMemory(
       id: entry.id,
@@ -930,65 +965,6 @@ class _MemoryFilterChip extends StatelessWidget {
   }
 }
 
-class _MemoryEditDialog extends StatefulWidget {
-  const _MemoryEditDialog({required this.initialText});
-
-  final String initialText;
-
-  @override
-  State<_MemoryEditDialog> createState() => _MemoryEditDialogState();
-}
-
-class _MemoryEditDialogState extends State<_MemoryEditDialog> {
-  late final TextEditingController _ctrl;
-
-  @override
-  void initState() {
-    super.initState();
-    _ctrl = TextEditingController(text: widget.initialText);
-  }
-
-  @override
-  void dispose() {
-    _ctrl.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final c = RyvoColors.of(context);
-    return AlertDialog(
-      backgroundColor: c.plate,
-      title: Text('Correct memory', style: TextStyle(color: c.ink)),
-      content: TextField(
-        controller: _ctrl,
-        maxLength: 300,
-        autofocus: true,
-        maxLines: 3,
-        decoration: const InputDecoration(
-          hintText: 'Enter corrected memory…',
-          isDense: true,
-          counterText: '',
-        ),
-      ),
-      actions: <Widget>[
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(null),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(
-          style: FilledButton.styleFrom(
-            backgroundColor: c.accent,
-            foregroundColor: c.accentInk,
-          ),
-          onPressed: () => Navigator.of(context).pop(_ctrl.text),
-          child: const Text('Save'),
-        ),
-      ],
-    );
-  }
-}
-
 class _HistorySettingsCard extends StatelessWidget {
   const _HistorySettingsCard({required this.june});
 
@@ -1130,42 +1106,46 @@ class _OfflineModelRow extends StatelessWidget {
               const SizedBox(width: 6),
               if (status.isInstalled && onPreview != null) ...<Widget>[
                 InkWell(
-                  borderRadius: BorderRadius.circular(6),
+                  borderRadius: BorderRadius.circular(7),
                   onTap: onPreview,
                   child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 4,
+                    constraints: const BoxConstraints(
+                      minWidth: 48,
+                      minHeight: 36,
                     ),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    alignment: Alignment.center,
                     decoration: BoxDecoration(
                       color: c.accentSoft,
-                      borderRadius: BorderRadius.circular(6),
+                      borderRadius: BorderRadius.circular(7),
                     ),
                     child: Text(
                       'PLAY',
                       style: RyvoTheme.monoBase.copyWith(
-                        fontSize: 9.5,
+                        fontSize: 10,
                         fontWeight: FontWeight.w700,
                         color: c.accent,
                       ),
                     ),
                   ),
                 ),
-                const SizedBox(width: 5),
+                const SizedBox(width: 6),
               ],
               if (status.isBusy)
                 InkWell(
-                  borderRadius: BorderRadius.circular(6),
+                  borderRadius: BorderRadius.circular(7),
                   onTap: onCancel,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 4,
+                  child: Container(
+                    constraints: const BoxConstraints(
+                      minWidth: 48,
+                      minHeight: 36,
                     ),
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    alignment: Alignment.center,
                     child: Text(
                       'CANCEL',
                       style: RyvoTheme.monoBase.copyWith(
-                        fontSize: 9.5,
+                        fontSize: 10,
                         fontWeight: FontWeight.w700,
                         color: c.danger,
                       ),
@@ -1174,17 +1154,19 @@ class _OfflineModelRow extends StatelessWidget {
                 )
               else if (status.isInstalled)
                 InkWell(
-                  borderRadius: BorderRadius.circular(6),
+                  borderRadius: BorderRadius.circular(7),
                   onTap: onDelete,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 4,
+                  child: Container(
+                    constraints: const BoxConstraints(
+                      minWidth: 44,
+                      minHeight: 36,
                     ),
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    alignment: Alignment.center,
                     child: Text(
                       'DEL',
                       style: RyvoTheme.monoBase.copyWith(
-                        fontSize: 9.5,
+                        fontSize: 10,
                         fontWeight: FontWeight.w700,
                         color: c.ink3,
                       ),
@@ -1193,21 +1175,23 @@ class _OfflineModelRow extends StatelessWidget {
                 )
               else
                 InkWell(
-                  borderRadius: BorderRadius.circular(6),
+                  borderRadius: BorderRadius.circular(7),
                   onTap: onDownload,
                   child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 4,
+                    constraints: const BoxConstraints(
+                      minWidth: 48,
+                      minHeight: 36,
                     ),
+                    padding: const EdgeInsets.symmetric(horizontal: 11),
+                    alignment: Alignment.center,
                     decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(6),
+                      borderRadius: BorderRadius.circular(7),
                       border: Border.all(color: c.lineStrong),
                     ),
                     child: Text(
                       'GET',
                       style: RyvoTheme.monoBase.copyWith(
-                        fontSize: 9.5,
+                        fontSize: 10,
                         fontWeight: FontWeight.w700,
                         color: c.accent,
                       ),
