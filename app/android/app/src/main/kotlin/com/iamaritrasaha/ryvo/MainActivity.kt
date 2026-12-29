@@ -88,6 +88,8 @@ class MainActivity : FlutterActivity() {
     private var tts: TextToSpeech? = null
     @Volatile
     private var ttsReady = false
+    private var ttsInitializing = false
+    private val ttsInitWaiters = mutableListOf<() -> Unit>()
     private var mediaPlayer: MediaPlayer? = null
     private var pendingFileResult: MethodChannel.Result? = null
     private var pendingCameraResult: MethodChannel.Result? = null
@@ -144,81 +146,84 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        tts = TextToSpeech(applicationContext) { status ->
-            ttsReady = status == TextToSpeech.SUCCESS
-        }
-
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, TTS_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "getVoices" -> {
-                        val engine = tts
-                        if (!ttsReady || engine == null) {
-                            result.success(emptyList<Map<String, Any>>())
-                        } else {
-                            val list = try {
-                                engine.voices?.map { v ->
-                                    mapOf(
-                                        "voiceId" to v.name,
-                                        "name" to v.name,
-                                        "locale" to v.locale.toLanguageTag(),
-                                        "localService" to !v.isNetworkConnectionRequired,
-                                    )
-                                } ?: emptyList()
-                            } catch (_: Exception) {
-                                emptyList()
+                        withLazyTts { engine ->
+                            if (engine == null) {
+                                result.success(emptyList<Map<String, Any>>())
+                            } else {
+                                val list = try {
+                                    engine.voices?.map { v ->
+                                        mapOf(
+                                            "voiceId" to v.name,
+                                            "name" to v.name,
+                                            "locale" to v.locale.toLanguageTag(),
+                                            "localService" to !v.isNetworkConnectionRequired,
+                                        )
+                                    } ?: emptyList()
+                                } catch (_: Exception) {
+                                    emptyList()
+                                }
+                                result.success(list)
                             }
-                            result.success(list)
                         }
                     }
                     "speak" -> {
-                        val engine = tts
                         val text = call.argument<String>("text") ?: ""
-                        if (!ttsReady || engine == null || text.isBlank()) {
+                        if (text.isBlank()) {
                             result.success(false)
-                        } else {
-                            val localeTag = call.argument<String>("locale") ?: "en-IN"
-                            val voiceId = call.argument<String>("voiceId") ?: ""
-                            val rate = (call.argument<Double>("rate") ?: 0.98).toFloat().coerceIn(0.6f, 1.6f)
-                            val pitch = (call.argument<Double>("pitch") ?: 1.02).toFloat().coerceIn(0.7f, 1.4f)
-                            try {
-                                engine.setSpeechRate(rate)
-                                engine.setPitch(pitch)
-                                val matched = if (voiceId.isNotEmpty()) {
-                                    engine.voices?.firstOrNull { it.name == voiceId }
-                                } else {
-                                    null
-                                }
-                                if (matched != null) {
-                                    engine.voice = matched
-                                } else {
-                                    // No explicit voice matched: prefer a
-                                    // voice with an explicit #female marker
-                                    // for the locale (June is always
-                                    // female) before the engine default,
-                                    // which is male on many devices.
-                                    val tag = Locale.forLanguageTag(localeTag)
-                                    val female = engine.voices?.firstOrNull {
-                                        it.name.contains("#female", ignoreCase = true) &&
-                                            it.locale.language == tag.language &&
-                                            it.locale.country == tag.country
-                                    } ?: engine.voices?.firstOrNull {
-                                        it.name.contains("#female", ignoreCase = true)
-                                    }
-                                    if (female != null) {
-                                        engine.voice = female
-                                    } else {
-                                        engine.language = tag
-                                    }
-                                }
-                                val rc = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "ryvo_june")
-                                result.success(rc == TextToSpeech.SUCCESS)
-                            } catch (_: Exception) {
+                            return@setMethodCallHandler
+                        }
+                        val localeTag = call.argument<String>("locale") ?: "en-IN"
+                        val voiceId = call.argument<String>("voiceId") ?: ""
+                        val rate = (call.argument<Double>("rate") ?: 0.98).toFloat().coerceIn(0.6f, 1.6f)
+                        val pitch = (call.argument<Double>("pitch") ?: 1.02).toFloat().coerceIn(0.7f, 1.4f)
+                        withLazyTts { engine ->
+                            if (engine == null) {
                                 result.success(false)
+                            } else {
+                                try {
+                                    engine.setSpeechRate(rate)
+                                    engine.setPitch(pitch)
+                                    val matched = if (voiceId.isNotEmpty()) {
+                                        engine.voices?.firstOrNull { it.name == voiceId }
+                                    } else {
+                                        null
+                                    }
+                                    if (matched != null) {
+                                        engine.voice = matched
+                                    } else {
+                                        // No explicit voice matched: prefer a
+                                        // voice with an explicit #female marker
+                                        // for the locale (June is always
+                                        // female) before the engine default,
+                                        // which is male on many devices.
+                                        val tag = Locale.forLanguageTag(localeTag)
+                                        val female = engine.voices?.firstOrNull {
+                                            it.name.contains("#female", ignoreCase = true) &&
+                                                it.locale.language == tag.language &&
+                                                it.locale.country == tag.country
+                                        } ?: engine.voices?.firstOrNull {
+                                            it.name.contains("#female", ignoreCase = true)
+                                        }
+                                        if (female != null) {
+                                            engine.voice = female
+                                        } else {
+                                            engine.language = tag
+                                        }
+                                    }
+                                    val rc = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "ryvo_june")
+                                    result.success(rc == TextToSpeech.SUCCESS)
+                                } catch (_: Exception) {
+                                    result.success(false)
+                                }
                             }
                         }
                     }
                     "stop" -> {
+                        // Never start Android TTS just to stop it.
                         try {
                             tts?.stop()
                         } catch (_: Exception) {}
@@ -514,6 +519,34 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    private fun withLazyTts(onReady: (TextToSpeech?) -> Unit) {
+        val existing = tts
+        if (ttsReady && existing != null) {
+            onReady(existing)
+            return
+        }
+        ttsInitWaiters.add { onReady(if (ttsReady) tts else null) }
+        if (ttsInitializing) return
+        ttsInitializing = true
+        try {
+            tts = TextToSpeech(applicationContext) { status ->
+                mainHandler.post {
+                    ttsReady = status == TextToSpeech.SUCCESS
+                    ttsInitializing = false
+                    val waiters = ttsInitWaiters.toList()
+                    ttsInitWaiters.clear()
+                    waiters.forEach { it() }
+                }
+            }
+        } catch (_: Exception) {
+            ttsInitializing = false
+            ttsReady = false
+            val waiters = ttsInitWaiters.toList()
+            ttsInitWaiters.clear()
+            waiters.forEach { it() }
+        }
     }
 
     private fun bigIntTo32(v: BigInteger): ByteArray {
@@ -845,6 +878,9 @@ class MainActivity : FlutterActivity() {
         stopAudio()
         stopPcmPlayback()
         stopPcmRecording(discard = true)
+        ttsInitWaiters.clear()
+        ttsInitializing = false
+        ttsReady = false
         try {
             tts?.stop()
             tts?.shutdown()

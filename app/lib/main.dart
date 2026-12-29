@@ -69,11 +69,7 @@ class _RyvoAppState extends State<RyvoApp> {
 
   @override
   Widget build(BuildContext context) {
-    final effectiveSplash =
-        widget.minSplashDuration ??
-        (widget.enableRoomTimers
-            ? const Duration(milliseconds: 1600)
-            : Duration.zero);
+    final effectiveSplash = widget.minSplashDuration ?? Duration.zero;
     return ListenableBuilder(
       listenable: widget.controller,
       builder: (context, _) {

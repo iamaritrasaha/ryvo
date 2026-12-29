@@ -365,7 +365,14 @@ class JuneController extends ChangeNotifier {
     await memoryStore.runLifecycleMaintenance();
     _memories = memoryStore.load();
     await offlineModels?.init();
-    await voice.refreshVoices();
+    final hasAnyOfflineTts =
+        _offlineVoicePrefs.enabled &&
+        (hasOfflineTtsFor('en') ||
+            hasOfflineTtsFor('hi') ||
+            hasOfflineTtsFor('bn'));
+    if (!hasAnyOfflineTts) {
+      await voice.refreshVoices();
+    }
     // June's voice identity: report honestly when no verified female
     // phone voice exists — never silently present a male/unverified
     // voice as her own.
