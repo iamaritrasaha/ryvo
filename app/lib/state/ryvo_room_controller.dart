@@ -67,7 +67,8 @@ class RyvoRoomController extends ChangeNotifier {
     _eventsSub = sse.events.listen(_handleSseEvent);
     _unauthSub = sse.onUnauthorized.listen((_) => _handleUnauthorized());
     _discSub = sse.onDisconnected.listen((_) {
-      if (_disposed) return;
+      if (_disposed || _paused) return;
+      if (_state.connStatus == LiveConnStatus.reconnecting) return;
       _state = _state.copyWith(connStatus: LiveConnStatus.reconnecting);
       notifyListeners();
     });
@@ -90,8 +91,11 @@ class RyvoRoomController extends ChangeNotifier {
   bool _noticeIsError = false;
   bool _refreshRunning = false;
   bool _started = false;
+  bool _paused = false;
   bool _disposed = false;
   int _confirmPollEpoch = 0;
+
+  bool get isPaused => _paused;
   final List<_StateWaiter> _waiters = <_StateWaiter>[];
   Future<void> _timerQueue = Future<void>.value();
   Future<void> _relayLedQueue = Future<void>.value();
@@ -182,28 +186,67 @@ class RyvoRoomController extends ChangeNotifier {
       password: pass ?? '',
     );
 
-    if (enableTimers) {
+    _startWatchdogs();
+  }
+
+  void _startWatchdogs() {
+    _stopWatchdogs();
+    if (!enableTimers || _paused || _disposed) return;
+    if (!_state.gotAnyState) {
       _firstFallbackTimer = Timer(RyvoConstants.fallbackFirstWait, () {
-        if (!_disposed && !_state.gotAnyState) {
+        if (!_disposed && !_paused && !_state.gotAnyState) {
           unawaited(sequentialFallbackRefresh());
         }
       });
-      _staleTimer = Timer.periodic(RyvoConstants.stalePollInterval, (_) {
-        if (_disposed) return;
-        final last = _state.lastSeen;
-        if (last != null &&
-            DateTime.now().difference(last) > RyvoConstants.sseStaleAfter) {
+    }
+    _staleTimer = Timer.periodic(RyvoConstants.stalePollInterval, (_) {
+      if (_disposed || _paused) return;
+      final last = _state.lastSeen;
+      if (last != null &&
+          DateTime.now().difference(last) > RyvoConstants.sseStaleAfter) {
+        if (_state.connStatus != LiveConnStatus.offline) {
           _state = _state.copyWith(connStatus: LiveConnStatus.offline);
           notifyListeners();
-          sse.kick();
         }
-      });
-    }
+        sse.kick();
+      }
+    });
   }
 
-  /// Called when the app returns to the foreground (zombie SSE revival).
+  void _stopWatchdogs() {
+    _firstFallbackTimer?.cancel();
+    _firstFallbackTimer = null;
+    _staleTimer?.cancel();
+    _staleTimer = null;
+  }
+
+  /// Called when the app moves into the background: stops timers and
+  /// disconnects live SSE so no polling/reconnect loops burn battery.
+  void handleAppPaused() {
+    if (_disposed || !_started || _paused) return;
+    _paused = true;
+    _stopWatchdogs();
+    sse.disconnect();
+  }
+
+  /// Called when the app returns to the foreground (reconnects SSE,
+  /// restarts watchdogs, and refreshes live state from the board).
   void handleAppResumed() {
     if (_disposed || !_started) return;
+    final wasPaused = _paused;
+    _paused = false;
+    if (wasPaused) {
+      if (_hasTransport) {
+        sse.connect(
+          baseUrl: _baseUrl ?? '',
+          username: _username,
+          password: _password ?? '',
+        );
+      }
+      _startWatchdogs();
+      unawaited(sequentialFallbackRefresh());
+      return;
+    }
     final last = _state.lastSeen;
     final stale = last == null
         ? RyvoConstants.sseStaleAfter
@@ -2123,8 +2166,7 @@ class RyvoRoomController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
-    _firstFallbackTimer?.cancel();
-    _staleTimer?.cancel();
+    _stopWatchdogs();
     for (final w in _waiters) {
       if (!w.completer.isCompleted) w.completer.complete(false);
     }

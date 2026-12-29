@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:ryvo/core/ryvo_theme.dart';
 import 'package:ryvo/data/ryvo_prefs.dart';
@@ -37,7 +39,8 @@ class JuneStandaloneScreen extends StatefulWidget {
   State<JuneStandaloneScreen> createState() => _JuneStandaloneScreenState();
 }
 
-class _JuneStandaloneScreenState extends State<JuneStandaloneScreen> {
+class _JuneStandaloneScreenState extends State<JuneStandaloneScreen>
+    with WidgetsBindingObserver {
   late final JuneController _june;
   final TextEditingController _inputCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
@@ -46,6 +49,7 @@ class _JuneStandaloneScreenState extends State<JuneStandaloneScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     final voiceOn = widget.enableVoiceServices;
     final offlineModels = voiceOn ? OfflineModelManager() : null;
     final offlineVoice = offlineModels != null
@@ -76,7 +80,15 @@ class _JuneStandaloneScreenState extends State<JuneStandaloneScreen> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) {
+      unawaited(_june.handleAppPaused());
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _inputCtrl.dispose();
     _scrollCtrl.dispose();
     _june.dispose();

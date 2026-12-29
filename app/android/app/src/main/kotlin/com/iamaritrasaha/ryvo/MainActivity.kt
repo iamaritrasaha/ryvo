@@ -828,6 +828,17 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onStop() {
+        // Ensure no audio playback or mic recording continues in the background.
+        stopAudio()
+        stopPcmPlayback()
+        stopPcmRecording(discard = true)
+        try {
+            tts?.stop()
+        } catch (_: Exception) {}
+        super.onStop()
+    }
+
     override fun onDestroy() {
         disconnectSoftAp()
         stopDiscovery()

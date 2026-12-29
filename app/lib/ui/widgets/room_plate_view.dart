@@ -34,26 +34,46 @@ class RoomPlateView extends StatefulWidget {
   State<RoomPlateView> createState() => _RoomPlateViewState();
 }
 
-class _RoomPlateViewState extends State<RoomPlateView> {
+class _RoomPlateViewState extends State<RoomPlateView>
+    with WidgetsBindingObserver {
   bool _detailsOpen = false;
   bool _showAllOnConfirm = false;
+  bool _paused = false;
   Timer? _countdownTimer;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _syncCountdownTimer();
     widget.controller.addListener(_syncCountdownTimer);
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) {
+      _paused = true;
+      _countdownTimer?.cancel();
+      _countdownTimer = null;
+    } else if (state == AppLifecycleState.resumed) {
+      _paused = false;
+      _syncCountdownTimer();
+      if (mounted && widget.controller.state.currentTimers().isNotEmpty) {
+        setState(() {});
+      }
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     widget.controller.removeListener(_syncCountdownTimer);
     _countdownTimer?.cancel();
     super.dispose();
   }
 
   void _syncCountdownTimer() {
+    if (_paused) return;
     final hasActive = widget.controller.state.timers.isNotEmpty;
     if (hasActive && _countdownTimer == null) {
       _countdownTimer = Timer.periodic(const Duration(seconds: 1), (_) {

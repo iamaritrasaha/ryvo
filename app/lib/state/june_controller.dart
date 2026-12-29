@@ -2315,6 +2315,18 @@ class JuneController extends ChangeNotifier {
     }
   }
 
+  /// Stops active speech playback and cancels any ongoing recording/mic polling
+  /// when the app enters the background.
+  Future<void> handleAppPaused() async {
+    if (_disposed) return;
+    if (_listening) {
+      await cancelPushToTalk();
+    } else {
+      _stopMicPolling();
+    }
+    await stopAllVoice();
+  }
+
   Future<void> stopAllVoice() async {
     _speakGen++;
     final wasSpeaking = _speaking || _previewingVoice;

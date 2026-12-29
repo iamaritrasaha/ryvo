@@ -206,7 +206,10 @@ class _MainShellScreenState extends State<MainShellScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
+    if (state == AppLifecycleState.paused) {
+      _room.handleAppPaused();
+      unawaited(_june.handleAppPaused());
+    } else if (state == AppLifecycleState.resumed) {
       _room.handleAppResumed();
       if (widget.enableRoomTimers && _sources.shouldAutoRefresh()) {
         _sources.fetchWeather();
