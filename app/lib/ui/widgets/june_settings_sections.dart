@@ -157,7 +157,6 @@ class _VoiceSettingsCardState extends State<_VoiceSettingsCard> {
                   style: TextStyle(fontSize: 13, color: c.ink),
                 ),
                 value: !vp.muted,
-                activeThumbColor: c.accent,
                 onChanged: (on) => june.setVoicePrefs(vp.copyWith(muted: !on)),
               ),
               const Divider(height: 16),
@@ -176,7 +175,6 @@ class _VoiceSettingsCardState extends State<_VoiceSettingsCard> {
                   ),
                 ),
                 value: op.enabled,
-                activeThumbColor: c.accent,
                 onChanged: (on) => june.setOfflineVoicePrefs(
                   op.copyWith(enabled: on),
                 ),

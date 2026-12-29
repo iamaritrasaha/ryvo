@@ -358,7 +358,6 @@ class _RyvoSettingsSheetState extends State<RyvoSettingsSheet> {
                     style: TextStyle(fontSize: 13, color: c.ink),
                   ),
                   value: led.sync == true,
-                  activeThumbColor: c.accent,
                   onChanged: (on) => widget.room.setRelayLedSync(on: on),
                 ),
                 const SizedBox(height: 2),

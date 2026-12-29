@@ -613,7 +613,6 @@ class _RoutineEditorSheetState extends State<_RoutineEditorSheet> {
                   ),
                   Switch(
                     value: _schedOn,
-                    activeTrackColor: c.accent,
                     onChanged: (v) => setState(() {
                       _schedOn = v;
                       _error = null;
