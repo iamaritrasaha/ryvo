@@ -1421,7 +1421,9 @@ class _SignInScreenState extends State<SignInScreen>
                                       : () => ctrl.reconnectSavedPairing(),
                                   style: FilledButton.styleFrom(
                                     backgroundColor: c.ok,
-                                    foregroundColor: Colors.white,
+                                    foregroundColor: isDark
+                                        ? const Color(0xFF0D1F17)
+                                        : Colors.white,
                                     shape: RoundedRectangleBorder(
                                       borderRadius: BorderRadius.circular(14),
                                     ),
