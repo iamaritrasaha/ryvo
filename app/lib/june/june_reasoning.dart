@@ -73,13 +73,25 @@ class JuneReasoningMemoryContext {
 
   List<String> get texts => all.map((e) => e.entry.text).toList();
 
-  /// Renders a compact, bounded prompt block distinguishing facts, uncertain
-  /// inferences, linked context, and contradictions (never dumps the whole DB).
-  String toPromptBlock({int maxChars = 750}) {
+  /// Renders a compact, bounded prompt block distinguishing confirmed
+  /// memories, uncertain memories, linked context, and contradictions
+  /// (never dumps the whole database).
+  String toPromptBlock({int maxChars = 900}) {
     if (isEmpty) return '';
-    final lines = <String>[];
+    final confirmed = <String>[];
+    final uncertain = <String>[];
+    final conflicting = <String>[];
+    final linked = <String>[];
+
     for (final item in direct) {
-      lines.add(_formatMemoryLine(item.entry));
+      final formatted = _formatMemoryLine(item.entry);
+      if (item.entry.hasContradiction) {
+        conflicting.add(formatted);
+      } else if (item.entry.isUncertain) {
+        uncertain.add(formatted);
+      } else {
+        confirmed.add(formatted);
+      }
     }
     for (final item in associated) {
       final rel = switch (item.viaRelation) {
@@ -90,20 +102,37 @@ class JuneReasoningMemoryContext {
         JuneMemoryRelationType.supersedes => 'previous version',
         JuneMemoryRelationType.relatedTo || null => 'related',
       };
-      lines.add('${_formatMemoryLine(item.entry)} ($rel)');
+      linked.add('${_formatMemoryLine(item.entry)} ($rel)');
     }
-    final buf = StringBuffer('Relevant memory context: ${lines.join(' | ')}.');
+
+    final sections = <String>[];
+    if (confirmed.isNotEmpty) {
+      sections.add('Confirmed memories: ${confirmed.join(' | ')}.');
+    }
+    if (uncertain.isNotEmpty) {
+      sections.add('Uncertain memories (verify before relying on): ${uncertain.join(' | ')}.');
+    }
+    if (conflicting.isNotEmpty) {
+      sections.add('Contradictory memories: ${conflicting.join(' | ')}.');
+    }
+    if (linked.isNotEmpty) {
+      sections.add('Linked context: ${linked.join(' | ')}.');
+    }
     if (contradictions.isNotEmpty) {
       final pairs = contradictions
           .take(2)
           .map((p) => '"${p.a.text}" vs "${p.b.text}"')
           .join('; ');
-      buf.write(
-        ' Conflicting memories detected ($pairs); distinguish old vs new '
+      sections.add(
+        'Conflicting memories detected ($pairs); distinguish old vs new '
         'and note uncertainty instead of picking one silently.',
       );
     }
-    final out = buf.toString();
+    sections.add(
+      'Use only memories genuinely relevant to this request; never mention '
+      'unrelated memories just to show recall.',
+    );
+    final out = sections.join(' ');
     return out.length <= maxChars ? out : out.substring(0, maxChars);
   }
 
@@ -128,7 +157,7 @@ class JuneReasoningMemoryContext {
     final dateTag = date != null
         ? ', ${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}'
         : '';
-    return '[$tag$dateTag] $text';
+    return '[confirmed $tag$dateTag] $text';
   }
 }
 
@@ -343,6 +372,7 @@ class JuneReasoningEngine {
     required bool hardwareAvailable,
     required JuneProblemType type,
     required List<String> switchNames,
+    String? humourDirective,
   }) {
     const roleText =
         'You do not know who is speaking to you. Never assume an unknown '
@@ -365,29 +395,38 @@ class JuneReasoningEngine {
             'criteria, and give your recommendation with your reason.',
       JuneProblemType.troubleshooting =>
         'This is troubleshooting: order likely causes from most to least '
-            'probable and say what to check or try for each.',
+            'probable and say what to check or try for each. Zero jokes.',
       JuneProblemType.general =>
         'Analyse the request and answer it as directly as you can.',
     };
+    final effectiveHumour = type == JuneProblemType.troubleshooting
+        ? 'SERIOUS/TROUBLESHOOTING: humour is OFF. Be calm, clear, and diagnostic.'
+        : (humourDirective != null && humourDirective.trim().isNotEmpty
+              ? humourDirective.trim()
+              : '');
     final lines = <String>[
       JuneIdentity.identityLine,
       JuneIdentity.personalityLine,
-      'You are handling a complex request that needs real reasoning. '
-          'Think it through, then answer concisely and clearly.',
+      JuneIdentity.humourPolicyLine,
+      if (effectiveHumour.isNotEmpty) effectiveHumour,
+      'You are handling a complex request that needs structured reasoning. '
+          'Internally: understand the request, identify context and '
+          'constraints, weigh only relevant memories, decompose multi-step '
+          'problems, evaluate conclusions, check consistency, validate any '
+          'proposed actions against available capabilities, and communicate '
+          'the result clearly with appropriate confidence or uncertainty.',
       typeText,
-      'Never show your step-by-step internal reasoning or long '
-          'chain-of-thought. Give the analysis, the plan or trade-offs, '
-          'and your conclusion in plain short sentences.',
-      'Reply in the same language the user used. If they wrote Hindi or '
-          'Bengali in native script, reply in that script.',
-      'No markdown, no asterisks, no bullet symbols, no emojis because your '
-          'reply is read aloud. Keep it under six short sentences unless '
-          'the plan genuinely needs more.',
-      'Vary your sentence openings. Never start replies with "Of course", '
-          '"Absolutely", "Certainly" or similar filler.',
+      'Never reveal or claim to expose hidden internal chain-of-thought or '
+          'model thoughts. Give the clear conclusion, key trade-offs or '
+          'steps, and recommendation in plain short sentences.',
+      JuneIdentity.voiceStyleRules,
+      'Keep it under six short sentences unless the plan genuinely needs more.',
       roleText,
-      'Distinguish remembered facts from uncertain notes, conflicting '
-          'memories, and your own inferences. Never fabricate memories.',
+      'Distinguish confirmed memories, uncertain memories, contradictory '
+          'memories, inferences, and current conversation context. Never '
+          'fabricate memories, sensor readings, memory records, or hardware '
+          'states. Clearly separate general knowledge from live Ryvo '
+          'information.',
       JuneConstitution.promptSummary,
     ];
     if (hardwareAvailable) {
@@ -427,17 +466,27 @@ class JuneReasoningEngine {
     required List<String> relevantMemories,
     JuneReasoningMemoryContext? memoryContext,
     required DateTime now,
+    String? resolvedReferent,
+    String? sessionContradiction,
+    List<String> constraints = const <String>[],
   }) {
     final memBlock = memoryContext != null && !memoryContext.isEmpty
         ? memoryContext.toPromptBlock()
         : (relevantMemories.isNotEmpty
-              ? 'Relevant things you were asked to remember: '
+              ? 'Confirmed relevant memories: '
                     '${relevantMemories.join(' | ')}.'
               : '');
     final lines = <String>[
       'Request: $request',
+      if (resolvedReferent != null && resolvedReferent.trim().isNotEmpty)
+        'Resolved conversation reference: "$resolvedReferent".',
       if (topic != null && topic.trim().isNotEmpty)
-        'Earlier in this conversation we were discussing: $topic.',
+        'Current conversation topic: $topic.',
+      if (sessionContradiction != null &&
+          sessionContradiction.trim().isNotEmpty)
+        'Session contradiction noticed: $sessionContradiction',
+      if (constraints.isNotEmpty)
+        'Constraints: ${constraints.join('; ')}.',
       if (memBlock.isNotEmpty) memBlock,
       'Current date and time: $now.',
     ];
@@ -660,6 +709,10 @@ class JuneReasoningEngine {
     required bool hardwareAvailable,
     required List<String> switchNames,
     required DateTime now,
+    String? humourDirective,
+    String? resolvedReferent,
+    String? sessionContradiction,
+    List<String> constraints = const <String>[],
     required Future<({List<String> failed, bool memSecretBlocked})> Function(
       List<JuneAction> actions,
       String lang,
@@ -687,6 +740,13 @@ class JuneReasoningEngine {
       relevant = retrieveRelevantMemories(request, memories);
     }
 
+    // Stage 4: explicit runtime constraints.
+    final effectiveConstraints = <String>[
+      ...constraints,
+      if (!hardwareAvailable)
+        'No Ryvo controller is connected (cannot read live state or actuate hardware)',
+    ];
+
     // Stage 5: reasoning via the provider.
     if (!provider.isAvailable) {
       return JuneReasoningOutcome(
@@ -705,12 +765,16 @@ class JuneReasoningEngine {
         relevantMemories: relevant,
         memoryContext: memoryContext,
         now: now,
+        resolvedReferent: resolvedReferent,
+        sessionContradiction: sessionContradiction,
+        constraints: effectiveConstraints,
       ),
       systemInstruction: buildSystemInstruction(
         lang: lang,
         hardwareAvailable: hardwareAvailable,
         type: type,
         switchNames: switchNames,
+        humourDirective: humourDirective,
       ),
     );
     if (!res.ok || res.reply.trim().isEmpty) {

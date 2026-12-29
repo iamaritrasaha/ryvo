@@ -319,7 +319,7 @@ class JuneController extends ChangeNotifier {
       _loadHistory();
       _memories = memoryStore.load();
       gemini.clearHistory();
-      _convoCtx.clearTopic();
+      _convoCtx.clearAll();
       _convMem = JuneConvMemory();
       _clearConfirmButtons();
     }
@@ -476,10 +476,19 @@ class JuneController extends ChangeNotifier {
       final routed = JuneLang.route(text, ctx);
       final lang = routed.lang;
 
-      // Conversation layer: personality, social understanding, topic
-      // context, and follow-ups. Runs BEFORE the device NLU but never
-      // hijacks device commands — social intents are whole-utterance
-      // matches, and confirmations skip this layer entirely.
+      // Conversation layer: tone/seriousness analysis, contradiction
+      // detection, adaptive humour, topic context, and follow-ups. Runs
+      // BEFORE the device NLU but never hijacks device commands — social
+      // intents are whole-utterance matches, and confirmations skip this
+      // layer entirely.
+      final toneInfo = JuneConvo.analyzeTone(text, normalized: routed.text);
+      final sessionContradiction = JuneConvo.detectSessionContradiction(
+        text,
+        _convoCtx,
+        now: _nowFn(),
+      );
+      final resolvedRef = _convoCtx.resolveReference(text);
+
       if (_convMem.pendingConfirm == null) {
         final convoIntent = JuneConvo.classify(
           raw: text,
@@ -487,19 +496,49 @@ class JuneController extends ChangeNotifier {
           ctx: _convoCtx,
         );
         final route = JuneConvo.plan(convoIntent, geminiHasKey: gemini.hasKey);
+        final humourDecision = JuneHumourEngine.evaluate(
+          raw: text,
+          intent: convoIntent,
+          tone: toneInfo.tone,
+          seriousness: toneInfo.seriousness,
+          ctx: _convoCtx,
+          lang: lang,
+        );
+        final lengthHint = JuneConvo.responseLengthHint(text, convoIntent.kind);
+
         if (route == JuneConvoRoute.talk) {
-          if (convoIntent.kind == JuneConvoKind.generalQuestion) {
-            // Remember the topic even offline, so a follow-up like
-            // "which one is cheaper?" can lean on it.
+          _convoCtx.recordUserTurn(
+            text,
+            tone: toneInfo.tone,
+            seriousness: toneInfo.seriousness,
+            kind: convoIntent.kind,
+            now: _nowFn(),
+          );
+          if (convoIntent.kind == JuneConvoKind.generalQuestion ||
+              convoIntent.kind == JuneConvoKind.complexRequest) {
             _convoCtx.rememberTopic(text);
           }
-          final reply = JunePersona.reply(
+          final relevantMemoryNote =
+              (convoIntent.kind == JuneConvoKind.generalQuestion ||
+                  convoIntent.kind == JuneConvoKind.complexRequest)
+              ? _selectOfflineMemoryNote(text)
+              : null;
+          final replyMeta = JunePersona.replyWithMeta(
             convoIntent,
             lang,
             _convoCtx,
             hardwareAvailable: hardwareAvailable,
             geminiHasKey: gemini.hasKey,
             memoryCount: _memories.length,
+            humourDecision: humourDecision,
+            sessionContradiction: sessionContradiction,
+            relevantMemoryNote: relevantMemoryNote,
+          );
+          _convoCtx.recordAssistantTurn(
+            replyMeta.text,
+            usedHumour: replyMeta.usedHumour,
+            humourKey: replyMeta.humourKey,
+            now: _nowFn(),
           );
           if (convoIntent.kind == JuneConvoKind.farewell) {
             _convoCtx.clearTopic();
@@ -507,23 +546,70 @@ class JuneController extends ChangeNotifier {
           await _appendMessage(
             JuneChatMessage(
               fromUser: false,
-              text: reply,
+              text: replyMeta.text,
               atMs: _nowFn().millisecondsSinceEpoch,
               sourceTag: 'local',
             ),
           );
-          _speakSafe(reply, lang);
+          _speakSafe(replyMeta.text, lang);
           return;
         }
         if (route == JuneConvoRoute.gemini) {
-          _convoCtx.rememberTopic(text);
-          await _handleGemini(text, lang);
+          _convoCtx.recordUserTurn(
+            text,
+            tone: toneInfo.tone,
+            seriousness: toneInfo.seriousness,
+            kind: convoIntent.kind,
+            now: _nowFn(),
+          );
+          final refForPrompt =
+              convoIntent.kind == JuneConvoKind.followUp && resolvedRef.resolved
+              ? resolvedRef.referent
+              : null;
+          if (convoIntent.kind == JuneConvoKind.generalQuestion) {
+            _convoCtx.rememberTopic(text);
+          }
+          final replyText = await _handleGemini(
+            text,
+            lang,
+            humourDecision: humourDecision,
+            resolvedReferent: refForPrompt,
+            sessionContradiction: sessionContradiction,
+            responseLengthHint: lengthHint,
+          );
+          _convoCtx.recordAssistantTurn(
+            replyText,
+            usedHumour: humourDecision.allow,
+            now: _nowFn(),
+          );
           await _observeMemoryTurnSafe(text);
           return;
         }
         if (route == JuneConvoRoute.reasoning) {
+          _convoCtx.recordUserTurn(
+            text,
+            tone: toneInfo.tone,
+            seriousness: toneInfo.seriousness,
+            kind: convoIntent.kind,
+            now: _nowFn(),
+          );
+          final priorTopic = _convoCtx.hasLiveTopic
+              ? _convoCtx.lastTopic
+              : null;
           _convoCtx.rememberTopic(text);
-          await _handleReasoning(text, lang);
+          final replyText = await _handleReasoning(
+            text,
+            lang,
+            priorTopic: priorTopic,
+            humourDecision: humourDecision,
+            resolvedReferent: resolvedRef.resolved ? resolvedRef.referent : null,
+            sessionContradiction: sessionContradiction,
+          );
+          _convoCtx.recordAssistantTurn(
+            replyText,
+            usedHumour: humourDecision.allow,
+            now: _nowFn(),
+          );
           await _observeMemoryTurnSafe(text);
           return;
         }
@@ -553,10 +639,49 @@ class JuneController extends ChangeNotifier {
           routed.meta?.onOffQ != true &&
           routed.meta?.time != true &&
           gemini.hasKey) {
-        await _handleGemini(text, lang);
+        _convoCtx.recordUserTurn(
+          text,
+          tone: toneInfo.tone,
+          seriousness: toneInfo.seriousness,
+          kind: JuneConvoKind.generalQuestion,
+          now: _nowFn(),
+        );
+        final fallbackHumour = JuneHumourEngine.evaluate(
+          raw: text,
+          intent: const JuneConvoIntent(JuneConvoKind.generalQuestion),
+          tone: toneInfo.tone,
+          seriousness: toneInfo.seriousness,
+          ctx: _convoCtx,
+          lang: lang,
+        );
+        final replyText = await _handleGemini(
+          text,
+          lang,
+          humourDecision: fallbackHumour,
+          resolvedReferent: resolvedRef.resolved ? resolvedRef.referent : null,
+          sessionContradiction: sessionContradiction,
+          responseLengthHint: JuneConvo.responseLengthHint(
+            text,
+            JuneConvoKind.generalQuestion,
+          ),
+        );
+        _convoCtx.recordAssistantTurn(
+          replyText,
+          usedHumour: fallbackHumour.allow,
+          now: _nowFn(),
+        );
         await _observeMemoryTurnSafe(text);
         return;
       }
+
+      // Record command/local turn without resetting playful context wrongly.
+      _convoCtx.recordUserTurn(
+        text,
+        tone: nluOut.handled ? JuneTone.command : toneInfo.tone,
+        seriousness: toneInfo.seriousness,
+        kind: JuneConvoKind.none,
+        now: _nowFn(),
+      );
 
       if (nluOut.needsConfirmation && _convMem.pendingConfirm != null) {
         // Hardware-unavailable gate: never ask to confirm an action that
@@ -669,6 +794,11 @@ class JuneController extends ChangeNotifier {
         replyText = '$replyText ${JuneLang.femaleVoiceNote(lang)}';
       }
 
+      _convoCtx.recordAssistantTurn(
+        replyText,
+        usedHumour: false,
+        now: _nowFn(),
+      );
       await _appendMessage(
         JuneChatMessage(
           fromUser: false,
@@ -693,11 +823,28 @@ class JuneController extends ChangeNotifier {
     } catch (_) {}
   }
 
-  /// Selects a compact, identity-scoped memory slice for plain Gemini chat.
-  /// Prefers associatively relevant matches; falls back to at most 3 recent
-  /// explicit active memories in the SAME scope so small explicit notes stay
-  /// visible without ever dumping the full database.
-  List<String> _selectCompactChatMemories(
+  /// Formats a short offline note when a stored memory is genuinely relevant
+  /// to an offline general/complex question (never mentions unrelated notes).
+  String? _selectOfflineMemoryNote(String userText) {
+    _memories = memoryStore.load();
+    final recall = memoryStore.recall(userText, maxResults: 2);
+    if (recall.direct.isEmpty) return null;
+    final top = recall.direct.first.entry;
+    if (top.hasContradiction || recall.contradictions.isNotEmpty) {
+      return 'From memory, I have conflicting notes involving "${top.text}".';
+    }
+    if (top.isUncertain) {
+      return 'I also have an uncertain note you may want to verify: "${top.text}".';
+    }
+    return 'For reference, I have a saved note: "${top.text}".';
+  }
+
+  /// Selects a compact, identity-scoped memory slice for plain Gemini chat,
+  /// distinguishing confirmed memories, uncertain memories, conflicting
+  /// memories, and linked context. Falls back to at most 3 recent explicit
+  /// active memories in the SAME scope labeled as background context (so
+  /// Gemini never forces them into unrelated replies).
+  ({List<String> texts, String? summaryBlock}) _selectCompactChatMemories(
     String userText, {
     List<String>? retrievedIdsOut,
   }) {
@@ -710,12 +857,45 @@ class JuneController extends ChangeNotifier {
           items.map((i) => i.entry.id).where((id) => id.isNotEmpty),
         );
       }
-      return items.map((i) {
+      final confirmed = <String>[];
+      final uncertain = <String>[];
+      final conflicting = <String>[];
+      for (final i in items) {
         final e = i.entry;
-        if (e.isUncertain) return '${e.text} (uncertain)';
-        if (e.hasContradiction) return '${e.text} (conflicting note exists)';
-        return e.text;
-      }).toList();
+        if (e.hasContradiction) {
+          conflicting.add(e.text);
+        } else if (e.isUncertain) {
+          uncertain.add(e.text);
+        } else {
+          confirmed.add(e.text);
+        }
+      }
+      final sections = <String>[];
+      if (confirmed.isNotEmpty) {
+        sections.add('Confirmed memories: ${confirmed.join(' | ')}.');
+      }
+      if (uncertain.isNotEmpty) {
+        sections.add(
+          'Uncertain memories (flag uncertainty before relying on): ${uncertain.join(' | ')}.',
+        );
+      }
+      if (conflicting.isNotEmpty || recall.contradictions.isNotEmpty) {
+        final pairs = recall.contradictions
+            .take(2)
+            .map((p) => '"${p.a.text}" vs "${p.b.text}"')
+            .join('; ');
+        sections.add(
+          'Contradictory memories${pairs.isNotEmpty ? ' ($pairs)' : ''}: '
+          '${conflicting.join(' | ')}. Note the conflict instead of picking one silently.',
+        );
+      }
+      sections.add(
+        'Mention stored memories only when genuinely relevant to this turn.',
+      );
+      return (
+        texts: items.map((i) => i.entry.text).toList(),
+        summaryBlock: sections.join(' '),
+      );
     }
     final activeScope = identity.memoryScope;
     final explicitRecent = _memories
@@ -726,7 +906,9 @@ class JuneController extends ChangeNotifier {
               e.source == JuneMemorySource.explicitUser,
         )
         .toList();
-    if (explicitRecent.isEmpty) return const <String>[];
+    if (explicitRecent.isEmpty) {
+      return (texts: const <String>[], summaryBlock: null);
+    }
     final tail = explicitRecent.length > 3
         ? explicitRecent.sublist(explicitRecent.length - 3)
         : explicitRecent;
@@ -735,14 +917,27 @@ class JuneController extends ChangeNotifier {
         tail.map((e) => e.id).where((id) => id.isNotEmpty),
       );
     }
-    return tail.map((e) => e.text).toList();
+    final texts = tail.map((e) => e.text).toList();
+    return (
+      texts: texts,
+      summaryBlock:
+          'Background user notes (do NOT bring these up unless genuinely '
+          'relevant to the current topic): ${texts.join(' | ')}.',
+    );
   }
 
-  Future<void> _handleGemini(String userText, String lang) async {
+  Future<String> _handleGemini(
+    String userText,
+    String lang, {
+    JuneHumourDecision? humourDecision,
+    String? resolvedReferent,
+    String? sessionContradiction,
+    String? responseLengthHint,
+  }) async {
     final hwReady = hardwareAvailable;
     final rs = hwReady ? room!.state : RoomState();
     final retrievedIds = <String>[];
-    final compactMemories = _selectCompactChatMemories(
+    final memSelection = _selectCompactChatMemories(
       userText,
       retrievedIdsOut: retrievedIds,
     );
@@ -762,7 +957,7 @@ class JuneController extends ChangeNotifier {
       // controller; Gemini must not see (or invent) room state.
       names: hwReady ? rs.names : const <String>[],
       now: _nowFn(),
-      memories: compactMemories,
+      memories: memSelection.texts,
       routinesSummary: hwReady
           ? rs.routines
                 .whereType<RoutineDef>()
@@ -786,6 +981,11 @@ class JuneController extends ChangeNotifier {
       mcpConnected: hwReady ? rs.mcpConnected : null,
       connStatus: hwReady ? rs.connStatus : null,
       isStale: isStale,
+      humourDirective: humourDecision?.promptDirective,
+      resolvedReferent: resolvedReferent,
+      memorySummaryBlock: memSelection.summaryBlock,
+      sessionContradiction: sessionContradiction,
+      responseLengthHint: responseLengthHint,
     );
 
     final res = await gemini.chat(
@@ -820,7 +1020,7 @@ class JuneController extends ChangeNotifier {
         ),
       );
       _speakSafe(res.reply, lang);
-      return;
+      return res.reply;
     }
 
     await _appendMessage(
@@ -832,6 +1032,7 @@ class JuneController extends ChangeNotifier {
       ),
     );
     _speakSafe(res.reply, lang);
+    return res.reply;
   }
 
   /// Reasoning pipeline entry: complex requests (planning, comparison,
@@ -839,14 +1040,39 @@ class JuneController extends ChangeNotifier {
   /// engine. Memories passed in are already scope-filtered (guest vs
   /// principal); actions are validated and executed ONLY through the
   /// existing authenticated capability layer with verified results.
-  Future<void> _handleReasoning(String userText, String lang) async {
+  Future<String> _handleReasoning(
+    String userText,
+    String lang, {
+    String? priorTopic,
+    JuneHumourDecision? humourDecision,
+    String? resolvedReferent,
+    String? sessionContradiction,
+  }) async {
     final hwReady = hardwareAvailable;
+    final rs = hwReady ? room!.state : null;
+    final constraints = <String>[];
+    if (hwReady && rs != null) {
+      if (_isRoomStateStale(rs)) {
+        constraints.add(
+          'Cached room state is stale (${rs.connStatus.name}); warn before relying on it',
+        );
+      }
+      if (rs.bmeConnected == false) {
+        constraints.add('BME280 environmental sensor is disconnected');
+      }
+      if (RegExp(r'\b(?:gas|mq-?2|smoke|air)\b', caseSensitive: false)
+          .hasMatch(userText)) {
+        constraints.add(
+          'MQ-2 gas reading is an uncalibrated indicator only, never a safety alarm',
+        );
+      }
+    }
     _memories = memoryStore.load();
     final retrievedIds = <String>[];
     final outcome = await _reasoningEngine.run(
       request: userText,
       lang: lang,
-      topic: _convoCtx.hasLiveTopic ? _convoCtx.lastTopic : null,
+      topic: priorTopic,
       memories: _memories.map((m) => m.text).toList(),
       structuredMemories: _memories,
       activeIdentityScope: identity.memoryScope,
@@ -854,6 +1080,10 @@ class JuneController extends ChangeNotifier {
       hardwareAvailable: hwReady,
       switchNames: hwReady ? room!.state.names : const <String>[],
       now: _nowFn(),
+      humourDirective: humourDecision?.promptDirective,
+      resolvedReferent: resolvedReferent,
+      sessionContradiction: sessionContradiction,
+      constraints: constraints,
       execute: (actions, l) async {
         final r = await _executeActions(actions, l);
         return (failed: r.failed, memSecretBlocked: r.memSecretBlocked);
@@ -872,6 +1102,7 @@ class JuneController extends ChangeNotifier {
       ),
     );
     _speakSafe(outcome.reply, lang);
+    return outcome.reply;
   }
 
   Future<void> confirmPending(JuneChatMessage msg) async {

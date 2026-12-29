@@ -673,7 +673,7 @@ abstract final class JuneLang {
           final t = meta?.memTextRaw ?? a.text ?? '';
           reps.add(hi ? 'याद रख लिया: $t।' : 'মনে রাখলাম: $t।');
         case 'memory_del':
-          reps.add(hi ? 'भूल गया।' : 'ভুলে গেলাম।');
+          reps.add(hi ? 'भूल गई।' : 'ভুলে গেলাম।');
         case 'memory_del_last':
           reps.add(hi ? 'मिटा दिया।' : 'মুছে দিলাম।');
         case 'memory_correct':
@@ -792,7 +792,7 @@ abstract final class JuneLang {
         if (mem.isEmpty) {
           return LangRenderResult(
             text: hi
-                ? 'अभी कुछ याद नहीं है। याद रखो कहें, मैं रख लूँगा।'
+                ? 'अभी कुछ याद नहीं है। याद रखो कहें, मैं रख लूँगी।'
                 : "এখনো কিছু মনে নেই। 'মনে রেখো' বললে রেখে দেব।",
           );
         }
@@ -867,8 +867,8 @@ abstract final class JuneLang {
     if (out.handled) return LangRenderResult(text: out.reply);
     return LangRenderResult(
       text: hi
-          ? 'मैं समझ नहीं पाया। जैसे: पंखा चालू करो, लाइट बंद करो।'
-          : 'বুঝতে পারিনি। যেমন: পাখা চালু করো, লাইট বন্ধ করো।',
+          ? 'यह ठीक से समझ नहीं पाई। जैसे: पंखा चालू करो, लाइट बंद करो।'
+          : 'ঠিক ধরতে পারিনি। যেমন: পাখা চালু করো, লাইট বন্ধ করো।',
     );
   }
 }

@@ -87,6 +87,11 @@ class GeminiContext {
     this.mcpConnected,
     this.connStatus,
     this.isStale = false,
+    this.humourDirective,
+    this.resolvedReferent,
+    this.memorySummaryBlock,
+    this.sessionContradiction,
+    this.responseLengthHint,
   });
 
   final List<String> names;
@@ -108,6 +113,22 @@ class GeminiContext {
   final bool? mcpConnected;
   final LiveConnStatus? connStatus;
   final bool isStale;
+
+  /// Contextual humour policy directive from `JuneHumourEngine`.
+  final String? humourDirective;
+
+  /// Resolved pronoun/follow-up referent from `JuneConvoContext`.
+  final String? resolvedReferent;
+
+  /// Structured memory breakdown (confirmed / uncertain / conflicting /
+  /// background) distinguishing memory reliability from current chat context.
+  final String? memorySummaryBlock;
+
+  /// Session contradiction notice if the user reversed an earlier preference.
+  final String? sessionContradiction;
+
+  /// Desired reply length guidance for this turn.
+  final String? responseLengthHint;
 }
 
 enum GeminiAiStatus { off, saved, connected, error }
@@ -127,8 +148,8 @@ class RyvoGeminiClient {
   static const String baseUrl =
       'https://generativelanguage.googleapis.com/v1beta/models';
   static const Duration timeout = Duration(seconds: 12);
-  static const int maxHistory = 6;
-  static const int maxHistChars = 360;
+  static const int maxHistory = 10;
+  static const int maxHistChars = 480;
   static const int maxToolCalls = 8;
   static const int maxToolRounds = 2;
 
@@ -677,9 +698,35 @@ class RyvoGeminiClient {
             (i) => 'Channel ${i + 1}: ${ctx.names[i]}',
           ).join(', ')
         : '';
-    final memText = ctx.memories.isNotEmpty
-        ? 'Things the user asked you to remember: ${ctx.memories.take(8).map((m) => m.length > 120 ? m.substring(0, 120) : m).join(' | ')}.'
+    final memText = (ctx.memorySummaryBlock != null &&
+            ctx.memorySummaryBlock!.trim().isNotEmpty)
+        ? ctx.memorySummaryBlock!.trim()
+        : (ctx.memories.isNotEmpty
+              ? 'Stored memories (use only when genuinely relevant; never '
+                    'mention unrelated ones just to show recall): '
+                    '${ctx.memories.take(8).map((m) => m.length > 120 ? m.substring(0, 120) : m).join(' | ')}.'
+              : '');
+    final lengthLine = (ctx.responseLengthHint != null &&
+            ctx.responseLengthHint!.trim().isNotEmpty)
+        ? ctx.responseLengthHint!.trim()
+        : 'Reply in 1 to 2 warm, natural, short plain sentences.';
+    final humourLine = (ctx.humourDirective != null &&
+            ctx.humourDirective!.trim().isNotEmpty)
+        ? ctx.humourDirective!.trim()
         : '';
+    final refLine = (ctx.resolvedReferent != null &&
+            ctx.resolvedReferent!.trim().isNotEmpty)
+        ? 'Current conversation context reference: "${ctx.resolvedReferent!.trim()}".'
+        : '';
+    final conflictLine = (ctx.sessionContradiction != null &&
+            ctx.sessionContradiction!.trim().isNotEmpty)
+        ? 'Contradiction noticed in this conversation: ${ctx.sessionContradiction!.trim()} Address it calmly.'
+        : '';
+    const knowledgeDistinction =
+        'Clearly distinguish general knowledge (how devices or sensors work '
+        'in general) from live Ryvo information (what the user\'s board is '
+        'currently reading). Never invent tool results, sensor readings, '
+        'memory records, or hardware states.';
     final rtText = ctx.routinesSummary.isNotEmpty
         ? 'Routines on the device: ${ctx.routinesSummary.take(6).map((r) => '${r.name}${r.time.isNotEmpty ? ' (runs ${r.time})' : ' (manual)'}').join(', ')}. You cannot change or run routines; only the user can.'
         : '';
@@ -714,12 +761,14 @@ class RyvoGeminiClient {
       return <String>[
         JuneIdentity.identityLine,
         JuneIdentity.personalityLine,
+        JuneIdentity.humourPolicyLine,
+        if (humourLine.isNotEmpty) humourLine,
         ryvoDomainText,
-        'Vary your sentence openings. Never start replies with "Of course", "Absolutely", "Certainly" or similar filler enthusiasm, and never repeat a phrasing you just used.',
-        'Reply in 1 to 2 warm, natural, short plain sentences. Never use emojis, markdown, asterisks, or bullet lists because your replies are read aloud.',
-        'Always reply in the same language the user used. If they wrote Hindi or Bengali in native script, reply in that script. If they wrote Hinglish or Banglish, reply in that language using its native script.',
+        JuneIdentity.voiceStyleRules,
+        lengthLine,
         roleText,
         JuneConstitution.promptSummary,
+        knowledgeDistinction,
         ryvoRulesText,
         'No Ryvo room controller is connected right now, so you have no room-control functions at all.',
         'If the user asks to control switches, LEDs, or timers, or asks for room or switch status, tell them a Ryvo controller needs to be connected first. Keep it to one short sentence.',
@@ -727,6 +776,8 @@ class RyvoGeminiClient {
         'You cannot change app settings, names, voice settings, API keys, Wi-Fi, or OTA.',
         'You cannot save, change, or delete memories or routines.',
         'Local phone time: ${ctx.now}.',
+        if (refLine.isNotEmpty) refLine,
+        if (conflictLine.isNotEmpty) conflictLine,
         if (memText.isNotEmpty) memText,
       ].join(' ');
     }
@@ -736,15 +787,17 @@ class RyvoGeminiClient {
     return <String>[
       JuneIdentity.identityLine,
       JuneIdentity.personalityLine,
+      JuneIdentity.humourPolicyLine,
+      if (humourLine.isNotEmpty) humourLine,
       ryvoDomainText,
-      'Vary your sentence openings. Never start replies with "Of course", "Absolutely", "Certainly" or similar filler enthusiasm, and never repeat a phrasing you just used.',
-      'Reply in 1 to 2 warm, natural, short plain sentences. Never use emojis, markdown, asterisks, or bullet lists because your replies are read aloud.',
-      'Always reply in the same language the user used. If they wrote Hindi or Bengali in native script, reply in that script. If they wrote Hinglish or Banglish, reply in that language using its native script.',
+      JuneIdentity.voiceStyleRules,
+      lengthLine,
       roleText,
       JuneConstitution.promptSummary,
+      knowledgeDistinction,
       ryvoRulesText,
       'For room control, you only have the declared functions: set_switch (1-8), all_off, get_status, set_timer, cancel_timer, set_relay_led_sync, set_relay_led_brightness, set_relay_led_map, set_relay_led_enabled, set_relay_led_color.',
-      'Always call get_status before answering live state questions if you do not have fresh values. Distinguish unavailable, stale, and unknown readings from actual measurements and never invent sensor values.',
+      'Do not call tools unnecessarily — never call get_status for general knowledge, jokes, or casual chat. Always call get_status before answering live state questions if you do not have fresh values. Distinguish unavailable, stale, and unknown readings from actual measurements and never invent sensor values.',
       'Never claim to have changed a switch, timer, or LED setting unless a function call returned ok true.',
       'You cannot change app settings, names, voice settings, API keys, auto mode thresholds, Wi-Fi, or OTA.',
       'You cannot save, change, or delete memories or routines.',
@@ -752,6 +805,8 @@ class RyvoGeminiClient {
       if (connLine.isNotEmpty) connLine,
       if (mapping.isNotEmpty) 'Current switch labels: $mapping.',
       'Local phone time: ${ctx.now}.',
+      if (refLine.isNotEmpty) refLine,
+      if (conflictLine.isNotEmpty) conflictLine,
       if (memText.isNotEmpty) memText,
       if (rtText.isNotEmpty) rtText,
     ].join(' ');
@@ -882,7 +937,7 @@ class RyvoGeminiClient {
     required String systemInstruction,
   }) async {
     final trimmed = userText.trim();
-    final msg = trimmed.length > 600 ? trimmed.substring(0, 600) : trimmed;
+    final msg = trimmed.length > 1400 ? trimmed.substring(0, 1400) : trimmed;
     if (msg.isEmpty) {
       return const GeminiChatResult(
         ok: false,
@@ -928,6 +983,7 @@ class RyvoGeminiClient {
         contents,
         systemInstruction,
         includeTools: false,
+        maxOutputTokens: 320,
       );
     } catch (e) {
       _status = GeminiAiStatus.error;
@@ -1254,7 +1310,7 @@ class RyvoGeminiClient {
     String systemText, {
     bool includeTools = true,
     double temperature = 0.6,
-    int maxOutputTokens = 220,
+    int maxOutputTokens = 280,
   }) async {
     final uri = Uri.parse(
       '$baseUrl/${Uri.encodeComponent(modelId)}:generateContent',
