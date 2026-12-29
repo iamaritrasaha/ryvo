@@ -83,6 +83,20 @@ class JuneChatMessage {
 /// context. When null, the controller uses an open-mode manager, which
 /// is behaviourally identical to the app before the identity core
 /// existed — every pre-existing construction and test keeps working.
+/// Lightweight snapshot of live microphone meter state pushed at ~15 Hz
+/// via [JuneController.micMeter] without rebuilding the full June screen.
+class JuneMicMeterState {
+  const JuneMicMeterState({
+    this.amplitude = 0.0,
+    this.levels = const <double>[],
+    this.seconds = 0,
+  });
+
+  final double amplitude;
+  final List<double> levels;
+  final int seconds;
+}
+
 class JuneController extends ChangeNotifier {
   JuneController({
     required this.prefs,
@@ -178,9 +192,16 @@ class JuneController extends ChangeNotifier {
   static const int micLevelSamples = 24;
   double _micAmplitude = 0.0;
   List<double> _micLevels = List<double>.filled(micLevelSamples, 0.0);
+  final ValueNotifier<JuneMicMeterState> micMeter =
+      ValueNotifier<JuneMicMeterState>(
+        JuneMicMeterState(
+          levels: List<double>.filled(micLevelSamples, 0.0),
+        ),
+      );
   String _lastHeardTranscript = '';
   int _recordingSeconds = 0;
   Timer? _micPollTimer;
+  bool _micPollInFlight = false;
   DateTime? _recordStartedAt;
   int _speakGen = 0;
 
@@ -212,31 +233,60 @@ class JuneController extends ChangeNotifier {
     _recordingSeconds = 0;
     _micAmplitude = 0.0;
     _micLevels = List<double>.filled(micLevelSamples, 0.0);
+    _micPollInFlight = false;
+    micMeter.value = JuneMicMeterState(
+      amplitude: 0.0,
+      levels: List<double>.filled(micLevelSamples, 0.0),
+      seconds: 0,
+    );
     _micPollTimer = Timer.periodic(const Duration(milliseconds: 66), (_) async {
       if (!_listening || _disposed) {
         _stopMicPolling();
         return;
       }
-      final rawAmp = await offlineStt?.getMicAmplitude() ?? 0.0;
-      if (!_listening || _disposed) return;
-      final amp = rawAmp.clamp(0.0, 1.0);
-      final elapsed = _nowFn().difference(_recordStartedAt ?? _nowFn()).inSeconds;
-      _micAmplitude = amp;
-      _recordingSeconds = elapsed;
-      _micLevels = <double>[
-        ..._micLevels.sublist(1),
-        amp,
-      ];
-      notifyListeners();
+      if (_micPollInFlight) return;
+      _micPollInFlight = true;
+      try {
+        final rawAmp = await offlineStt?.getMicAmplitude() ?? 0.0;
+        if (!_listening || _disposed) return;
+        final amp = rawAmp.clamp(0.0, 1.0);
+        final elapsed = _nowFn()
+            .difference(_recordStartedAt ?? _nowFn())
+            .inSeconds;
+        _micAmplitude = amp;
+        _recordingSeconds = elapsed;
+        for (var i = 0; i < micLevelSamples - 1; i++) {
+          _micLevels[i] = _micLevels[i + 1];
+        }
+        _micLevels[micLevelSamples - 1] = amp;
+        // Push only to the lightweight meter notifier so the full June screen
+        // and chat list do not rebuild on every mic tick.
+        micMeter.value = JuneMicMeterState(
+          amplitude: amp,
+          levels: List<double>.from(_micLevels, growable: false),
+          seconds: elapsed,
+        );
+      } finally {
+        _micPollInFlight = false;
+      }
     });
   }
 
   void _stopMicPolling() {
     _micPollTimer?.cancel();
     _micPollTimer = null;
+    _micPollInFlight = false;
     _micAmplitude = 0.0;
+    _recordingSeconds = 0;
     _micLevels = List<double>.filled(micLevelSamples, 0.0);
     _recordStartedAt = null;
+    if (!_disposed) {
+      micMeter.value = JuneMicMeterState(
+        amplitude: 0.0,
+        levels: List<double>.filled(micLevelSamples, 0.0),
+        seconds: 0,
+      );
+    }
   }
 
   Future<bool> openMicSettings() async {
@@ -2386,6 +2436,7 @@ class JuneController extends ChangeNotifier {
     _disposed = true;
     _speakGen++;
     _stopMicPolling();
+    micMeter.dispose();
     identity.removeListener(_onIdentityChanged);
     offlineModels?.removeListener(_onOfflineModelsChanged);
     offlineTts?.stop();

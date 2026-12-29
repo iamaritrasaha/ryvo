@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart';
 import 'package:ryvo/core/ryvo_theme.dart';
 import 'package:ryvo/june/offline_model_manager.dart';
@@ -538,9 +539,7 @@ class JuneVoiceInputBar extends StatelessWidget {
           strip = _ListeningStrip(
             key: const ValueKey<String>('strip-listening'),
             langName: langName,
-            levels: june.micLevels,
-            amplitude: june.micAmplitude,
-            seconds: june.recordingSeconds,
+            micMeter: june.micMeter,
             onCancel: june.cancelPushToTalk,
           );
         } else if (showTranscribing) {
@@ -606,10 +605,13 @@ class JuneVoiceInputBar extends StatelessWidget {
                         children: <Widget>[
                           if (showListening)
                             RepaintBoundary(
-                              child: _PulseRing(
-                                color: c.accent,
-                                size: 46,
-                                amplitude: june.micAmplitude,
+                              child: ValueListenableBuilder<JuneMicMeterState>(
+                                valueListenable: june.micMeter,
+                                builder: (_, meter, _) => _PulseRing(
+                                  color: c.accent,
+                                  size: 46,
+                                  amplitude: meter.amplitude,
+                                ),
                               ),
                             ),
                           GestureDetector(
@@ -763,23 +765,17 @@ class _ListeningStrip extends StatelessWidget {
   const _ListeningStrip({
     super.key,
     required this.langName,
-    required this.levels,
-    required this.amplitude,
-    required this.seconds,
+    required this.micMeter,
     required this.onCancel,
   });
 
   final String langName;
-  final List<double> levels;
-  final double amplitude;
-  final int seconds;
+  final ValueListenable<JuneMicMeterState> micMeter;
   final VoidCallback onCancel;
 
   @override
   Widget build(BuildContext context) {
     final c = RyvoColors.of(context);
-    final mm = (seconds ~/ 60).toString().padLeft(2, '0');
-    final ss = (seconds % 60).toString().padLeft(2, '0');
     return Container(
       padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
       decoration: BoxDecoration(
@@ -809,24 +805,40 @@ class _ListeningStrip extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(width: 8),
-                    Text(
-                      '$mm:$ss',
-                      style: RyvoTheme.monoBase.copyWith(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        color: c.accent,
-                      ),
+                    ValueListenableBuilder<JuneMicMeterState>(
+                      valueListenable: micMeter,
+                      builder: (_, meter, _) {
+                        final mm = (meter.seconds ~/ 60).toString().padLeft(
+                          2,
+                          '0',
+                        );
+                        final ss = (meter.seconds % 60).toString().padLeft(
+                          2,
+                          '0',
+                        );
+                        return Text(
+                          '$mm:$ss',
+                          style: RyvoTheme.monoBase.copyWith(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: c.accent,
+                          ),
+                        );
+                      },
                     ),
                   ],
                 ),
                 const SizedBox(height: 7),
                 RepaintBoundary(
-                  child: _MicLevelWaveform(
-                    levels: levels,
-                    currentLevel: amplitude,
-                    color: c.accent,
-                    trackColor: c.lineStrong,
-                    height: 26,
+                  child: ValueListenableBuilder<JuneMicMeterState>(
+                    valueListenable: micMeter,
+                    builder: (_, meter, _) => _MicLevelWaveform(
+                      levels: meter.levels,
+                      currentLevel: meter.amplitude,
+                      color: c.accent,
+                      trackColor: c.lineStrong,
+                      height: 26,
+                    ),
                   ),
                 ),
               ],
