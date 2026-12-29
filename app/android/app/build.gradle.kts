@@ -22,6 +22,13 @@ if (hasReleaseKeystore) {
     FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
 }
 
+// Optional arm64-only build for smaller test APKs (no effect on default AAB/APK builds).
+// Enable with `RYVO_ARM64_ONLY=true flutter build apk --release --target-platform android-arm64`
+// or `./gradlew assembleRelease -PryvoArm64Only=true`.
+val ryvoArm64Only =
+    (project.findProperty("ryvoArm64Only")?.toString()?.equals("true", ignoreCase = true) == true) ||
+        System.getenv("RYVO_ARM64_ONLY").equals("true", ignoreCase = true)
+
 android {
     namespace = "com.iamaritrasaha.ryvo"
     compileSdk = flutter.compileSdkVersion
@@ -38,6 +45,12 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        if (ryvoArm64Only) {
+            ndk {
+                abiFilters.clear()
+                abiFilters += "arm64-v8a"
+            }
+        }
     }
 
     signingConfigs {
